@@ -65,7 +65,14 @@ func (g *z80cg) buildBlockCopies(f *Func, targetName string, args []Reg) []paral
 		if i >= len(target.Params) {
 			break
 		}
-		dst := g.loc(target.Params[i].Dst)
+		// The destination is the target's entry state, where no relocation
+		// exists (enterBlockState clears physOverride): always the allocated
+		// home. A parameter can share its vreg with a value this block reads
+		// (a loop header's parameter read in the latch); that value's
+		// block-local relocation must not redirect the copy, or the target
+		// reads its stale home (the header test spun on C while i+1 went to B).
+		param := target.Params[i].Dst
+		dst := g.physNameFor(g.ar.Loc(param), param)
 		ty := target.Params[i].Ty
 		// Use g.loc (which respects physOverride) so that values saved to scratch
 		// registers by materializePendingAcc/materializePendingFlag are correctly
