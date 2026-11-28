@@ -55,6 +55,10 @@ var (
 	exportABIFile string
 	showRegs      bool
 	verifyABI     string
+
+	// eZ80 (linear, decode-table driven)
+	ez80Mode bool
+	ez80ADL  bool
 )
 
 // parseAddress parses hex (0x, $, suffix h), or decimal addresses.
@@ -176,6 +180,8 @@ func init() {
 	rootCmd.Flags().StringVar(&abiFile, "abi", "", "Load additional .abi file (merged with built-in platform)")
 	rootCmd.Flags().StringVar(&exportABIFile, "export-abi", "", "Export platform ABI profile to .abi file")
 	rootCmd.Flags().BoolVar(&showRegs, "regs", false, "Show IN/OUT/CLOBBER register annotations per function")
+	rootCmd.Flags().BoolVar(&ez80Mode, "ez80", false, "Disassemble eZ80 code (linear; suffixes, 24-bit operands; --org may be 24-bit)")
+	rootCmd.Flags().BoolVar(&ez80ADL, "adl", true, "With --ez80: start in ADL mode (--adl=false: Z80 mode)")
 	rootCmd.Flags().StringVar(&verifyABI, "verify-abi", "", "Verify detected registers against compiler ABI from .a80 file")
 }
 
@@ -196,6 +202,10 @@ func runDisasm(cmd *cobra.Command, args []string) error {
 
 	if len(data) == 0 {
 		return fmt.Errorf("file is empty: %s", inputFile)
+	}
+
+	if ez80Mode {
+		return runEZ80(data)
 	}
 
 	// Determine origin address
@@ -997,4 +1007,67 @@ func collectJumpTargets(data []byte, org, start, end uint16) map[uint16]string {
 	}
 
 	return result
+}
+
+// parseAddress24 parses an address like parseAddress, up to $FFFFFF.
+func parseAddress24(s string) (uint32, error) {
+	s = strings.TrimSpace(s)
+	base, digits := 10, s
+	switch {
+	case strings.HasPrefix(s, "$"):
+		base, digits = 16, s[1:]
+	case strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X"):
+		base, digits = 16, s[2:]
+	case strings.HasSuffix(strings.ToLower(s), "h"):
+		base, digits = 16, s[:len(s)-1]
+	}
+	v, err := strconv.ParseUint(digits, base, 24)
+	return uint32(v), err
+}
+
+// runEZ80 prints a linear eZ80 disassembly (pkg/disasm DisasmEZ80): one
+// instruction per line, reassemblable with mza in the same ADL mode.
+func runEZ80(data []byte) error {
+	var org, start uint32
+	var err error
+	if orgAddr != "" {
+		if org, err = parseAddress24(orgAddr); err != nil {
+			return fmt.Errorf("invalid --org address %q: %w", orgAddr, err)
+		}
+	}
+	start = org
+	if startAddr != "" {
+		if start, err = parseAddress24(startAddr); err != nil {
+			return fmt.Errorf("invalid --start address %q: %w", startAddr, err)
+		}
+	}
+	end := org + uint32(len(data))
+	if endAddr != "" {
+		if end, err = parseAddress24(endAddr); err != nil {
+			return fmt.Errorf("invalid --end address %q: %w", endAddr, err)
+		}
+	}
+	if start < org || start >= org+uint32(len(data)) {
+		return fmt.Errorf("start address $%06X is outside file range $%06X-$%06X", start, org, org+uint32(len(data))-1)
+	}
+	adl := 0
+	if ez80ADL {
+		adl = 1
+	}
+	fmt.Printf("    .ASSUME ADL=%d\n    ORG $%06X\n", adl, start)
+	for pc := start; pc < end && int(pc-org) < len(data); {
+		text, size, _ := disasm.DisasmEZ80(data[pc-org:], pc, ez80ADL)
+		switch format {
+		case "plain":
+			fmt.Printf("    %s\n", text)
+		default:
+			var hex []string
+			for _, b := range data[pc-org : pc-org+uint32(size)] {
+				hex = append(hex, fmt.Sprintf("%02X", b))
+			}
+			fmt.Printf("    %-24s ; %06X  %s\n", text, pc, strings.Join(hex, " "))
+		}
+		pc += uint32(size)
+	}
+	return nil
 }
