@@ -1753,8 +1753,14 @@ func (g *z80cg) readsRelocatedLastUse(inst *Inst, r Reg, loc string, liveAfter m
 	default:
 		return false
 	}
-	if g.wideComparisonOperand(inst, inst.Src[0]) || g.wideComparisonOperand(inst, inst.Src[1]) ||
-		inst.SrcTy != nil && inst.SrcTy.Width() > 8 {
+	lhs, rhs := g.loc(inst.Src[0]), g.loc(inst.Src[1])
+	if inst.Src[0] == r {
+		lhs = loc
+	}
+	if inst.Src[1] == r {
+		rhs = loc
+	}
+	if !g.cmpBytePath(inst, lhs, rhs) {
 		return false
 	}
 	for _, w := range instWrites(inst) {
@@ -1780,8 +1786,19 @@ func (g *z80cg) byteResultStaysInA(inst *Inst) bool {
 	}
 	next := b.Insts[i+1]
 	if next.Op != OpCmp || next.Src[0] == next.Src[1] || (next.Src[0] != inst.Dst && next.Src[1] != inst.Dst) ||
-		g.wideComparisonOperand(next, next.Src[0]) || g.wideComparisonOperand(next, next.Src[1]) ||
-		next.SrcTy != nil && next.SrcTy.Width() > 8 || isSignedOrdering(next) {
+		isSignedOrdering(next) {
+		return false
+	}
+	// The comparison must take genCmp's byte path with the result in A. Its
+	// other operand may be wider (a u16 constant >= 256 or a u16 register):
+	// then genCmp16 widens the byte from its allocated home.
+	lhs, rhs := g.loc(next.Src[0]), g.loc(next.Src[1])
+	if next.Src[0] == inst.Dst {
+		lhs = "A"
+	} else {
+		rhs = "A"
+	}
+	if !g.cmpBytePath(next, lhs, rhs) {
 		return false
 	}
 	if g.fnUseCounts()[inst.Dst] != 1 || g.regsLiveAfterInst(next)[inst.Dst] {
