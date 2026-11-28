@@ -240,7 +240,7 @@ func TestJPSuffixes(t *testing.T) {
 	r.step(1)
 	r.eq("ADL", bo(r.c.ADL), 0)
 	r.eq("PC", uint64(r.c.PC), 0x6789)
-	r.eq("cycles", r.c.Cycles, 5) // UM0077 JP.S (IX/Y) row
+	r.eq("cycles", r.c.Cycles, 5)               // UM0077 JP.S (IX/Y) row
 	r = newRig(t, true, 0x40, 0xCA, 0x00, 0x30) // JP.SIS Z,mn from ADL (Table 58)
 	r.c.F = fZ
 	r.step(1)
@@ -529,7 +529,7 @@ func TestWaitStates(t *testing.T) {
 	r.b.Regions = []WaitRegion{{Start: 0x200000, End: 0x2FFFFF, Read: 4}, {Start: 0x040000, End: 0x04FFFF, Read: 1}}
 	r.step(1)
 	r.eq("cycles", r.c.Cycles, 2+1+4) // fetch (1 + 1 wait) + read (1 + 4 waits)
-	r = newRig(t, true, 0xD3, 0x10) // OUT (10h),A
+	r = newRig(t, true, 0xD3, 0x10)   // OUT (10h),A
 	r.b.IOWait = 3
 	r.step(1)
 	r.eq("cycles", r.c.Cycles, 3+3)
