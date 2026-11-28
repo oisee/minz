@@ -1486,12 +1486,15 @@ func (fl *funcLow) lowerExprNode(e cc.ExpressionNode) (*exprResult, error) {
 		return fl.lowerAssignment(x)
 
 	case *cc.ExpressionList:
-		// Comma expression — evaluate all (emit side-effects), return last.
+		// Comma expression (C99 6.5.17): every left operand is evaluated, in
+		// order, for its side effects; the value is the last operand's. A left
+		// operand of any kind (assignment, call, postfix update, conditional,
+		// volatile read) becomes a statement here; dropping a non-assignment
+		// would silently skip calls such as `(tick(), n--)`.
 		var last *exprResult
 		for el := x; el != nil; el = el.ExpressionList {
-			// Emit side-effects from previous iteration.
-			if last != nil && last.isAssign() {
-				fl.pendingStmts = append(fl.pendingStmts, last.toStmt())
+			if s := last.toStmt(); s != nil {
+				fl.pendingStmts = append(fl.pendingStmts, s)
 			}
 			var err error
 			last, err = fl.lowerExpr(el.AssignmentExpression)
