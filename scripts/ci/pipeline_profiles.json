@@ -34,6 +34,7 @@
     "TestBoolWideExtensionSourceNative",
     "TestBrIf2PreservesLiveAccumulatorVMZ80",
     "TestByteAbsDiffCFGNativeCAndNanz",
+    "TestByteCompareWithWordOperandNative",
     "TestByteCopyOrderedLDIRNative",
     "TestByteDivisionSpillVMZ80",
     "TestByteFillLDIRNative",

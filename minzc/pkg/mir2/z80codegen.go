@@ -1199,7 +1199,9 @@ func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
 					// must be in a register and cannot be folded.
 					// Note: inst.Ty is bool (the result), so check the constant
 					// value and its allocation to determine operand width.
-					if operand == 1 && cv >= 0 && cv <= 0xFF && (inst.SrcTy == nil || inst.SrcTy.Width() <= 8) {
+					// The other operand must be a byte too (byteComparison):
+					// a u16 compared with a byte constant takes genCmp16.
+					if operand == 1 && cv >= 0 && cv <= 0xFF && byteComparison(inst, regInfo, constVal) {
 						// Also verify lhs is in an 8-bit register (not a pair).
 						lhsLoc := physName(inst.Src[0])
 						if lhsLoc == "A" || lhsLoc == "B" || lhsLoc == "C" ||

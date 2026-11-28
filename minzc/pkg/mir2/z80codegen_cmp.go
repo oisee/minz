@@ -285,9 +285,8 @@ func (g *z80cg) saveAccForCondRet(cmpInst *Inst) func() {
 	lhs := g.loc(cmpInst.Src[0])
 	_, rhsConstant := g.constVals[cmpInst.Src[1]]
 	if g.loc(cmpInst.Src[1]) == "A" && !rhsConstant &&
-		(isSimpleReg(lhs) || isIXYReg(lhs)) && !isPairReg(lhs) && lhs != "F" &&
-		!g.isDWord(cmpInst.Src[0]) && !g.isDWord(cmpInst.Src[1]) &&
-		(cmpInst.SrcTy == nil || cmpInst.SrcTy.Width() <= 8) {
+		(isSimpleReg(lhs) || isIXYReg(lhs)) && lhs != "F" &&
+		g.cmpBytePath(cmpInst, lhs, "A") {
 		return nil
 	}
 	for r := range g.regsLiveAfterInst(cmpInst) {
@@ -404,9 +403,8 @@ func (g *z80cg) genCmp(inst *Inst) {
 	_, bitPattern := g.bitCmpPat[inst.Dst]
 	if rhsBeforeSave == "A" && lhsBeforeSave != "A" &&
 		!lhsConstant && !rhsConstant && !bitPattern &&
-		isSimpleReg(lhsBeforeSave) && lhsBeforeSave != "F" && !isPairReg(lhsBeforeSave) &&
-		!isSignedOrdering(inst) && !g.wideComparisonOperand(inst, inst.Src[0]) &&
-		!g.wideComparisonOperand(inst, inst.Src[1]) && (inst.SrcTy == nil || inst.SrcTy.Width() <= 8) {
+		isSimpleReg(lhsBeforeSave) && lhsBeforeSave != "F" &&
+		!isSignedOrdering(inst) && g.cmpBytePath(inst, lhsBeforeSave, rhsBeforeSave) {
 		g.lastFlagsLhs, g.lastFlagsRhs = "", ""
 		g.emit8ALU("CP", lhsBeforeSave)
 		g.cmpSwapped[inst.Dst] = true
@@ -435,23 +433,8 @@ func (g *z80cg) genCmp(inst *Inst) {
 		return
 	}
 
-	// Preserve semantic word width when an operand lives in a spill slot.
-	// Its physical name alone does not identify a register pair.
 	// Z80 only supports SBC HL, rr for 16-bit flag-setting subtraction.
-	cv, immediate := g.constVals[inst.Src[1]]
-	byteImmediate := immediate && cv >= 0 && cv <= 255 && !isPairReg(lhs) && (isSimpleReg(lhs) || isIXYReg(lhs)) && lhs != "F" && (inst.SrcTy == nil || inst.SrcTy.Width() <= 8)
-	wordOperand := inst.SrcTy != nil && inst.SrcTy.Width() > 8
-	if inst.SrcTy == nil {
-		for _, r := range inst.Src {
-			if _, constant := g.constVals[r]; constant {
-				continue
-			}
-			if info, ok := g.regInfo[r]; ok && info.Ty != nil && info.Ty.Width() > 8 {
-				wordOperand = true
-			}
-		}
-	}
-	if wordOperand || isPairReg(lhs) || (isPairReg(rhs) && !byteImmediate) {
+	if !g.cmpBytePath(inst, lhs, rhs) {
 		g.genCmp16(inst)
 		return
 	}
@@ -1089,6 +1072,54 @@ func (g *z80cg) genCmp16(inst *Inst) {
 	}
 	g.normalizeSignedCmp(inst)
 	g.pendingFlagReg = inst.Dst
+}
+
+// byteComparison reports whether comparison inst compares two 8-bit values,
+// which is when a byte CP computes it. SrcTy, when present, is the comparison
+// width. Without it (unsigned and equality compares) the operands may differ
+// in width: the frontend compares an unsigned u8 with a u16 without an
+// extension, and Grace narrow-arith narrows a compared bitwise op of
+// zero-extended bytes to u8 while the other operand stays u16. The compare
+// reads the stored values, so it is a byte compare only when both values are
+// bytes: a register of at most 8 bits, or a constant whose stored value is in
+// 0..255 (a u16 constant 255 still is; 256 is not — CP takes its low byte).
+// computeDeadConsts shares this with genCmp through its own maps.
+func byteComparison(inst *Inst, info map[Reg]RegInfo, consts map[Reg]int64) bool {
+	if inst.SrcTy != nil {
+		return inst.SrcTy.Width() <= 8
+	}
+	for _, r := range inst.Src {
+		ri, known := info[r]
+		if cv, constant := consts[r]; constant {
+			if known && ri.Ty != nil && ri.Ty.Width() > 0 && ri.Ty.Width() < 64 {
+				cv &= int64(1)<<ri.Ty.Width() - 1
+			}
+			if cv < 0 || cv > 0xFF {
+				return false
+			}
+			continue
+		}
+		if known && ri.Ty != nil && ri.Ty.Width() > 8 {
+			return false
+		}
+	}
+	return true
+}
+
+// cmpBytePath is genCmp's choice between its byte CP paths and genCmp16 /
+// genCmp32, for operands located in lhs and rhs. Look-aheads that place an
+// operand for the next comparison (byteResultStaysInA, readsRelocatedLastUse,
+// saveAccForCondRet) ask it with the locations genCmp will see, so they agree
+// with the emitter. A pair location takes the word path; a byte immediate
+// (Src[1] a constant 0..255) is compared with CP n whatever its home.
+func (g *z80cg) cmpBytePath(inst *Inst, lhs, rhs string) bool {
+	if g.wideComparisonOperand(inst, inst.Src[0]) || g.wideComparisonOperand(inst, inst.Src[1]) ||
+		!byteComparison(inst, g.regInfo, g.constVals) || isPairReg(lhs) {
+		return false
+	}
+	cv, immediate := g.constVals[inst.Src[1]]
+	byteImmediate := immediate && cv >= 0 && cv <= 255 && (isSimpleReg(lhs) || isIXYReg(lhs)) && lhs != "F"
+	return !isPairReg(rhs) || byteImmediate
 }
 
 // wideComparisonOperand includes semantic widths for memory-backed u32 values.
