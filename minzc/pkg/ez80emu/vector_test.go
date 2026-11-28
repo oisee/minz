@@ -275,6 +275,9 @@ func TestVectors(t *testing.T) {
 	}
 	counts := map[string]int{}
 	exact, masked := 0, 0
+	maskF35, maskR, maskPCU := 0, 0, 0
+	type pst struct{ total, exact, trap, classed int }
+	perPage := map[string]*pst{}
 	var unexplained []string
 	for i := range vecs {
 		v := &vecs[i]
@@ -283,9 +286,32 @@ func TestVectors(t *testing.T) {
 		if v.Out.Err != "" {
 			d = append(d, "referr")
 		}
+		ps := perPage[v.In.Page]
+		if ps == nil {
+			ps = &pst{}
+			perPage[v.In.Page] = ps
+		}
+		ps.total++
+		if trapped {
+			ps.trap++
+		}
+		// Count how often each global mask hides a difference (D1, D2, PC[23:16]).
+		if (ours.F^v.Out.F)&0x28 != 0 {
+			maskF35++
+		}
+		if ours.R != v.Out.R {
+			maskR++
+		}
+		if ours.ADL == 0 && v.Out.ADL == 0 && ours.PC&0xFFFF == v.Out.PC&0xFFFF && ours.PC != v.Out.PC {
+			maskPCU++
+		}
 		if len(d) == 0 {
 			exact++
+			ps.exact++
 			continue
+		}
+		if !trapped {
+			ps.classed++
 		}
 		cls := classify(&v.In, &ours, &v.Out, trapped, d)
 		if cls == "" {
@@ -307,7 +333,18 @@ func TestVectors(t *testing.T) {
 	for _, k := range keys {
 		fmt.Fprintf(&sb, "  %-28s %d\n", k, counts[k])
 	}
-	t.Logf("vectors: %d total, %d exact, %d in documented classes\n%s", len(vecs), exact, masked, sb.String())
+	pages := make([]string, 0, len(perPage))
+	for k := range perPage {
+		pages = append(pages, k)
+	}
+	sort.Strings(pages)
+	for _, k := range pages {
+		p := perPage[k]
+		fmt.Fprintf(&sb, "  page %-9s %5d vectors: %5d exact, %5d trap (illegal slot), %4d other difference\n", k, p.total, p.exact, p.trap, p.classed)
+	}
+	t.Logf("vectors: %d total, %d exact, %d in documented classes\n%s"+
+		"global masks: F bits 3/5 differ in %d vectors, R in %d, PC[23:16] in Z80 mode in %d (reference keeps MBASE there)",
+		len(vecs), exact, masked, sb.String(), maskF35, maskR, maskPCU)
 	if len(unexplained) > 0 {
 		t.Errorf("%d vectors differ outside documented classes; first ones:\n%s", counts["UNEXPLAINED"], strings.Join(unexplained, "\n"))
 	}
