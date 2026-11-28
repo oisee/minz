@@ -36,12 +36,21 @@ func (a *Assembler) processInstruction(line *Line) error {
 		return nil
 	}
 
+	// The eZ80 encoder's errors name the reason; keep them.
+	if a.IsEZ80() {
+		return err
+	}
+
 	// Table-driven encoding handles all Z80 instructions
 	return fmt.Errorf("unknown instruction or invalid operands: %s", line.Mnemonic)
 }
 
 // encodeInstructionTable uses the table-driven approach to encode instructions
 func (a *Assembler) encodeInstructionTable(line *Line) ([]byte, error) {
+	// eZ80 modes encode from the eZ80 decode table (ez80_encoder.go).
+	if a.IsEZ80() {
+		return a.encodeEZ80(line)
+	}
 	// Thread JRS flag so encodeJRRel can reserve 3 bytes in pass 1
 	a.currentFromJRS = line.FromJRS
 

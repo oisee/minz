@@ -391,6 +391,15 @@ func isHexDigit(c byte) bool {
 func (a *Assembler) parseImmediate(s string) (int, error) {
 	s = strings.TrimSpace(s)
 
+	// eZ80 sources (agon-ez80asm, Zilog ZDS) write hex as 0FFh / 08h. The
+	// leading digit keeps it apart from symbols. Z80 targets keep their
+	// existing number syntax unchanged.
+	if a.IsEZ80() && len(s) >= 2 && s[0] >= '0' && s[0] <= '9' && (s[len(s)-1] == 'h' || s[len(s)-1] == 'H') {
+		if val, err := strconv.ParseUint(s[:len(s)-1], 16, 32); err == nil {
+			return int(val), nil
+		}
+	}
+
 	// Handle different number formats
 	if strings.HasPrefix(s, "$") {
 		// Special case: bare "$" is current address symbol, not hex

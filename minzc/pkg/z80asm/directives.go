@@ -80,6 +80,9 @@ func (a *Assembler) handleORG(line *Line) error {
 	if err != nil {
 		return fmt.Errorf("invalid ORG address: %w", err)
 	}
+	if a.IsEZ80() && (addr < 0 || addr > 0xFFFFFF) {
+		return fmt.Errorf("ORG $%X is outside the eZ80 24-bit address space", addr)
+	}
 
 	// Track first ORG for multi-section code (useful for entry point fallback).
 	// It also sets the image origin, unless bytes were already placed at the
@@ -259,8 +262,10 @@ func (a *Assembler) handleASSUME(line *Line) error {
 	switch operand {
 	case "ADL=1":
 		a.SetCPUMode(CPUModeEZ80ADL)
+		a.usedEZ80 = true
 	case "ADL=0":
 		a.SetCPUMode(CPUModeEZ80Z80)
+		a.usedEZ80 = true
 	default:
 		return fmt.Errorf("unknown .ASSUME operand: %s (expected ADL=0 or ADL=1)", operand)
 	}

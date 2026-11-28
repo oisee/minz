@@ -163,8 +163,8 @@ func TestEZ80_BlockIO(t *testing.T) {
 // TestEZ80_ADL_Suffixes tests ADL mode suffix prefix encoding.
 func TestEZ80_ADL_Suffixes(t *testing.T) {
 	cases := []encodingCase{
-		// .SIS (0x40) — Short Instruction, Short operands
-		{"RET.SIS", "40 C9", "SIS return"},
+		// .LIS (0x49): RET takes only .L forms (UM0077 Table 18; RET.S is invalid)
+		{"RET.LIS", "49 C9", "LIS return"},
 		// .LIL (0x5B) — Long Instruction, Long operands
 		{"RET.LIL", "5B C9", "LIL return"},
 	}

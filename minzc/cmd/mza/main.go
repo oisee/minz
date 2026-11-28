@@ -296,7 +296,11 @@ func generateListingFile(filename string, result *z80asm.Result) error {
 				}
 				codeHex += fmt.Sprintf("%02X", b)
 			}
-			lines = append(lines, fmt.Sprintf("%04X  %-12s %s", 
+			addrFmt := "%04X  %-12s %s"
+			if result.EZ80 {
+				addrFmt = "%06X  %-12s %s" // 24-bit eZ80 addresses
+			}
+			lines = append(lines, fmt.Sprintf(addrFmt,
 				line.Address, codeHex, line.SourceLine))
 		} else {
 			// Format: "             ; comment or directive"
@@ -317,7 +321,11 @@ func generateSymbolFile(filename string, result *z80asm.Result) error {
 	lines = append(lines, "")
 	
 	for name, addr := range result.Symbols {
-		lines = append(lines, fmt.Sprintf("%-20s = $%04X (%d)", name, addr, addr))
+		symFmt := "%-20s = $%04X (%d)"
+		if result.EZ80 {
+			symFmt = "%-20s = $%06X (%d)" // 24-bit eZ80 addresses
+		}
+		lines = append(lines, fmt.Sprintf(symFmt, name, addr, addr))
 	}
 	
 	content := strings.Join(lines, "\n")

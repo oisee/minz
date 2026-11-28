@@ -21,7 +21,16 @@ func TestEZ80SuffixOperandWidth(t *testing.T) {
 				{"JP.%s %s", "C3"}, {"CALL.%s %s", "CD"},
 			} {
 				name := fmt.Sprintf("ADL%d/%s/%s", adl, tc.suffix, ins.opcode)
+				// UM0077 Table 15: JP.SIL and JP.LIS are illegal suffixes.
+				illegal := ins.opcode == "C3" && (tc.suffix == "SIL" || tc.suffix == "LIS")
 				t.Run(name, func(t *testing.T) {
+					if illegal {
+						r, err := NewAssembler().AssembleString(fmt.Sprintf(".ASSUME ADL=%d\nORG 0\n%s\n", adl, fmt.Sprintf(ins.source, tc.suffix, tc.value)))
+						if err == nil && len(r.Errors) == 0 {
+							t.Fatalf("JP.%s accepted", tc.suffix)
+						}
+						return
+					}
 					prefix := map[string]string{"SIS": "40", "LIS": "49", "SIL": "52", "LIL": "5B"}[tc.suffix]
 					want, err := parseExpectedHex(prefix + " " + ins.opcode + " " + tc.word + " 00")
 					if err != nil {
@@ -62,6 +71,19 @@ func TestEZ80SuffixForwardLabelsAndPersistentMode(t *testing.T) {
 	}
 }
 
+// LD r,n has no suffixed form in UM0077; a suffix on it is refused.
+func TestEZ80SuffixOnByteLoadRefused(t *testing.T) {
+	for _, tc := range []struct {
+		adl    int
+		source string
+	}{{0, "LD.LIL A,7"}, {1, "LD.SIS A,7"}} {
+		r, err := NewAssembler().AssembleString(fmt.Sprintf(".ASSUME ADL=%d\nORG 0\n%s\n", tc.adl, tc.source))
+		if err == nil && len(r.Errors) == 0 {
+			t.Fatalf("%s accepted", tc.source)
+		}
+	}
+}
+
 func TestEZ80SuffixAliasesAndByteOperands(t *testing.T) {
 	for _, tc := range []struct {
 		adl          int
@@ -71,8 +93,6 @@ func TestEZ80SuffixAliasesAndByteOperands(t *testing.T) {
 		{0, "LD.L HL,$3456", "49 21 56 34"},
 		{1, "LD.S HL,$3456", "52 21 56 34 00"},
 		{1, "LD.L HL,$3456", "5B 21 56 34 00"},
-		{0, "LD.LIL A,7", "5B 3E 07"},
-		{1, "LD.SIS A,7", "40 3E 07"},
 	} {
 		t.Run(fmt.Sprintf("ADL%d/%s", tc.adl, tc.source), func(t *testing.T) {
 			a := NewAssembler()
