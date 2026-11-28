@@ -1,0 +1,99 @@
+// Static initializers are evaluated at compile time to the value the same
+// expression has in run-time code; addresses become relocations.
+enum Mode { OFF, ON = 7 }
+struct Pt { x: u8, y: u16 }
+const K: u8 = 9
+const KW: u16 = 1000 + 24
+global G0: u16 = 0
+global G1: u16 = 0x1234
+global w: u16 = 3 + 4
+global wrap8: u16 = 200 + 100
+global neg: i16 = -5
+global negx: i16 = -3 * 5
+global mixed: u16 = (K as u16) * 100 + KW
+global en: u8 = Mode.ON + 1
+global sh: u16 = (1 as u16) << 12
+global bits: u8 = (0xF0 | 0x0C) & ~(0x04 as u8)
+global dv: i8 = (-7 as i8) / 2
+global cmpb: bool = K > 8
+global u: [u8; 3] = [1, 2 + 1, 4]
+global v: [u8; 3] = [1, (200 as u8), 4]
+global tw: [i16; 3] = [1, -2, K as i16 * -3]
+global few: [u8; 4] = [5, 6]
+global nest: [[u8; 2]; 2] = [[1, 2 * 3], [K, 4]]
+global pt: Pt = Pt { x: K + 1, y: KW * 2 }
+global pts: [Pt; 2] = [Pt { x: 1, y: 2 }, Pt { x: 3 + 4, y: 0x100 + 5 }]
+global A: [u16; 4] = [10, 20, 30, 40]
+global pg: ^u16 = &G0
+global pg1: ^u16 = &G1
+global pa2: ^u16 = &A[2]
+global pend: ^u8 = &A + 8 - 1
+global pf: ^u16 = &pt.y
+global pw: u16 = (&G1) as u16
+global ptrs: [^u16; 3] = [&G0, &A[1], &A + 6]
+fun r_w() -> u16 { return w }
+fun r_wrap8() -> u16 { return wrap8 }
+fun same_wrap8() -> bool { let x: u16 = 200 + 100
+ return x == wrap8 }
+fun r_neg() -> i16 { return neg }
+fun r_negx() -> i16 { return negx }
+fun same_negx() -> bool { let x: i16 = -3 * 5
+ return x == negx }
+fun r_mixed() -> u16 { return mixed }
+fun r_en() -> u8 { return en }
+fun r_sh() -> u16 { return sh }
+fun r_bits() -> u8 { return bits }
+fun r_dv() -> i8 { return dv }
+fun same_dv() -> bool { let x: i8 = (-7 as i8) / 2
+ return x == dv }
+fun r_cmpb() -> bool { return cmpb }
+fun r_u(i: u8) -> u8 { return u[i] }
+fun r_v(i: u8) -> u8 { return v[i] }
+fun r_tw(i: u8) -> i16 { return tw[i] }
+fun r_few(i: u8) -> u8 { return few[i] }
+fun r_nest() -> u16 { let p: ^u8 = &nest
+ return (p^ as u16) * 1000 + ((p + 1)^ as u16) * 100 + ((p + 2)^ as u16) * 10 + ((p + 3)^ as u16) }
+fun r_pt() -> u16 { return (pt.x as u16) * 100 + pt.y }
+fun r_pts() -> u16 { return (pts[1].x as u16) * 1000 + pts[1].y }
+fun r_pg(x: u16) -> u16 { pg^ = x
+ return G0 }
+fun r_pg1() -> u16 { return pg1^ }
+fun r_pa2() -> u16 { return pa2^ }
+fun r_pa2_off() -> u16 { return (pa2 as u16) - ((&A) as u16) }
+fun r_pend() -> u16 { return (pend as u16) - ((&A) as u16) }
+fun r_pf() -> u16 { return pf^ }
+fun r_pw() -> bool { return pw == ((&G1) as u16) }
+fun r_ptrs() -> u16 { return ptrs[1]^ + ptrs[2]^ + (((ptrs[0] as u16) == ((&G0) as u16)) as u16) }
+assert r_w() == 7
+assert r_wrap8() == 44
+assert same_wrap8() == 1
+assert r_neg() == -5
+assert r_negx() == -15
+assert same_negx() == 1
+assert r_mixed() == 1924
+assert r_en() == 8
+assert r_sh() == 4096
+assert r_bits() == 248
+assert r_dv() == -3
+assert same_dv() == 1
+assert r_cmpb() == 1
+assert r_u(1) == 3
+assert r_u(2) == 4
+assert r_v(1) == 200
+assert r_v(2) == 4
+assert r_tw(1) == -2
+assert r_tw(2) == -27
+assert r_few(1) == 6
+assert r_few(2) == 0
+assert r_few(3) == 0
+assert r_nest() == 1694
+assert r_pt() == 3048
+assert r_pts() == 7261
+assert r_pg(77) == 77
+assert r_pg1() == 4660
+assert r_pa2() == 30
+assert r_pa2_off() == 4
+assert r_pend() == 7
+assert r_pf() == 2048
+assert r_pw() == 1
+assert r_ptrs() == 61
