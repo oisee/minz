@@ -596,6 +596,7 @@ type parser struct {
 	fwdGlobals      map[string]*fwdGlobal // top-level global/const name → declaration
 	fwdFuncNames    map[string]bool       // top-level fun/gen names (function references)
 	globalAliases   map[string]string     // imported global local name → mangled symbol
+	staticInitWhat  string                // diagnostic name of the static initializer being parsed
 	funcAliases     map[string]string     // local name → mangled name (for unqualified imports)
 	pipes           map[string][]pipeStep // pipe/trans name → stages
 	lambdaHintTy    mir2.Ty               // type hint for untyped lambda params (set by chain context)
@@ -2820,7 +2821,8 @@ func (p *parser) parseGlobalDecl() (mir2.Global, error) {
 	if p.l.is(tokEq) {
 		p.l.next()
 		g.InitString = p.l.is(tokString)
-		init, err := p.parseInitializer(ty)
+		p.staticInitWhat = "global initializer"
+		init, err := p.parseStaticInitializer(ty)
 		if err != nil {
 			return g, err
 		}
@@ -2830,7 +2832,7 @@ func (p *parser) parseGlobalDecl() (mir2.Global, error) {
 			// other producers, but this is where the source position is.
 			return g, fmt.Errorf("line %d: global %q at(0x%04X) cannot have an initialiser: it has no storage in the program image", nameTok.line, nameTok.val, *g.At)
 		}
-		g.Init = init
+		g.Init, g.Relocs = init.data, init.relocs
 	}
 
 	return g, nil
@@ -2873,11 +2875,12 @@ func (p *parser) parseConstDecl() (mir2.Global, error) {
 		return g, fmt.Errorf("line %d: const %s requires an initializer", nameTok.line, nameTok.val)
 	}
 	g.InitString = p.l.is(tokString)
-	init, err := p.parseInitializer(ty)
+	p.staticInitWhat = "const initializer"
+	init, err := p.parseStaticInitializer(ty)
 	if err != nil {
 		return g, err
 	}
-	g.Init = init
+	g.Init, g.Relocs = init.data, init.relocs
 	return g, nil
 }
 
@@ -2979,143 +2982,27 @@ func (p *parser) resolveForwardGlobal(f *fwdGlobal, useLine int) (mir2.Ty, error
 	return ty, nil
 }
 
-func (p *parser) parseInitializer(ty mir2.Ty) ([]byte, error) {
-	if p.l.is(tokString) {
-		// A byte-array string initializer is stored in the global itself. This
-		// also keeps its address stable when later globals exceed 64 KiB.
-		t := p.l.next()
-		array, ok := ty.(*mir2.ArrayTy)
-		if !ok || array.Elem != mir2.TyU8 {
-			return nil, fmt.Errorf("line %d: string initializer requires a [u8; N] array", t.line)
-		}
-		raw := t.val
-		if len(raw) >= 2 && raw[1] == '\x00' {
-			if raw[0] != 'c' {
-				return nil, fmt.Errorf("line %d: byte-array initializer requires a plain or c string", t.line)
-			}
-			raw = raw[2:]
-		}
-		data := append([]byte(processStringEscapes(raw)), 0)
-		if len(data) > array.Len {
-			return nil, fmt.Errorf("line %d: string initializer needs %d bytes including NUL, but array has %d", t.line, len(data), array.Len)
-		}
-		return data, nil
+// parseStringInitializer stores a string literal in a [u8; N] array global.
+func (p *parser) parseStringInitializer(ty mir2.Ty) ([]byte, error) {
+	// A byte-array string initializer is stored in the global itself. This
+	// also keeps its address stable when later globals exceed 64 KiB.
+	t := p.l.next()
+	array, ok := ty.(*mir2.ArrayTy)
+	if !ok || array.Elem != mir2.TyU8 {
+		return nil, fmt.Errorf("line %d: string initializer requires a [u8; N] array", t.line)
 	}
-	if p.l.is(tokLBrack) {
-		// Array initializer [v1, v2, ...]
-		p.l.next()
-		var data []byte
-		for !p.l.is(tokRBrack) && !p.l.is(tokEOF) {
-			e, err := p.parseExpr()
-			if err != nil {
-				return nil, err
-			}
-			if lit, ok := e.(*hir.IntLitExpr); ok {
-				// Serialize every byte of the declared integer element.
-				elemTy := ty
-				if at, ok := ty.(*mir2.ArrayTy); ok {
-					elemTy = at.Elem
-				}
-				width := mir2.ByteWidth(elemTy)
-				for i := 0; i < width; i++ {
-					data = append(data, byte(lit.Val>>uint(8*i)))
-				}
-			}
-			if p.l.is(tokComma) {
-				p.l.next()
-			}
+	raw := t.val
+	if len(raw) >= 2 && raw[1] == '\x00' {
+		if raw[0] != 'c' {
+			return nil, fmt.Errorf("line %d: byte-array initializer requires a plain or c string", t.line)
 		}
-		if _, err := p.l.eat(tokRBrack); err != nil {
-			return nil, err
-		}
-		return data, nil
+		raw = raw[2:]
 	}
-	// Scalar initializer
-	e, err := p.parseExpr()
-	if err != nil {
-		return nil, err
+	data := append([]byte(processStringEscapes(raw)), 0)
+	if len(data) > array.Len {
+		return nil, fmt.Errorf("line %d: string initializer needs %d bytes including NUL, but array has %d", t.line, len(data), array.Len)
 	}
-	data, constant, err := literalInitializer(e, ty)
-	if err != nil {
-		return nil, err
-	}
-	if constant {
-		return data, nil
-	}
-	return nil, nil
-}
-
-// Serialize literal aggregate fields using the same packed layout as runtime
-// field access. Nonliteral aggregate fields must not silently become zero.
-func literalInitializer(e hir.Expr, ty mir2.Ty) ([]byte, bool, error) {
-	if lit, ok := e.(*hir.StructLitExpr); ok {
-		st, ok := ty.(*mir2.StructTy)
-		if !ok || st.Name != lit.St.Name {
-			return nil, false, fmt.Errorf("global initializer: struct %s incompatible with %s", lit.St.Name, ty)
-		}
-		data := make([]byte, mir2.ByteWidth(st))
-		for _, value := range lit.Fields {
-			found := false
-			for index, field := range st.Fields {
-				if field.Name == value.Name {
-					bytes, constant, err := literalInitializer(value.Val, field.Ty)
-					if err != nil {
-						return nil, false, err
-					}
-					if !constant {
-						return nil, false, fmt.Errorf("global initializer: field %s requires a constant literal", value.Name)
-					}
-					copy(data[st.ByteOffset(index):], bytes)
-					found = true
-					break
-				}
-			}
-			if !found {
-				return nil, false, fmt.Errorf("global initializer: unknown field %s", value.Name)
-			}
-		}
-		return data, true, nil
-	}
-	var value int64
-	switch lit := e.(type) {
-	case *hir.CastExpr:
-		bytes, constant, err := literalInitializer(lit.X, lit.Ty)
-		if err != nil || !constant {
-			return nil, constant, err
-		}
-		bits := mir2.BaseOf(lit.Ty).Width()
-		if bits < 1 || bits > 32 {
-			return nil, false, nil
-		}
-		var raw uint64
-		for i, b := range bytes {
-			raw |= uint64(b) << uint(8*i)
-		}
-		raw &= (uint64(1) << uint(bits)) - 1
-		value = int64(raw)
-		if mir2.IsSigned(lit.Ty) && raw&(uint64(1)<<uint(bits-1)) != 0 {
-			value -= int64(uint64(1) << uint(bits))
-		}
-	case *hir.IntLitExpr:
-		value = lit.Val
-	case *hir.BoolLitExpr:
-		if lit.Val {
-			value = 1
-		}
-	case *hir.ConstPtrExpr:
-		value = int64(lit.Addr)
-	default:
-		return nil, false, nil
-	}
-	width := mir2.ByteWidth(ty)
-	if width < 1 || width > 4 {
-		return nil, false, nil
-	}
-	data := make([]byte, width)
-	for i := range data {
-		data[i] = byte(value >> uint(8*i))
-	}
-	return data, true, nil
+	return data, nil
 }
 
 // ── Function declaration ──────────────────────────────────────────────────────
@@ -4612,16 +4499,20 @@ func (p *parser) parseLetDecl() (hir.Stmt, error) {
 	// → generate mangled global, return VarDeclStmt pointing to it.
 	if p.l.is(tokLBrack) && ty != nil {
 		if at, isArr := ty.(*mir2.ArrayTy); isArr {
-			initData, err := p.parseInitializer(ty)
+			// The literal becomes static data, so its elements must be
+			// compile-time constants (see global_init.go).
+			p.staticInitWhat = "local array literal (static storage, elements must be constants)"
+			initData, err := p.parseStaticInitializer(ty)
 			if err != nil {
 				return nil, err
 			}
 			mangledName := fmt.Sprintf("__arr_%d", p.localArrayID)
 			p.localArrayID++
 			p.module.Globals = append(p.module.Globals, mir2.Global{
-				Name: mangledName,
-				Ty:   ty,
-				Init: initData,
+				Name:   mangledName,
+				Ty:     ty,
+				Init:   initData.data,
+				Relocs: initData.relocs,
 			})
 			// Return var decl as array with pointer to the mangled global.
 			d := &hir.VarDeclStmt{

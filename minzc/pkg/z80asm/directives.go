@@ -359,23 +359,11 @@ func (a *Assembler) handleEQU(line *Line) error {
 	// Define the symbol
 	label := a.symbolKey(line.Label)
 
-	if a.pass == 1 {
-		if sym, exists := a.symbols[label]; exists && sym.Defined {
-			return fmt.Errorf("symbol '%s' already defined", label)
-		}
-
-		a.symbols[label] = &Symbol{
-			Name:    label,
-			Value:   value,
-			Defined: true,
-		}
-	} else {
-		// In pass 2+, update the value (may change due to multi-pass convergence)
-		if sym, exists := a.symbols[label]; exists {
-			sym.Value = value // Update for multi-pass convergence
-		}
+	if a.redefines(label, line) {
+		return fmt.Errorf("symbol '%s' already defined", label)
 	}
-
+	// In pass 2+ the value may change (multi-pass convergence).
+	a.defineSymbol(label, line, value)
 	return nil
 }
 
