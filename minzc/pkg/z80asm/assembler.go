@@ -57,7 +57,8 @@ type Assembler struct {
 	lines             []*Line
 	output            []byte
 	instructions      []*AssembledInstruction
-	errors            []AssemblerError
+	errors            []AssemblerError // errors of the current pass; the final pass's are the result
+	firstPassErr      error            // first error of the current pass, for Strict
 	warnings          []string
 	macroProcessor    *MacroProcessor
 	macroDefinition   *macroDefinitionState // Current macro being defined
@@ -76,6 +77,12 @@ type Assembler struct {
 
 	// JRS context: set per-instruction so encodeJRRel can reserve 3 bytes in pass 1
 	currentFromJRS bool
+
+	// Symbol ownership, so every pass (not only pass 1) detects a redefinition:
+	// symbolLine is the line that defined each symbol, passDefined the symbols
+	// defined so far in the current pass.
+	symbolLine  map[string]*Line
+	passDefined map[string]bool
 }
 
 // macroDefinitionState tracks a macro being defined
@@ -484,12 +491,18 @@ func (a *Assembler) AssembleString(source string) (*Result, error) {
 		}
 	}
 
+	// Each pass reports its own errors and the final pass's are the result.
+	// Earlier passes lay code out with forward symbols of the pass before, so
+	// an error there can be an artefact of a stale layout: a DJNZ to a nearby
+	// forward label is out of range in pass 2 when the JR/JRS before it grew
+	// by more than 128 bytes since pass 1. Every check runs in every pass
+	// (redefinitions included), so a genuine error persists into the final
+	// pass. Strict mode reports the final pass's first error.
+
 	// Pass 1: Build initial symbol table
 	a.pass = 1
 	a.instructionSizes = make(map[int]int)
-	if err := a.performPass(); err != nil {
-		return nil, fmt.Errorf("pass 1 error: %w", err)
-	}
+	a.performPass()
 
 	// Convergence loop for passes 2+
 	for passNum := 2; passNum <= maxPasses; passNum++ {
@@ -507,9 +520,7 @@ func (a *Assembler) AssembleString(source string) (*Result, error) {
 			prevSymbols[name] = sym.Value
 		}
 
-		if err := a.performPass(); err != nil {
-			return nil, fmt.Errorf("pass %d error: %w", passNum, err)
-		}
+		a.performPass()
 
 		// Check for convergence: compare sizes with previous pass
 		for lineNum, size := range a.instructionSizes {
@@ -537,6 +548,9 @@ func (a *Assembler) AssembleString(source string) (*Result, error) {
 			// The emitted bytes and final symbols now agree.
 			break
 		}
+	}
+	if a.Strict && a.firstPassErr != nil {
+		return nil, fmt.Errorf("pass %d error: %w", a.pass, a.firstPassErr)
 	}
 
 	// Validate memory layout for target platform
@@ -607,6 +621,9 @@ func (a *Assembler) reset() {
 	a.output = nil
 	a.instructions = nil
 	a.errors = nil
+	a.firstPassErr = nil
+	a.symbolLine = map[string]*Line{}
+	a.passDefined = nil
 	a.warnings = nil
 	// Reset entry point tracking
 	a.firstOrg = 0
@@ -615,9 +632,13 @@ func (a *Assembler) reset() {
 	a.hasEntryPoint = false
 }
 
-// performPass executes one assembly pass
-func (a *Assembler) performPass() error {
+// performPass executes one assembly pass, collecting its errors in a.errors
+// (errors of earlier passes are discarded: see AssembleString).
+func (a *Assembler) performPass() {
 	a.currentAddr = a.origin
+	a.errors = nil
+	a.firstPassErr = nil
+	a.passDefined = map[string]bool{}
 
 	for _, line := range a.lines {
 		if err := a.processLine(line); err != nil {
@@ -650,13 +671,11 @@ func (a *Assembler) performPass() error {
 			}
 
 			a.errors = append(a.errors, assemblyError)
-			if a.Strict {
-				return err
+			if a.firstPassErr == nil {
+				a.firstPassErr = err
 			}
 		}
 	}
-
-	return nil
 }
 
 // processLine processes a single line
@@ -673,7 +692,7 @@ func (a *Assembler) processLine(line *Line) error {
 
 	// Handle label for non-EQU lines
 	if line.Label != "" {
-		if err := a.defineLabel(line.Label); err != nil {
+		if err := a.defineLabel(line.Label, line); err != nil {
 			return err
 		}
 	}
@@ -701,28 +720,37 @@ func (a *Assembler) symbolKey(name string) string {
 }
 
 // defineLabel defines a label at the current address
-func (a *Assembler) defineLabel(label string) error {
+func (a *Assembler) defineLabel(label string, line *Line) error {
 	label = a.symbolKey(label)
-
-	if a.pass == 1 {
-		// Check for redefinition
-		if sym, exists := a.symbols[label]; exists && sym.Defined {
-			return fmt.Errorf("label '%s' already defined", label)
-		}
-
-		a.symbols[label] = &Symbol{
-			Name:    label,
-			Value:   a.currentAddr,
-			Defined: true,
-		}
-	} else {
-		// In later passes, update the symbol value (addresses may have changed)
-		if sym, exists := a.symbols[label]; exists {
-			sym.Value = a.currentAddr
-		}
+	if a.redefines(label, line) {
+		return fmt.Errorf("label '%s' already defined", label)
 	}
-
+	a.defineSymbol(label, line, a.currentAddr)
 	return nil
+}
+
+// redefines reports whether line defining label is a redefinition: another
+// line (or the target platform) already defined it, or this line already did
+// in the current pass. It holds in every pass, so the final pass reports it.
+func (a *Assembler) redefines(label string, line *Line) bool {
+	if a.passDefined[label] {
+		return true
+	}
+	sym, exists := a.symbols[label]
+	return exists && sym.Defined && a.symbolLine[label] != line
+}
+
+// defineSymbol records label = value as defined by line in this pass. Later
+// passes update the value (addresses may have changed).
+func (a *Assembler) defineSymbol(label string, line *Line, value int) {
+	if sym, exists := a.symbols[label]; exists {
+		sym.Value = value
+		sym.Defined = true
+	} else {
+		a.symbols[label] = &Symbol{Name: label, Value: value, Defined: true}
+	}
+	a.symbolLine[label] = line
+	a.passDefined[label] = true
 }
 
 // recalculateSymbols recalculates all symbol addresses based on current instruction sizes
