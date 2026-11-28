@@ -311,12 +311,9 @@ func mainX3(code, y, z, p, q int) *op {
 		}
 		switch p {
 		case 0:
-			return &op{mn: "RET", um: "RET", internal: 2, note: "RET.L: internal 1 instead of 2", exec: func(c *CPU, _ byte) {
-				if c.sfx != 0 {
-					c.Cycles-- // UM0077 RET.L rows are one cycle cheaper than RET + mode byte
-				}
-				c.doRet(false)
-			}}
+			return &op{mn: "RET", um: "RET", internal: 2,
+				note: "RET.L uses 2 internal cycles as RET.L cc / RETI.L / RETN.L do; UM0077's single RET.L values (6 / 7) are one less, see DISAGREEMENTS.md",
+				exec: func(c *CPU, _ byte) { c.doRet(false) }}
 		case 1:
 			return &op{mn: "EXX", um: "EXX", exec: func(c *CPU, _ byte) {
 				c.BC, c.BC_ = c.BC_, c.BC

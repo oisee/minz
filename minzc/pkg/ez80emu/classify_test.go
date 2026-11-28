@@ -189,11 +189,6 @@ var classes = []disClass{
 			s, _, _ := instKey(in)
 			return s == 0 && in.ADL == 0 && ref.Cycles == ours.Cycles-1
 		}},
-	{id: "D25-cyc-ret-l", scope: scopeOr(mainMatch(0xFF, 0xC9), mainMatch(0xC7, 0xC0)), allowed: []string{"cycles"},
-		pred: func(in *vecIn, ours, ref *vecOut) bool {
-			s, _, _ := instKey(in)
-			return (s == 0x49 || s == 0x5B) && ref.Cycles == ours.Cycles+1
-		}},
 	{id: "D23-block-partial-cycles", scope: func(in *vecIn, trapped bool) bool {
 		_, pg, op := instKey(in)
 		rep, _ := blockRepeat(op)
