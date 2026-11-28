@@ -696,6 +696,11 @@ func inferVarTypes(f *Func) map[string]mir2.Ty {
 	for _, s := range f.Body.Body {
 		if vd, ok := s.(*VarDeclStmt); ok {
 			types[vd.Name] = vd.Ty
+			if vd.ArrayLen > 0 {
+				// A legacy array declaration names its element type; the
+				// variable is the whole array object (bound to its address).
+				types[vd.Name] = mir2.NewArray(vd.Ty, vd.ArrayLen)
+			}
 		}
 	}
 	return types

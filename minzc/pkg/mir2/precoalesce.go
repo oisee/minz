@@ -363,6 +363,10 @@ func PreallocCoalesce(f *Func) PreallocCoalesceMap {
 	// location is determined by OptimizeContracts (runs before us).  These
 	// must NOT be coalesced with internal block params: doing so would let
 	// PBQP override the ABI decision and produce a calling-convention mismatch.
+	types := make(map[Reg]Ty)
+	for r, ri := range collectRegInfo(f) {
+		types[r] = ri.Ty
+	}
 	contractParamRegs := make(map[Reg]bool, len(f.Contract.Params))
 	for _, cp := range f.Contract.Params {
 		contractParamRegs[cp.Reg] = true
@@ -394,6 +398,14 @@ func PreallocCoalesce(f *Func) PreallocCoalesceMap {
 			// Allow: equal classes, or the well-known ClassGeneral→ClassAcc upgrade.
 			if argCls != paramCls && !canUpgradeClass(argCls, paramCls) {
 				continue // incompatible classes — would force wrong physreg
+			}
+			// A merged register has one type for every later reader (register
+			// info, the signed-operand check, codegen widening). An edge may
+			// reinterpret a byte (u8 value into an i8 parameter, as C
+			// `a0 = (i8)a1` lowers); merging would retype every use of the
+			// argument, e.g. make a zero-extended u8 mul operand look signed.
+			if !coalesceTypesAgree(types[arg], tb.Params[paramIdx].Ty) {
+				continue
 			}
 			union(arg, tb.Params[paramIdx].Dst)
 		}
@@ -532,4 +544,26 @@ func PreallocCoalesce(f *Func) PreallocCoalesceMap {
 		canonical[r] = find(r)
 	}
 	return canonical
+}
+
+// coalesceTypesAgree reports whether two SSA names may share one register
+// type. Byte values are implicitly zero-extended when a wider instruction
+// reads them, so a byte name must not take the other signedness from its
+// partner: an i8 name merged into a u8 value made that value read as signed
+// (the signed-operand check refuses it; anything that trusted the type
+// would sign-extend). Word and wider names, and all other representations,
+// keep the existing class-based rule: C routinely passes i16 constants into
+// u16 parameters, and those merges are what keeps loop counters in place.
+func coalesceTypesAgree(a, b Ty) bool {
+	if a == nil || b == nil {
+		return true
+	}
+	a, b = BaseOf(a), BaseOf(b)
+	if !IsInt(a) || !IsInt(b) {
+		return true
+	}
+	if a.Width() < 16 || b.Width() < 16 {
+		return a.Width() == b.Width() && IsSigned(a) == IsSigned(b)
+	}
+	return true
 }
