@@ -710,6 +710,18 @@ func lowerFuncWithFuncNames(m *mir2.Module, f *Func, funcNames map[string]bool, 
 			l.bind(p.Name, r, p.Ty)
 			continue
 		}
+		if _, array := mir2.BaseOf(p.Ty).(*mir2.ArrayTy); array {
+			// An array-typed parameter is the caller's array object passed by
+			// address (HIR split forwards local arrays this way). Bind it
+			// exactly like an automatic array declaration, so every use in
+			// the body lowers as it did in the original function.
+			ptr := l.m.PointerType()
+			r := bld.Param(p.Name, ptr, classForParam(ptr, nonSMCIdx))
+			l.bind(p.Name, r, ptr)
+			l.localArrays[p.Name] = true
+			nonSMCIdx++
+			continue
+		}
 		cls := classForParam(p.Ty, nonSMCIdx)
 		if p.RegClass != 0 {
 			cls = p.RegClass
@@ -723,7 +735,8 @@ func lowerFuncWithFuncNames(m *mir2.Module, f *Func, funcNames map[string]bool, 
 		if !l.addressTaken[p.Name] {
 			continue
 		}
-		if _, aggregate := mir2.BaseOf(p.Ty).(*mir2.StructTy); aggregate {
+		switch mir2.BaseOf(p.Ty).(type) {
+		case *mir2.StructTy, *mir2.ArrayTy:
 			continue
 		}
 		value := l.env[p.Name]
