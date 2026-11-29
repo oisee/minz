@@ -577,7 +577,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		if mir2.FuseByteAbsDiffCFG(f) {
 			tr.FuseAbsDiff++
 		}
-		if (opt.Backend == "" || opt.Backend == "z80") && opt.Runtime == "" && !opt.CPMApplicationEntry && !opt.ZXApplicationEntry {
+		if (opt.Backend == "" || opt.Backend == "z80" || opt.Backend == "ez80") && opt.Runtime == "" && !opt.CPMApplicationEntry && !opt.ZXApplicationEntry {
 			tr.PtrThreading += mir2.RecognizeByteLoops(f)
 		}
 		n := mir2.StrengthReduceCountedPointersWithOptions(f, mir2.PointerWalkOptions{DisableAffine: opt.disableAffinePointers || variantFor(opt, f.Name).IndexedPointers})

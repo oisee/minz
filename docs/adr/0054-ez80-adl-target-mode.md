@@ -316,7 +316,7 @@ that fits 8 or 16 bits.
 | Form | Nanz | C |
 |---|---|---|
 | 16x8, window `k` = 1..16 | `(a as i32 * b as i32 >> k) as i16` | `(short)(((long)a * b) >> k)` |
-| 16x16, window `k` = 8..16 | `(a as i32 * w as i32 >> k) as i16` | `(short)(((long)a * w) >> k)` |
+| 16x16, window `k` = 1..16 | `(a as i32 * w as i32 >> k) as i16` | `(short)(((long)a * w) >> k)` |
 | sum of 16x8 products | `((x as i32 * c as i32 - z as i32 * s as i32) >> k) as i16` (up to 5 products, `+`/`-`) | `(short)(((long)x * c - (long)z * s) >> k)` |
 | whole 16x8 product | `a as i32 * b as i32` (any later use) | `(long)a * b` |
 
@@ -329,7 +329,7 @@ which 24-bit arithmetic keeps exactly), and for `k > 8` only when the exact sum
 provably fits 24 bits by the operand types: a difference of two `i16 x i8`
 products does, a sum of two does not (`-32768 * -128` twice is 2^23). A
 shape that does not match compiles as before (the generic 32-bit code: several
-thousand cycles). Not recognised: a 16x16 window below bit 8, 16x16 terms of a
+thousand cycles). Not recognised: 16x16 terms of a
 sum, an 8x8 widening (u8 x u8 is already one `MLT`), shapes whose
 intermediates are named variables used twice.
 
@@ -346,6 +346,7 @@ both positive; core = the multiply sequence without saves, operand staging and
 | i16 x i8 >> 11, >> 14 | 41 | 46 / 41 | 54 / 49 | 4402, 4432 |
 | i16 x u8 >> 8 | 22 | 27 / 24 | 35 / 32 | 3150 |
 | u16 x u8 >> 8 | 14 | 19 | 27 | 3150 |
+| i16 x i16 >> 6, >> 7 | 65, 60 | 93 / 89, 88 / 84 | 114 / 110, 109 / 105 | - |
 | i16 x i16 >> 8 | 49 | 67 / 63 | 88 / 84 | 4287 |
 | i16 x i16 >> 10 | 59 | 77 / 73 | 98 / 94 | 4307 |
 | i16 x i16 >> 14 | 53 | 71 / 67 | 92 / 88 | 4347 |
@@ -384,6 +385,34 @@ spread over the 16-bit range for 16x16) times 32 16-bit operands (all edges
 and sign combinations), sums over all values of one 8-bit operand, constant
 operands, whole products, and seeded random host-checked asserts; Nanz and
 C, default and `--Osize`, poisoned upper bytes.
+
+### Byte loops (W29)
+
+`RecognizeByteLoops` runs for `-b ez80` (it was Z80-only). It accepts the
+24-bit untyped pointer (`walkPointerTy`) where it accepted `TyPtr`, and
+`AnalyzeNaturalLoops` reads `p = ptr_add p, k` of a 24-bit pointer as an
+induction (ADL lowers `p + 1` so; the Z80 keeps `add`). Semantics checked
+against `pkg/ez80emu`: in ADL `CPIR`, `LDIR` and `LDI` step 24-bit HL/DE and
+count down the whole 24-bit BC. So:
+
+- a pointer walk and a `base + i` walk whose 16-bit index is below the count
+  (fill, copy) are exact with 24-bit HL/DE; the count is zero-extended to 24
+  bits before `LDIR` (as before);
+- a `base + i` index is admitted only zero-extended (`OffsetSign` not
+  signed);
+- the unbounded scan by a 16-bit index wraps the index at 65536 where HL
+  would go on: `LD BC,$010000 / CPIR`, and on a miss `HL -= $10000` and
+  again (a miss means the source loop never ends: no zero in the 64 KB
+  window); the length is `65535 - BC` as on the Z80. `--Osize` uses the same
+  code for that scan (the compact scalar scan walks HL without wrapping);
+- a pointer-walk scan keeps `LD BC,0 / CPIR / JP NZ`.
+
+Not recognised (also not on the Z80): copies whose index is an expression,
+e.g. the player's LZ4 loops `dst[di + i] = src[si + i]` with u16 `di + i`. In
+ADL such an index wraps at 65536 while a 24-bit `LDIR` walk would not, so
+admitting them needs a proof that `di + count <= 65536` or a run-time guard.
+Written as pointer walks (`var d: ^u8 = dst + di` ... `d[i] = s[i]`) they are
+recognised.
 
 ## Consequences
 

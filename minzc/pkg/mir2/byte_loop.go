@@ -10,7 +10,10 @@ type ByteLoopExtra struct {
 	CountTy                           Ty
 }
 
-// Semantic contracts (all address increments are modulo 65536):
+// Semantic contracts (all address increments are modulo 65536; for the 24-bit
+// pointers of eZ80 ADL modulo 2^24, the pointer's own arithmetic, and a 16-bit
+// index of base+i form never wraps since i < count <= 65535 — except the
+// unbounded scan by a 16-bit index, which wraps the index at 65536):
 // scan_zero16(p) reads until the first zero, returning the matching pointer or
 // its distance from p. A complete address-space miss continues, never returns.
 // fill_bytes16(dst,n,v) makes exactly n byte stores, including none for n=0.
@@ -109,7 +112,7 @@ func (c *byteLoopContext) root(r Reg) Reg {
 
 // address recognizes base + a zero-based unit induction, or a pointer induction.
 func (c *byteLoopContext) address(r Reg, iv LoopInduction) Reg {
-	if r == iv.Param.Dst && iv.Param.Ty == TyPtr {
+	if r == iv.Param.Dst && walkPointerTy(iv.Param.Ty) {
 		return iv.Initial
 	}
 	x := c.defs[r]
@@ -119,7 +122,12 @@ func (c *byteLoopContext) address(r Reg, iv LoopInduction) Reg {
 	if x.Op == OpMove {
 		return c.address(x.Src[0], iv)
 	}
-	if x.Op != OpPtrAdd || x.Ty != TyPtr || !plainCountedPointerInst(x) {
+	if x.Op != OpPtrAdd || !walkPointerTy(x.Ty) || !plainCountedPointerInst(x) {
+		return NoReg
+	}
+	// eZ80 ADL: the 16-bit index is widened at the add; a signed one would
+	// be sign-extended, which no block instruction does.
+	if x.Ty != TyPtr && x.OffsetSign == OffsetSigned {
 		return NoReg
 	}
 	idx := x.Src[1]
@@ -206,11 +214,11 @@ func (c *byteLoopContext) scanZero() bool {
 		return false
 	}
 	for _, iv := range l.Inductions {
-		if iv.Step != 1 || (iv.Param.Ty != TyU16 && iv.Param.Ty != TyPtr) {
+		if iv.Step != 1 || (iv.Param.Ty != TyU16 && !walkPointerTy(iv.Param.Ty)) {
 			continue
 		}
 		base := c.address(load.Src[0], iv)
-		if base == NoReg || c.types[base] != TyPtr {
+		if base == NoReg || !walkPointerTy(c.types[base]) {
 			continue
 		}
 		legal := true
@@ -320,7 +328,7 @@ func fillDestinationReadable(m *Module, defs map[Reg]*Inst, r Reg) bool {
 			}
 			return true
 		case OpConst:
-			return x.Ty != TyPtr
+			return !walkPointerTy(x.Ty)
 		case OpMove, OpExt, OpField, OpPtrAdd:
 			r = x.Src[0]
 		default:
@@ -333,7 +341,7 @@ func (c *byteLoopContext) initialAddress(r Reg, iv LoopInduction) Reg {
 	base := c.address(r, iv)
 	if base == NoReg {
 		for _, p := range c.l.Inductions {
-			if p.Param.Ty == TyPtr && p.Step == 1 {
+			if walkPointerTy(p.Param.Ty) && p.Step == 1 {
 				base = c.address(r, p)
 				if base != NoReg {
 					break
@@ -389,7 +397,7 @@ func (c *byteLoopContext) countedBytes(copying bool) bool {
 			continue
 		}
 		base := c.initialAddress(store.Src[0], iv)
-		if base == NoReg || c.types[base] != TyPtr {
+		if base == NoReg || !walkPointerTy(c.types[base]) {
 			continue
 		}
 		if !copying && !fillDestinationReadable(c.f.mod, c.defs, base) {
@@ -405,7 +413,7 @@ func (c *byteLoopContext) countedBytes(copying bool) bool {
 			}
 			extra.Load = l.Loads[0]
 			value = c.initialAddress(extra.Load.Src[0], iv)
-			if value == NoReg || c.types[value] != TyPtr {
+			if value == NoReg || !walkPointerTy(c.types[value]) {
 				continue
 			}
 			sym = copyBytesIntrinsic
@@ -526,7 +534,7 @@ func validByteLoop(f *Func, x *Inst, info map[Reg]RegInfo) bool {
 		if e.CountLoad != nil || e.ValueLoad != nil || e.CountTy != nil {
 			return false
 		}
-		return len(x.Args) == 1 && info[x.Args[0]].Ty == TyPtr && x.Dst != NoReg && (x.Ty == TyU16 || x.Ty == TyPtr) && e.Store == nil && e.Load != nil && e.Load.Op == OpLoad && e.Load.Ty == TyU8 && !e.Load.Volatile
+		return len(x.Args) == 1 && walkPointerTy(info[x.Args[0]].Ty) && x.Dst != NoReg && (x.Ty == TyU16 || walkPointerTy(x.Ty)) && e.Store == nil && e.Load != nil && e.Load.Op == OpLoad && e.Load.Ty == TyU8 && !e.Load.Volatile
 	case fillBytesIntrinsic, copyBytesIntrinsic:
 		if x.Sym == copyBytesIntrinsic && (e.CountSymbol != "" || e.ValueSymbol != "" || e.CountLoad != nil || e.ValueLoad != nil || e.Load == nil || e.Load.Volatile) {
 			return false
@@ -542,7 +550,7 @@ func validByteLoop(f *Func, x *Inst, info map[Reg]RegInfo) bool {
 		if e.CountSymbol == "" && e.CountLoad != nil || e.ValueSymbol == "" && e.ValueLoad != nil {
 			return false
 		}
-		return len(x.Args) == 3 && info[x.Args[0]].Ty == TyPtr && (e.CountTy == TyU8 || e.CountTy == TyU16) && ((e.CountSymbol != "" && x.Args[1] == NoReg && e.CountLoad != nil) || (e.CountSymbol == "" && info[x.Args[1]].Ty == e.CountTy)) && ((e.ValueSymbol != "" && x.Args[2] == NoReg && e.ValueLoad != nil) || (e.ValueSymbol == "" && ((x.Sym == fillBytesIntrinsic && info[x.Args[2]].Ty == TyU8) || (x.Sym == copyBytesIntrinsic && info[x.Args[2]].Ty == TyPtr && e.Load != nil && e.Load.Ty == TyU8 && e.Load.Op == OpLoad)))) && x.Dst == NoReg && x.Ty == TyVoid && e.Store != nil && e.Store.Op == OpStore && e.Store.Ty == TyU8 && !e.Store.Volatile
+		return len(x.Args) == 3 && walkPointerTy(info[x.Args[0]].Ty) && (e.CountTy == TyU8 || e.CountTy == TyU16) && ((e.CountSymbol != "" && x.Args[1] == NoReg && e.CountLoad != nil) || (e.CountSymbol == "" && info[x.Args[1]].Ty == e.CountTy)) && ((e.ValueSymbol != "" && x.Args[2] == NoReg && e.ValueLoad != nil) || (e.ValueSymbol == "" && ((x.Sym == fillBytesIntrinsic && info[x.Args[2]].Ty == TyU8) || (x.Sym == copyBytesIntrinsic && walkPointerTy(info[x.Args[2]].Ty) && e.Load != nil && e.Load.Ty == TyU8 && e.Load.Op == OpLoad)))) && x.Dst == NoReg && x.Ty == TyVoid && e.Store != nil && e.Store.Op == OpStore && e.Store.Ty == TyU8 && !e.Store.Volatile
 	}
 	return false
 }
@@ -574,7 +582,7 @@ func (c *byteLoopContext) countdownCopy() bool {
 			continue
 		}
 		dst, src := c.initialAddress(store.Src[0], iv), c.initialAddress(load.Src[0], iv)
-		if dst == NoReg || src == NoReg || c.types[dst] != TyPtr || c.types[src] != TyPtr {
+		if dst == NoReg || src == NoReg || !walkPointerTy(c.types[dst]) || !walkPointerTy(c.types[src]) {
 			continue
 		}
 		mapping := map[Reg]Reg{iv.Next: count}

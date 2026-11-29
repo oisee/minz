@@ -17,17 +17,37 @@ func (g *z80cg) genByteLoop(x *Inst) {
 		g.genFillBytes(x)
 		return
 	}
+	g.genScanZero(x)
+}
+
+// genScanZero emits the CPIR scan of a scan_zero16 intrinsic.
+func (g *z80cg) genScanZero(x *Inst) {
 	restore := g.saveByteLoopScratch(x, "AF", "HL", "BC")
 	g.emitParallelCopy([]parallelCopy{{srcName: g.loc(x.Args[0]), dstName: "HL", ty: TyPtr}})
 	g.emit("    XOR A")
-	g.emit("    LD BC, 0")
 	label := g.trampIdx
 	g.trampIdx++
-	g.emitf(".byte_scan_%d:", label)
-	g.emit("    CPIR")
-	// Exhaustion is not a successful match. A 16-bit scalar walk wraps and
-	// continues searching, so the block search must do the same.
-	g.emitf("    JP NZ, .byte_scan_%d", label)
+	if g.adl && x.Ty == TyU16 {
+		// ADL, base+i scan with a 16-bit index: HL and BC count 24 bits, the
+		// index wraps at 65536. Scan 65536 bytes per round (BC = $010000);
+		// after a miss, HL steps back 65536 bytes to base+0 again.
+		g.emitf(".byte_scan_%d:", label)
+		g.emit("    LD BC, 65536")
+		g.emit("    CPIR")
+		g.emitf("    JR Z, .byte_scan_hit_%d", label)
+		g.emit("    LD BC, -65536")
+		g.emit24("    ADD HL, BC")
+		g.emitf("    JR .byte_scan_%d", label)
+		g.emitf(".byte_scan_hit_%d:", label)
+	} else {
+		g.emit("    LD BC, 0")
+		g.emitf(".byte_scan_%d:", label)
+		g.emit("    CPIR")
+		// Exhaustion is not a successful match. A 16-bit scalar walk wraps and
+		// continues searching, so the block search must do the same (in ADL:
+		// a 24-bit pointer walk, as HL and BC count 24 bits).
+		g.emitf("    JP NZ, .byte_scan_%d", label)
+	}
 	if x.Ty == TyPtr {
 		g.emit("    DEC HL")
 	} else {

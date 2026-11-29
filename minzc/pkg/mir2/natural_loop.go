@@ -150,6 +150,14 @@ func AnalyzeNaturalLoops(f *Func) []*NaturalLoop {
 					continue
 				}
 				step = next.Imm
+			case OpPtrAdd:
+				// eZ80 ADL lowers p + k of a 24-bit pointer to ptr_add with a
+				// 16-bit constant offset (the Z80 keeps an add of type ptr).
+				c := insts[next.Src[1]]
+				if next.Ty == TyPtr || !walkPointerTy(next.Ty) || next.Src[0] != p.Dst || c == nil || c.Op != OpConst || c.ClsHard || c.Imm < 1 || c.Imm > 0x7FFF {
+					continue
+				}
+				step = c.Imm
 			case OpAdd, OpSub:
 				c := insts[next.Src[1]]
 				if next.Src[0] != p.Dst || c == nil || c.Op != OpConst || c.ClsHard || c.Ty != p.Ty {
