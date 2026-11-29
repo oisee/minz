@@ -29649,7 +29649,7 @@
     }
   ],
   "scope": "Scorpion sector API traps with saved native producer disks; not ROM/FDC/hardware or bootable disks",
-  "fresh_prior_sha256": "7ca1c4f921811deb73afc922b6e3a59a24d4d01c60f939e0ec819b035ba0ea92",
+  "fresh_prior_sha256": "3fc37bb7814c126e208ca00e40d37b2676ee46aebb36eb84a2cbf7ae6e649013",
   "fresh_prior": {
     "protocol": "autosiril-common-flatten/v1",
     "source_sha256": {
@@ -33270,8 +33270,8 @@
     "directory_success_executions": 9,
     "standalone_notes_sha256": "4ecfa8a78d0146fe2f7dbcdcab711fa1ca803332044b3e4d81f684c80a37039f",
     "standalone_events_sha256": "7a6a96d5a438bc27488295a580245baa14f3b6a4b6c1b896274538286891fff7",
-    "fresh_reference_sha256": "2e19ce8300eceeee3577fde94cd3362cae0ac36a6085546813735c7a97a23e91",
-    "fresh_producer_sha256": "496f6e38f15ee0bb8a2b8641485435af66f8bb15d890df71c6ca2f21c1390648",
+    "fresh_reference_sha256": "23b807f61e35b631ae27c6115de532e8e9e9b8d541662855861bf21918d63574",
+    "fresh_producer_sha256": "cd4aa84e13374a93b2cc837fe2c5843bc975b787251cbdcd4edc0afc371e7aa6",
     "fresh_reference": {
       "protocol": "autosiril-cpm-file-chain-fresh/v1",
       "source_sha256": {
@@ -33281,7 +33281,7 @@
         "research/autosiril-native/file-flatten/cpm.nanz": "ea5affe2477bd1133059efde61b21414dfa45b53ff93ab217ab8b41fa2f5c503",
         "research/autosiril-native/file-flatten/driver.go.txt": "ef255a6adcb0feabe0c5781b20f370de6ffba98ef94b10d2e898cd59f68ca777"
       },
-      "pair_receipt_sha256": "7d1a76cf38242a17428d419ef419ff10d7f64daa300529f4413a8db5ad8f94f9",
+      "pair_receipt_sha256": "694344ae209e5c9934d573307f5d2311f3780a4940f9b78adab76efec48a5ec2",
       "matrix_sha256": "b9d48e6ac84de63c5d095b3e3217196a8fc6ee9ec1024bd500ae5418e6628425",
       "oracle_source_sha256": "5575b3ac8e8a7bc5fd051ee48745726d09a205a25be0847efdc3bdf7e5a01942",
       "oracle_input_sha256": "70d0a0387564341561d7fa2247587f77904cd1780c81d503a4b0230784be5971",
@@ -42485,11 +42485,11 @@
       "rejected_native_mutants": 3,
       "directory_success_executions": 9,
       "standalone_wire_sha256": "4ecfa8a78d0146fe2f7dbcdcab711fa1ca803332044b3e4d81f684c80a37039f",
-      "standalone_mze_sha256": "21f6d487aecaabfc843a147e06c9d7a3fb7661635c7a9536f5eb2f843bb329f6",
+      "standalone_mze_sha256": "ae99fb220f77010116564be408cb8dd3578b508ee135637affd304e7644c6b18",
       "chronos_logical_sha256": "56e0b7266c9f4ba610f8d77d2475c6293d49af40e5778ad96a162f7daf50d76b",
       "scope": "CP/M and Scorpion API traps; not physical ROM/hardware",
-      "fresh_file_reference_sha256": "7d1a76cf38242a17428d419ef419ff10d7f64daa300529f4413a8db5ad8f94f9",
-      "fresh_midi_reference_sha256": "9cc35c5f1c1a53d283791e042963d9fdbfa973869b87755666149e7f2c9e9f38",
+      "fresh_file_reference_sha256": "694344ae209e5c9934d573307f5d2311f3780a4940f9b78adab76efec48a5ec2",
+      "fresh_midi_reference_sha256": "8a266f6816e07a8dbd0a5c6af6fc18ac48a61c2cb66f77bd9d08d2a56d6238de",
       "fresh_midi_executions": 342,
       "fresh_file_reference": {
         "protocol": "autosiril-file-pair-fresh/v1",
@@ -42502,7 +42502,7 @@
           "minzc/cmd/mze/cpm_record.go": "2959ad5fbd05889fdc0d1bdf991429ae163b948a424c369bd3f311f5d2a667c7",
           "minzc/cmd/mze/cpm_record_test.go": "ed65e0346a0773ddcb167ac3222a6fd434221c333bd6f995a57e1b7a889ed8d5"
         },
-        "reference_sha256": "9cc35c5f1c1a53d283791e042963d9fdbfa973869b87755666149e7f2c9e9f38",
+        "reference_sha256": "8a266f6816e07a8dbd0a5c6af6fc18ac48a61c2cb66f77bd9d08d2a56d6238de",
         "matrix_sha256": "29d8568e2178f72c60c2005e520a7ecfceb6056f5627bb21a53a796fb64a3dd8",
         "generated_source_sha256": "d214edcd4ef504308e4e1aa1ef34f4d7842cc34ea39741342c043e872ba0a875",
         "generated_driver_sha256": "2988674e20602b0f3f4e99df1b718666a918ef2a86e3e3e19f1202ccf278b47c",
@@ -45419,7 +45419,7 @@
           "target_executions": 147
         },
         "standalone_wire_sha256": "4ecfa8a78d0146fe2f7dbcdcab711fa1ca803332044b3e4d81f684c80a37039f",
-        "standalone_mze_sha256": "21f6d487aecaabfc843a147e06c9d7a3fb7661635c7a9536f5eb2f843bb329f6",
+        "standalone_mze_sha256": "ae99fb220f77010116564be408cb8dd3578b508ee135637affd304e7644c6b18",
         "local_go_overlay_sha256": null,
         "local_go_overlay_sources": {},
         "scope": "first file stage only; target note-file reader and flatten-file stage pending"
@@ -45457,10 +45457,10 @@
         "music_sha256": "9fb9f831651875e5b4b65b45a121d3f8d3b9ebce7ec6f7652a7abd909485ce9a",
         "manifest_sha256": "f2ba3f05a0700c79e9b6deff99461d1cc57d70f3c4a460ba69fcb5f82d80835d",
         "exporter_sha256": "a750f0a95d2ab2bce3bddc1c15548007febd46d94d043317e381ddfdbf71506f",
-        "consumer_sha256": "32b3ef546391637173983f00a767745df1c4adf448b422e6e6f85bf72d255a5f",
+        "consumer_sha256": "c1916bf0477acb95e903e4714bcbc473715f62aea2a018ffc4fe6ccfbd1785a3",
         "input_sha256": "8b5f831c93d6dd251fdb4f3c6986b59ccb6ace4208f4c39c12dc0d5a4db7f9db",
         "native": {
-          "assembly_sha256": "50366ca9a991eb69f436b8d6f72e862780f53a4941c7d2a51c2c0083fb8168ed",
+          "assembly_sha256": "c747a3f0d8a93a64b782c4d59b46b26a5e95289cec0eaddf8ba5d46fc7e86484",
           "backend_spills": [
             {
               "name": "_spill_midi__smf__SmfDecoder_init_r45",
@@ -51335,7 +51335,7 @@
         "go_version": "go version go1.24.3 linux/amd64",
         "ruby_version": "ruby 3.3.8 (2025-04-09 revision b200bad6cd) [x86_64-linux-gnu]",
         "crystal_version": "Crystal 1.20.1 [e60210eb9] (2026-04-29)\n\nLLVM: 20.1.8\nDefault target: x86_64-unknown-linux-gnu",
-        "git_head": "c64ecaf8aefeaa93bc6102b0287f1a2dac63257c",
+        "git_head": "d6259af51fcdb82b0b3e6c787693deab16efc094",
         "git_dirty": true,
         "scope": "complete Chronos streamed MIDI parsing/pairing/quantization on target; separate image from flatten; fresh Ruby/target boundary corpus; no combined converter or physical banking"
       },
