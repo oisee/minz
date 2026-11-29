@@ -654,6 +654,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		if err := mir2.RepairADLPointerTypes(m); err != nil {
 			return s, err
 		}
+		if os.Getenv("ADL_DEBUG") != "" {
+			fmt.Fprintln(os.Stderr, m.Dump())
+		}
 	}
 
 	// Phase 5b: interprocedural contracts (greedy default, opt-in joint PFCCO).

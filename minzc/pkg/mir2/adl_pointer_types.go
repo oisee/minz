@@ -77,11 +77,23 @@ func RepairADLPointerTypes(m *Module) error {
 			*slot = nr
 			return nil
 		}
+		// Constants that are also used as addresses stay pointers even
+		// where they appear as the right operand of a subtraction (a
+		// pointer difference).
+		usedAsAddress := map[Reg]bool{}
+		for _, b := range f.Blocks {
+			for _, inst := range b.Insts {
+				switch inst.Op {
+				case OpLoad, OpStore, OpField, OpPtrAdd:
+					usedAsAddress[inst.Src[0]] = true
+				}
+			}
+		}
 		// asOffset gives a pointer-typed constant used as an offset an
 		// integer type (signed when its value is negative).
 		asOffset := func(r Reg) {
 			d := defs[r]
-			if d == nil || d.Op != OpConst || !IsPointer(d.Ty) {
+			if d == nil || d.Op != OpConst || !IsPointer(d.Ty) || usedAsAddress[r] {
 				return
 			}
 			d.Ty, d.Cls = TyU16, ClassIndex
@@ -146,7 +158,11 @@ func RepairADLPointerTypes(m *Module) error {
 					}
 				case OpSub:
 					if isPtr(inst.Src[0]) {
-						asOffset(inst.Src[1])
+						if d := defs[inst.Src[1]]; d != nil && d.Op == OpConst && !IsPointer(d.Ty) && usedAsAddress[inst.Src[1]] {
+							asPointer(inst.Src[1]) // pointer difference with an address constant
+						} else {
+							asOffset(inst.Src[1])
+						}
 					}
 				case OpCmp:
 					if isPtr(inst.Src[0]) || isPtr(inst.Src[1]) {

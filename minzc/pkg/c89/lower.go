@@ -2216,14 +2216,35 @@ func (fl *funcLow) pointerDifference(left, right hir.Expr, stride int64) hir.Exp
 
 func (fl *funcLow) pointerOffset(offset hir.Expr, stride int64) hir.Expr {
 	ty := mir2.Ty(mir2.TyI16)
-	if fl.low.ptrTy.Width() == 24 && !mir2.IsSigned(offset.ExprTy()) {
+	if fl.low.ptrTy.Width() == 24 {
 		// 24-bit pointers (eZ80 ADL): an unsigned offset (unsigned int,
 		// unsigned short, unsigned char) is zero-extended at the pointer
 		// add; with a 16-bit int, unsigned short promotes to unsigned int.
 		// On the Z80 both wrap modulo 64 KB and the offset stays int.
-		ty = mir2.TyU16
+		if !mir2.IsSigned(offset.ExprTy()) {
+			ty = mir2.TyU16
+		}
+		if offset.ExprTy().Width() > 16 {
+			// A long offset: a constant keeps its value (it must fit 16
+			// bits, unsigned or signed); a runtime long is refused rather
+			// than truncated.
+			lit, ok := offset.(*hir.IntLitExpr)
+			switch {
+			case ok && lit.Val >= 0 && lit.Val <= 0xFFFF:
+				return pointerOffsetScaled(&hir.IntLitExpr{Val: lit.Val, Ty: mir2.TyU16}, stride, mir2.TyU16)
+			case ok && lit.Val < 0 && lit.Val >= -0x8000:
+				return pointerOffsetScaled(&hir.IntLitExpr{Val: lit.Val, Ty: mir2.TyI16}, stride, mir2.TyI16)
+			default:
+				if fl.low.typeError == nil {
+					fl.low.typeError = fmt.Errorf("c89: a long pointer offset is not supported with 24-bit pointers; use int or unsigned")
+				}
+			}
+		}
 	}
-	offset = cConvert(offset, ty)
+	return pointerOffsetScaled(cConvert(offset, ty), stride, ty)
+}
+
+func pointerOffsetScaled(offset hir.Expr, stride int64, ty mir2.Ty) hir.Expr {
 	if stride > 1 {
 		return hir.Mul(offset, &hir.IntLitExpr{Val: stride, Ty: ty}, ty)
 	}

@@ -310,6 +310,10 @@ func (g *z80cg) saveAccForCondRet(cmpInst *Inst) func() {
 }
 
 func (g *z80cg) genCmp(inst *Inst) {
+	if g.adl && (g.adlPointerOperand(inst.Src[0]) || g.adlPointerOperand(inst.Src[1])) {
+		g.genADLPointerCmp(inst)
+		return
+	}
 	if inst == g.shiftCarryCmp {
 		if g.shiftCarryDeferred {
 			return

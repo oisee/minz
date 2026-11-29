@@ -3010,10 +3010,31 @@ func (l *lowerer) lowerIndexAddr(ex *IndexExpr) mir2.Reg {
 			}
 		}
 	}
-	idx := l.lowerExpr(ex.Idx)
+	idxTy := ex.Idx.ExprTy()
+	var idx mir2.Reg
+	if lit, ok := ex.Idx.(*IntLitExpr); ok && l.m.NarrowAddressOffsets && idxTy.Width() > 16 && lit.Val >= -0x8000 && lit.Val <= 0xFFFF {
+		// eZ80 ADL: a long literal index (C: 50699 does not fit a 16-bit
+		// int) keeps its value as a 16-bit offset of the right signedness.
+		idxTy = mir2.TyU16
+		if lit.Val < 0 {
+			idxTy = mir2.TyI16
+		}
+		idx = l.bld.Const(lit.Val, idxTy, mir2.ClassIndex)
+	} else {
+		idx = l.lowerExpr(ex.Idx)
+		if l.m.NarrowAddressOffsets && idxTy.Width() > 16 {
+			// A runtime 24/32-bit index is truncated to the 16-bit offset
+			// width of the ADL pointer ABI (objects are below 64 KB).
+			narrow := mir2.Ty(mir2.TyU16)
+			if mir2.IsSigned(idxTy) {
+				narrow = mir2.TyI16
+			}
+			idx = l.bld.Trunc(idx, idxTy, narrow, mir2.ClassIndex)
+			idxTy = narrow
+		}
+	}
 
 	var offset mir2.Reg
-	idxTy := ex.Idx.ExprTy()
 	addressTy := mir2.Ty(mir2.TyU16)
 	signedOffset := false
 	if l.m.PointerBits == 24 && l.m.NarrowAddressOffsets {

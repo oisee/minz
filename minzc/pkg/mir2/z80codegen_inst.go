@@ -16,13 +16,6 @@ func (g *z80cg) genInst(inst *Inst) {
 		saved := g.addrMode
 		g.addrMode = g.z80AddressInst(inst)
 		defer func() { g.addrMode = saved }()
-		// pointer - integer: the subtraction is 24-bit, so the 16-bit
-		// integer is widened in its home first (its 16-bit value is kept).
-		if inst.Op == OpSub && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
-			if _, c := g.constVals[inst.Src[1]]; !c {
-				g.emitADLExtendTo(g.loc(inst.Src[1]), g.adlOffsetSigned(inst, inst.Src[1]))
-			}
-		}
 		// A pointer converted to a 24/32-bit integer keeps bits 16-23: they
 		// are captured before the 16-bit conversion and written into the
 		// wide value's third byte after it.
@@ -283,6 +276,11 @@ func (g *z80cg) genInst(inst *Inst) {
 		g.genBinOp("ADD", inst)
 
 	case OpSub:
+		// pointer - integer: a dedicated 24-bit form (ADR 0054 §3).
+		if g.adl && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
+			g.genADLPointerSub(inst)
+			break
+		}
 		g.lastFlagsLhs = "" // clear stale tracking before this sub
 		g.lastFlagsRhs = ""
 		cv, constant := g.constVals[inst.Src[1]]
