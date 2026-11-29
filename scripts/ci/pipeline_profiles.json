@@ -461,6 +461,7 @@
     "TestSQLiteASMInputABI",
     "TestSQLiteOriginalBoundedPortAPIs",
     "TestSQLiteOriginalWholeMain",
+    "TestSarWordByteMoveNative",
     "TestSavedWeightedReadmissionContractGraceMatrix",
     "TestSavedWeightedTableReadmissionNativeCaller",
     "TestScalarPointerSourceVMZ80",
