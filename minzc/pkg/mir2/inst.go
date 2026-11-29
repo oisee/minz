@@ -87,6 +87,10 @@ type Inst struct {
 	// replaces the offset register by a differently typed one cannot change
 	// how the backend widens it (ADR 0054). Zero: decide from the register.
 	OffsetSign OffsetSign `json:",omitempty"`
+	// WideMul marks a widening multiply recognised for the eZ80 ADL target
+	// just before allocation (RecognizeADLWideMul, adl_wide_mul.go); only
+	// the ADL emitter reads it, and only the allocator runs in between.
+	WideMul *WideMul `json:",omitempty"`
 
 	// Call metadata (OpCall, OpCallIndirect)
 	CallAttr            CallAttrs

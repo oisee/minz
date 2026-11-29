@@ -274,9 +274,18 @@ func (g *z80cg) genInst(inst *Inst) {
 	case OpAdd:
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
+		if g.adl && inst.WideMul != nil {
+			g.genADLAcc24Arith(inst)
+			break
+		}
 		g.genBinOp("ADD", inst)
 
 	case OpSub:
+		if g.adl && inst.WideMul != nil {
+			g.lastFlagsLhs, g.lastFlagsRhs = "", ""
+			g.genADLAcc24Arith(inst)
+			break
+		}
 		// pointer - integer: a dedicated 24-bit form (ADR 0054 §3).
 		if g.adl && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
 			g.genADLPointerSub(inst)
@@ -504,15 +513,18 @@ func (g *z80cg) genInst(inst *Inst) {
 		}
 		g.genShift("SLA", inst)
 
-	case OpShr:
+	case OpShr, OpSar:
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
-		g.genShift("SRL", inst)
-
-	case OpSar:
-		g.lastFlagsLhs = ""
-		g.lastFlagsRhs = ""
-		g.genShift("SRA", inst)
+		if g.adl && inst.WideMul != nil {
+			g.genADLAcc24Extract(inst)
+			break
+		}
+		if inst.Op == OpShr {
+			g.genShift("SRL", inst)
+		} else {
+			g.genShift("SRA", inst)
+		}
 
 	case OpPackBytes:
 		g.genPackBytes(inst)

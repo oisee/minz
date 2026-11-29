@@ -379,6 +379,11 @@ func verifySignedWordOperands(f *Func) error {
 			default:
 				continue
 			}
+			// eZ80 ADL widening multiply (adl_wide_mul.go): the extension of
+			// each operand is recorded on the instruction.
+			if i.WideMul != nil {
+				continue
+			}
 			// eZ80 ADL (ADR 0054): a 16-bit offset in pointer arithmetic is
 			// widened by the backend, signed by its type.
 			if f.mod != nil && f.mod.NarrowAddressOffsets && i.Ty != nil && IsPointer(i.Ty) {

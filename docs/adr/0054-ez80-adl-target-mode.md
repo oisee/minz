@@ -292,6 +292,75 @@ LD E,L` 2 bytes 2 cycles, the widening 8 bytes 14 cycles, `MLT` 6 cycles.
 A 16-bit store to a global stays byte-wise (`LD (nn),rr` writes three
 bytes); only its `PUSH AF / POP AF` goes when A is dead.
 
+### Widening multiplies (W29, stage 4)
+
+The scene code multiplies 16-bit values by 8- or 16-bit values and keeps a
+16-bit window of the product. `RecognizeADLWideMul` (`adl_wide_mul.go`)
+rewrites these shapes for `-b ez80` just before allocation, after every MIR
+optimisation, into 16-bit instructions marked `Inst.WideMul`; the ADL emitter
+(`z80codegen_mlt_wide.go`) emits them with `MLT`. Decided there, not in the
+emitter, because by emission the 32-bit temporaries already have two-pair
+homes or spill slots; and as a marked `OpMul`/`OpAdd`/`OpSub`/`OpSar`, not a
+new opcode, because allocation and liveness then need no change (they see an
+ordinary two-operand 16-bit instruction). Signed operands correct the
+unsigned `MLT` product (`a*b = au*bu - [a<0]*bu*2^16 - [b<0]*au*2^8`), two
+conditional subtractions; nothing measured cheaper.
+
+**Source idioms that trigger a form.** `a`, `x`, `z` 16-bit (`i16`/`u16`),
+`b`, `c`, `s` 8-bit (`i8`/`u8`), `w` 16-bit; `k` a constant. In Nanz the
+widening is `as i32` (or `as u32`, `as i24`, `as u24`), in C a cast to
+`long`/`unsigned long` of one operand (the other is converted by the usual
+arithmetic conversions); either operand may instead be an integer constant
+that fits 8 or 16 bits.
+
+| Form | Nanz | C |
+|---|---|---|
+| 16x8, window `k` = 1..16 | `(a as i32 * b as i32 >> k) as i16` | `(short)(((long)a * b) >> k)` |
+| 16x16, window `k` = 8..16 | `(a as i32 * w as i32 >> k) as i16` | `(short)(((long)a * w) >> k)` |
+| sum of 16x8 products | `((x as i32 * c as i32 - z as i32 * s as i32) >> k) as i16` (up to 5 products, `+`/`-`) | `(short)(((long)x * c - (long)z * s) >> k)` |
+| whole 16x8 product | `a as i32 * b as i32` (any later use) | `(long)a * b` |
+
+Conditions: each intermediate (extension, product, sum, shift) is used once,
+inside one statement (one basic block); the result is truncated to 16 bits
+(`as i16`/`as u16`, `(short)`); `>>` is arithmetic or logical (the same bits
+for these windows); `k <= 16` with a 32-bit multiply, `k <= 8` with a 24-bit
+one. A sum is admitted for `k <= 8` always (the window lies in bits 0..23,
+which 24-bit arithmetic keeps exactly), and for `k > 8` only when the exact sum
+provably fits 24 bits by the operand types: a difference of two `i16 x i8`
+products does, a sum of two does not (`-32768 * -128` twice is 2^23). A
+shape that does not match compiles as before (the generic 32-bit code: several
+thousand cycles). Not recognised: a 16x16 window below bit 8, 16x16 terms of a
+sum, an 8x8 widening (u8 x u8 is already one `MLT`), shapes whose
+intermediates are named variables used twice.
+
+Measured on `pkg/ez80emu` (`mze80 -trace`), function body of a one-statement
+function including its register saves and `RET`, both operands negative /
+both positive; core = the multiply sequence without saves, operand staging and
+`RET`; before = the generic 32-bit code of the same function:
+
+| Form | bytes | core cycles | body cycles | before |
+|---|---|---|---|---|
+| i16 x i8 >> 6 | 41 | 42 / 37 | 66 / 61 | 4344 |
+| i16 x i8 >> 7 | 38 | 39 / 34 | 63 / 58 | 4362 |
+| i16 x i8 >> 8 | 34 | 35 / 30 | 59 / 54 | 4372 |
+| i16 x i8 >> 11, >> 14 | 46 | 47 / 42 | 71 / 66 | 4402, 4432 |
+| i16 x u8 >> 8 | 27 | 28 / 25 | 52 / 49 | 3150 |
+| u16 x u8 >> 8 | 15 | 20 | 28 | 3150 |
+| i16 x i16 >> 8 | 53 | 67 / 63 | 104 / 100 | 4287 |
+| i16 x i16 >> 10 | 69 | 83 / 79 | 120 / 116 | 4307 |
+| i16 x i16 >> 14 | 57 | 71 / 67 | 108 / 104 | 4347 |
+| i16 x u16 >> 10 | 62 | 76 / 74 | 113 / 111 | 3367 |
+| (i16 x i8 - i16 x i8) >> 7 | 86 | 139 / 129 | 167 / 157 | 8684 |
+| sum of three i16 x i8, >> 6 | 132 | 226 / 211 | 257 / 242 | 12972 |
+
+Verification (`TestEZ80ADLWideMul`, `TestEZ80ADLWideMulC`): every form
+against a reference computed on the emulator from a running sum by the
+generic 32-bit code, over all 256 values of the 8-bit operand (256 values
+spread over the 16-bit range for 16x16) times 32 16-bit operands (all edges
+and sign combinations), sums over all values of one 8-bit operand, constant
+operands, whole products, and seeded random host-checked asserts; Nanz and
+C, default and `--Osize`, poisoned upper bytes.
+
 ## Consequences
 
 The ADL path shares every allocator and emitter fix with Z80. The cost is an

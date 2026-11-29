@@ -693,6 +693,14 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			mir2.NarrowWideningByteMul(f)
 		}
 	}
+	// eZ80 ADL: widening multiplies whose product is shifted and truncated
+	// become MLT forms (adl_wide_mul.go). The last MIR rewrite before
+	// allocation: no other pass sees the marked instructions.
+	if opt.Backend == "ez80" {
+		for _, f := range m.Funcs {
+			mir2.RecognizeADLWideMul(f)
+		}
+	}
 
 	// Register allocation: per-function PBQP, combined result for codegen.
 	combined := &mir2.AllocResult{Locs: make(map[mir2.Reg]mir2.PhysLoc)}

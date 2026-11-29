@@ -19,6 +19,10 @@ func (g *z80cg) genMul(inst *Inst) {
 	lhs := g.loc(inst.Src[0])
 
 	if inst.Ty.Width() >= 24 {
+		if g.adl && inst.WideMul != nil {
+			g.genADLWideMulFull(inst)
+			return
+		}
 		g.genMul32(inst)
 		return
 	}
@@ -235,6 +239,11 @@ func (g *z80cg) genMul(inst *Inst) {
 // DJNZ counter (A = multiplier, DE = multiplicand, HL = result, B = 8) — the
 // layout of research/c89-benchmark/fusion/hand-asm/fusion_dot_product.a80.
 func (g *z80cg) genMul16(inst *Inst) {
+	// eZ80 ADL: widening multiplies (adl_wide_mul.go, z80codegen_mlt_wide.go).
+	if g.adl && inst.WideMul != nil {
+		g.genADLWideMul(inst)
+		return
+	}
 	// Query using the original instruction identity, before commutative staging
 	// makes a local copy. Include pair aliases and live operands, but not dst.
 	live := g.regsLiveAfterInst(inst)
