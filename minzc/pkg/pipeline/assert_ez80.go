@@ -39,7 +39,7 @@ import (
 
 const (
 	ez80AssertProgramOrg = 0x040000
-	ez80AssertBootOrg    = 0x0B0000
+	ez80AssertBootOrg    = 0x0B0000 // inside Agon RAM, above the stack
 	ez80AssertStackTop   = 0x0AFF00
 	ez80AssertMaxCycles  = 400_000_000
 )
@@ -222,6 +222,28 @@ func buildEZ80AssertBoot(k int, a hir.Assert, mf *mir2.Func, ar *mir2.AllocResul
 	return b.String(), nil
 }
 
+// agonRAM is the Agon Light 2's external RAM, [$040000, $0C0000). Below it
+// is flash (MOS); the assert machine treats everything outside RAM as
+// read-only $FF, so a program that writes through a 16-bit absolute address
+// (bank 0, flash on the Agon) fails here as it would on the machine instead
+// of passing on a flat 16 MB RAM.
+const agonRAMStart, agonRAMEnd = 0x040000, 0x0C0000
+
+type agonBus struct{ *ez80emu.FlatBus }
+
+func (b agonBus) ReadMem(a uint32) byte {
+	if a &= 0xFFFFFF; a < agonRAMStart || a >= agonRAMEnd {
+		return 0xFF
+	}
+	return b.FlatBus.ReadMem(a)
+}
+
+func (b agonBus) WriteMem(a uint32, v byte) {
+	if a &= 0xFFFFFF; a >= agonRAMStart && a < agonRAMEnd {
+		b.FlatBus.WriteMem(a, v)
+	}
+}
+
 // ez80Machine is one emulated eZ80 with the program loaded.
 type ez80Machine struct {
 	bus  *ez80emu.FlatBus
@@ -238,7 +260,7 @@ func newEZ80Machine(prog *ez80Program) *ez80Machine {
 			m.exit = true
 		}
 	}
-	m.cpu = ez80emu.New(m.bus)
+	m.cpu = ez80emu.New(agonBus{m.bus})
 	m.reload()
 	return m
 }
