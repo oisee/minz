@@ -501,7 +501,7 @@ def reduction_check(text, status, check):
     return check(text)
 
 
-def fuzz_one(seed, mz, timeout, output, reduce=True, mode="folded", signed=False, masked_loops=False, byte_shifts=False):
+def fuzz_one(seed, mz, timeout, output, reduce=True, mode="folded", signed=False, masked_loops=False, byte_shifts=False, target='z80'):
     src, args = generated(seed, signed, masked_loops, byte_shifts)
     try:
         program = with_assert(src, args, mode)
@@ -511,6 +511,8 @@ def fuzz_one(seed, mz, timeout, output, reduce=True, mode="folded", signed=False
         path = Path(temp) / 'case.nanz'
         def check(text, backend='z80'):
             path.write_text(text)
+            if backend == 'z80':
+                backend = target  # --target ez80: the native side runs on ez80emu
             return run_compiler(mz, path, timeout, backend=backend)
         mir = check(program, 'mir2')
         z80 = check(program)
@@ -540,6 +542,8 @@ def main():
                    help='all: fail on any finding (default); backend: fail on backend/compiler failures or less than 95%% passing seeds; report all findings')
     p.add_argument('--mode', choices=('folded', 'direct-call'), default='folded',
                    help='folded: assert a constant-foldable wrapper; direct-call: execute f with assertion arguments')
+    p.add_argument('--target', choices=('z80', 'ez80'), default='z80',
+                   help='z80 (default) or ez80: run the native side with -b ez80 on ez80emu, registers poisoned (ADR 0054); statuses keep the Z80 names')
     corpus = p.add_mutually_exclusive_group()
     corpus.add_argument('--masked-loops', action='store_true', help='opt in to masked byte predicates inside while loops; preserves default and signed seeds')
     corpus.add_argument('--signed', action='store_true', help='opt in to signed variables, negative literals and comparisons; preserves default seeds')
@@ -550,7 +554,7 @@ def main():
     a.output.mkdir(parents=True, exist_ok=True)
     mz = str(Path(a.mz).resolve())
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.j) as pool:
-        results = list(pool.map(lambda seed: fuzz_one(seed, mz, a.timeout, a.output, not a.no_reduce, a.mode, a.signed, a.masked_loops, a.byte_shifts), range(a.seed, a.seed+a.count)))
+        results = list(pool.map(lambda seed: fuzz_one(seed, mz, a.timeout, a.output, not a.no_reduce, a.mode, a.signed, a.masked_loops, a.byte_shifts, a.target), range(a.seed, a.seed+a.count)))
     (a.output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
     for status in ['pass', 'MIR2 != oracle', 'Z80 != MIR2', 'assembly failure', 'compiler error', 'oracle error']:
         print(f'{status}: {sum(r["status"] == status for r in results)}')
@@ -559,7 +563,7 @@ def main():
             print(f'seed {r["seed"]}: {r["status"]}: {r["error"]}')
     passes = sum(r['status'] == 'pass' for r in results)
     floor_failed = passes * 100 < len(results) * 95
-    print(f'Passing seeds: {passes}/{len(results)}; minimum 95%; mode: {a.mode}')
+    print(f'Passing seeds: {passes}/{len(results)}; minimum 95%; mode: {a.mode}' + (f'; target: {a.target}' if a.target != 'z80' else ''))
     blocking = {'Z80 != MIR2', 'assembly failure', 'compiler error'}
     return int(floor_failed or any(r['status'] != 'pass' if a.fail_on == 'all' else r['status'] in blocking
                    for r in results))

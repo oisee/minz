@@ -62,6 +62,8 @@ def enumerate_asserts(root, files, globs, mz, jobs=1, timeout=30, errors=None, p
 
 def run_compiler(mz, path, timeout, cwd=None, lines=None, expected=1, control=None, backend='z80', control_element=0):
     cmd = [mz, str(path), '--assert-receipt', '--asserts-force', backend, '-o', '/dev/null']
+    if backend == 'ez80':
+        cmd[2:2] = ['-b', 'ez80']  # eZ80 ADL asserts run on the eZ80 product (ADR 0054)
     if lines is not None:
         cmd += ['--assert-lines', ','.join(map(str, lines))]
     if control is not None:
