@@ -155,6 +155,7 @@
     "TestEZ80ADLWordFlagsAndExtensions",
     "TestEZ80AssertModeRunsInProcess",
     "TestEZ80AssertPoisonsUpperBytes",
+    "TestEZ80GlobalAddressInitializer",
     "TestEmitterKeepsBlockOrderNative",
     "TestErrorABIRejectsUnimplementedBackend",
     "TestErrorABIRejectsUnsupportedBeforeLowering",

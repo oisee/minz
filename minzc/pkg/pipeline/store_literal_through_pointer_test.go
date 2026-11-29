@@ -52,3 +52,32 @@ assert small() == -7
 	}
 	runEZ80Native(t, "store_literal.nanz", source)
 }
+
+// R01: a global pointer initialised with an address is a 3-byte relocation
+// under the ADL pointer ABI; also an address plus offset and a function
+// address. Run on the eZ80 with poisoned registers.
+func TestEZ80GlobalAddressInitializer(t *testing.T) {
+	const source = `global tab: [u8; 4] = [1, 2, 3, 4]
+global words: [i16; 3] = [10, -20, 30]
+global p: ^u8 = &tab[0]
+global q: ^u8 = &tab[1] + 2
+global w: ^i16 = &words[2]
+
+fun main() -> u8 {
+    return p[2]
+}
+
+fun last() -> u8 {
+    return q^
+}
+
+fun word() -> i16 {
+    return w^
+}
+
+assert main() == 3
+assert last() == 4
+assert word() == 30
+`
+	runEZ80Native(t, "global_address.nanz", source)
+}
