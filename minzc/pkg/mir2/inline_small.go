@@ -2,6 +2,8 @@ package mir2
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 )
 
@@ -48,6 +50,9 @@ func InlineSmall(m *Module, maxBlocks, maxInsts, growth int, allowPointers bool,
 		return false
 	}
 	callerLimit := inlineSmallCallerLimit
+	if v, err := strconv.Atoi(os.Getenv("MZ_W39_INLCAP")); err == nil {
+		callerLimit = v // measurement override (W39 stage 4); 0 = no limit
+	}
 	changed := false
 	for _, caller := range m.Funcs {
 		if caller == nil || keepCallers[caller.Name] || small[caller.Name] != nil {
@@ -274,10 +279,13 @@ func freshInlineLabel(f *Func) string {
 }
 
 // inlineSmallCallerLimit: callers with more MIR instructions than this (as
-// lowered, before optimisation) keep their calls. The allocator gives every
-// value one home for the whole function, so inlining into a large function
-// raises the pressure everywhere in it: on the scene (eZ80) with no limit
-// v0 got 8% slower (do_rows, hadd, proj_axis spilled more); 100 made both
-// benchmark versions faster (v0 -1.3%, v4 -0.5% against no inlining), 150
-// helped v0 more (-2.4%) but slowed v4 (+0.3%).
-var inlineSmallCallerLimit = 100
+// lowered, before optimisation) keep their calls. Inlining into a large
+// function raises the register pressure everywhere in it. Before the W39
+// allocator (one home per value for the whole function) no limit made scene
+// v0 8% slower and 100 was the best cap. With frequency-weighted costs and
+// spilling as a MIR rewrite (W39 stages 1-2), measured on the scene (v0 / v4
+// average cycles per picture): 100: 3,404,469 / 2,037,289; 150: 3,391,186 /
+// 2,034,579; 200: 3,384,453 / 2,027,782; 300: 3,381,761 / 2,099,250; none:
+// 3,411,223 / 2,099,258. Between 200 and 300 a large v4 caller still gets
+// slower, so the limit stays, at 200.
+var inlineSmallCallerLimit = 200
