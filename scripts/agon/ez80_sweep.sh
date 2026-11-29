@@ -1,6 +1,7 @@
 #!/bin/bash
 # Measure `mz -b ez80` over the example corpus: compile, assemble, and run every
-# assert in fab-agon-emulator (see ez80_asserts.go for the harness).
+# assert on the eZ80 with poisoned registers (see ez80_asserts.go). EZ80_EMU=fab runs the
+# images in fab-agon-emulator instead of pkg/ez80emu in process (the default).
 #
 #   scripts/agon/ez80_sweep.sh OUTDIR [FILE...]
 #
@@ -20,7 +21,7 @@ cd "$repo/minzc" || exit 2
 if [ $# -eq 0 ]; then
   set -- ../examples/agon/*.nanz ../examples/agon/*.minz ../examples/nanz/*.nanz ../examples/c89/*.c ../examples/c/*.c
 fi
-printf '%s\n' "$@" | xargs -P3 -n1 "$out/ez80_asserts" -run "$here/run.sh" -keep "$out/keep" -timeout 6 \
+printf '%s\n' "$@" | xargs -P3 -n1 "$out/ez80_asserts" -emu "${EZ80_EMU:-internal}" -run "$here/run.sh" -keep "$out/keep" -timeout 6 \
   > "$out/raw.jsonl" 2> "$out/stderr.txt"
 # The compiler prints diagnostics on stdout too; keep only the JSON lines.
 grep '^{' "$out/raw.jsonl" > "$out/results.jsonl"
