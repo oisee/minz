@@ -84,3 +84,78 @@ assert through(10) == 55
 		runEZ80Native(t, name, src)
 	}
 }
+
+// Pointer walks on 24-bit pointers (walkPointerTy): a walk replaces
+// base + ext(i) only where the 16-bit index provably does not wrap.
+func TestEZ80ADLPointerWalks(t *testing.T) {
+	cases := map[string]string{
+		"walks.c": `unsigned char b[600];
+unsigned short w[40];
+unsigned short up(unsigned short n) {
+    unsigned short i, s = 0;
+    for (i = 0; i < n; i++) b[i] = (unsigned char)(i * 3);
+    for (i = 0; i < n; i++) s += b[i];
+    return s;
+}
+unsigned short words(unsigned char n) {
+    unsigned char i;
+    unsigned short s = 0;
+    for (i = 0; i < n; i++) w[i] = i * 1000u;
+    for (i = 0; i < n; i++) s += w[i];
+    return s;
+}
+unsigned short down(unsigned short n) {
+    unsigned short i, s = 0;
+    up(600);
+    for (i = n; i > 0; i--) s += b[i - 1];
+    return s;
+}
+unsigned short off(unsigned char n) {
+    unsigned char i;
+    unsigned short s = 0;
+    up(600);
+    for (i = 0; i < n; i++) s += b[i + 300] + b[2 * i];
+    return s;
+}
+short neg(void) {
+    short i, s = 0;
+    short *p = (short *)&w[20];
+    words(40);
+    for (i = 0; i < 10; i++) s += p[i - 10];
+    return s;
+}
+unsigned char big(void) {
+    unsigned short i;
+    unsigned char r = 0;
+    for (i = 60000u; i < 60010u; i++) r += (unsigned char)i;
+    return r;
+}
+// assert up(600) == 10716
+// assert words(40) == 59104
+// assert down(600) == 10716
+// assert off(100) == 24726
+// assert neg() == 13928
+// assert big() == 237
+`,
+		"walks.nanz": `global buf: [u8; 256]
+fun fill(n: u8) -> u8 {
+    var i: u8 = 0
+    while i < n {
+        buf[i] = i xor 0x5A
+        i = i + 1
+    }
+    var s: u8 = 0
+    var j: u8 = 0
+    while j < n {
+        s = s + buf[j]
+        j = j + 1
+    }
+    return s
+}
+assert fill(200) == 124
+`,
+	}
+	for name, src := range cases {
+		runEZ80Native(t, name, src)
+	}
+}

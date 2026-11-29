@@ -28,6 +28,7 @@ func strengthReduceAffinePointers(f *Func) int {
 			}
 		}
 	}
+	adl := f.mod != nil && f.mod.PointerType().Width() == 24
 	changed := 0
 	for _, l := range AnalyzeNaturalLoops(f) {
 		if l.Opaque || countPredecessors(f, l.Header.Label) != 2 {
@@ -121,6 +122,9 @@ func strengthReduceAffinePointers(f *Func) int {
 					if x.Op == OpMove && (x.Ty.Width() != 16 && (x.Ty != TyU8 || a.low < 0 || a.high > 255)) {
 						return affine{}, false
 					}
+					if ok && adl && x.Ty.Width() == 16 && !adlWordRange(x.Ty, a.low, a.high) {
+						return affine{}, false
+					}
 					return a, ok
 				case OpAdd, OpSub, OpMul:
 					a, ok := match(x.Src[0], depth+1)
@@ -148,6 +152,10 @@ func strengthReduceAffinePointers(f *Func) int {
 							return affine{}, false
 						}
 					} else if x.Ty.Width() != 16 {
+						return affine{}, false
+					} else if adl && !adlWordRange(x.Ty, c.low, c.high) {
+						// ADL: the walk is 24-bit, so the 16-bit index must
+						// not wrap anywhere in its computation.
 						return affine{}, false
 					}
 					return c, true
@@ -205,11 +213,14 @@ func strengthReduceAffinePointers(f *Func) int {
 			var walkOf []int
 			walks := map[walkKey]int{}
 			for _, x := range affineBodyInsts(body) {
-				if x.Op != OpPtrAdd || x.Ty != TyPtr || !plainCountedPointerInst(x) {
+				if x.Op != OpPtrAdd || !walkPointerTy(x.Ty) || !plainCountedPointerInst(x) {
 					continue
 				}
 				a, ok := match(x.Src[1], 0)
 				if !ok || (a.scale != 1 && a.scale != 2) || !canInit(x.Dst, 0) {
+					continue
+				}
+				if adl && !adlOffsetRange(x, types[x.Src[1]], a.low, a.high) {
 					continue
 				}
 				// The base must be invariant, including a known normal global symbol.
@@ -291,14 +302,14 @@ func strengthReduceAffinePointers(f *Func) int {
 				initial := init(x.Dst)
 				walk, bump := f.AllocReg(), f.AllocReg()
 				walkRegs[walkOf[n]] = walk
-				l.Header.Params = append(l.Header.Params, BlockParam{Dst: walk, Ty: TyPtr, Class: ClassPointer})
+				l.Header.Params = append(l.Header.Params, BlockParam{Dst: walk, Ty: x.Ty, Class: ClassPointer})
 				appendAffinePointerEdge(l.Preheader.Term, l.Header.Label, initial)
 				// OpPtrBump(-1) is the SoA column sentinel, not subtraction.
 				// Use ordinary word subtraction for a descending modular pointer.
-				advance := &Inst{Op: OpPtrBump, Dst: bump, Src: [2]Reg{walk}, Imm: a.scale, Ty: TyPtr, Cls: ClassPointer, SrcFile: x.SrcFile, SrcLine: x.SrcLine}
+				advance := &Inst{Op: OpPtrBump, Dst: bump, Src: [2]Reg{walk}, Imm: a.scale, Ty: x.Ty, Cls: ClassPointer, SrcFile: x.SrcFile, SrcLine: x.SrcLine}
 				if iv.Step < 0 {
 					stride := f.AllocReg()
-					l.Latch.Insts = append(l.Latch.Insts, &Inst{Op: OpConst, Dst: stride, Imm: a.scale, Ty: TyPtr, Cls: ClassPointer})
+					l.Latch.Insts = append(l.Latch.Insts, &Inst{Op: OpConst, Dst: stride, Imm: a.scale, Ty: x.Ty, Cls: ClassPointer})
 					advance.Op = OpSub
 					advance.Imm = 0
 					advance.Src[1] = stride
@@ -734,4 +745,24 @@ func affinePointerProfitable(f *Func, l *NaturalLoop, iv LoopInduction, candidat
 		}
 	}
 	return true
+}
+
+// adlWordRange: the exact values lo..hi are representable in the 16-bit
+// type t, i.e. computing them in 16 bits did not wrap.
+func adlWordRange(t Ty, lo, hi int64) bool {
+	if IsSigned(t) {
+		return lo >= -32768 && hi <= 32767
+	}
+	return lo >= 0 && hi <= 65535
+}
+
+// adlOffsetRange: the ADL widening of the ptr_add offset (zero or sign by
+// OffsetSign, else by the offset's type) gives back the exact value for
+// every index in lo..hi, so base+ext(offset) equals the 24-bit walk.
+func adlOffsetRange(x *Inst, offTy Ty, lo, hi int64) bool {
+	signed := x.OffsetSign == OffsetSigned || x.OffsetSign == OffsetUnknown && offTy != nil && IsSigned(offTy)
+	if signed {
+		return lo >= -32768 && hi <= 32767
+	}
+	return lo >= 0 && hi <= 65535
 }

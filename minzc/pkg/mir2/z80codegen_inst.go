@@ -13,9 +13,10 @@ import (
 
 func (g *z80cg) genInst(inst *Inst) {
 	if g.adl {
-		saved := g.addrMode
+		saved, savedInst := g.addrMode, g.adlCurInst
 		g.addrMode = g.z80AddressInst(inst)
-		defer func() { g.addrMode = saved }()
+		g.adlCurInst = inst
+		defer func() { g.addrMode, g.adlCurInst = saved, savedInst }()
 		// A pointer converted to a 24/32-bit integer keeps bits 16-23: they
 		// are captured before the 16-bit conversion and written into the
 		// wide value's third byte after it.
