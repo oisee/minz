@@ -1,0 +1,118 @@
+package mir2
+
+import (
+	"strings"
+	"testing"
+)
+
+// widen is the text emitADLExtendPair writes for a zero widening of DE.
+const adlWidenDE = `    ; @adlx DE z
+    PUSH HL
+    OR A
+    SBC HL, HL
+    LD H, D
+    LD L, E
+    EX DE, HL
+    POP HL
+    ; @adlx-end`
+
+const adlWidenDESigned = `    ; @adlx DE s
+    PUSH HL
+    OR A
+    SBC HL, HL
+    BIT 7, D
+    JR Z, .adl_sext_1
+    DEC HL
+.adl_sext_1:
+    LD H, D
+    LD L, E
+    EX DE, HL
+    POP HL
+    ; @adlx-end`
+
+func adlCountWidenings(s string) int { return strings.Count(s, "SBC HL, HL") }
+
+func TestADLUpperRemovesWideningOfKnownPair(t *testing.T) {
+	cases := []struct {
+		name, body string
+		keep       int // widenings left
+	}{
+		{"const zero-upper", "    LD DE, 5\n" + adlWidenDE, 0},
+		{"const 65535", "    LD DE, 65535\n" + adlWidenDE, 0},
+		{"negative const is not zero-upper", "    LD DE, -3\n" + adlWidenDE, 1},
+		{"negative const is sign-extended", "    LD DE, -3\n" + adlWidenDESigned, 0},
+		{"40000 is not sign-extended", "    LD DE, 40000\n" + adlWidenDESigned, 1},
+		{"memory load is unknown", "    LD DE, (x)\n" + adlWidenDE, 1},
+		{"byte writes keep the fact", "    LD DE, 0\n    LD E, A\n    LD D, B\n" + adlWidenDE, 0},
+		{"fact moves through the stack", "    LD HL, 7\n    PUSH HL\n    POP DE\n" + adlWidenDE, 0},
+		{"EX DE,HL moves the fact", "    LD HL, 7\n    EX DE, HL\n" + adlWidenDE, 0},
+		{"a call kills", "    LD DE, 7\n    CALL g\n" + adlWidenDE, 1},
+		{".S arithmetic kills", "    LD DE, 7\n    EX DE, HL\n    ADD.S HL, BC\n    EX DE, HL\n" + adlWidenDE, 1},
+		{"24-bit INC kills", "    LD DE, 7\n    INC DE\n" + adlWidenDE, 1},
+		{"proven INC keeps", "    LD DE, 7\n    INC DE ; @adlnw\n" + adlWidenDE, 0},
+		{"join with unknown", "    LD DE, 7\n    JR Z, .f_j\n    LD DE, (x)\n.f_j:\n" + adlWidenDE, 1},
+		{"join of known", "    LD DE, 7\n    JR Z, .f_j\n    LD DE, 9\n.f_j:\n" + adlWidenDE, 0},
+	}
+	for _, c := range cases {
+		src := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n" + c.body + "\n    ADD HL, DE\n    LD A, (HL)\n    RET\n"
+		out := adlUpperPass(src)
+		if got := adlCountWidenings(out); got != c.keep {
+			t.Errorf("%s: %d widenings left, want %d:\n%s", c.name, got, c.keep, out)
+		}
+		if strings.Contains(out, "@adl") {
+			t.Errorf("%s: marker left in output:\n%s", c.name, out)
+		}
+	}
+}
+
+func TestADLUpperByteIndexAndHoist(t *testing.T) {
+	// A byte index zero-extended into DE: LD DE,0 / LD E,A, whatever sits
+	// between that does not touch DE.
+	src := "f:\n    LD E, A\n    LD D, 0\n    LD HL, tab\n" + adlWidenDE + "\n    ADD HL, DE\n    LD A, (HL)\n    RET\n"
+	out := adlUpperPass(src)
+	if adlCountWidenings(out) != 0 || !strings.Contains(out, "LD DE, 0") || strings.Contains(out, "LD D, 0") {
+		t.Fatalf("byte index not rewritten:\n%s", out)
+	}
+	// A loop whose only writes to DE are byte writes: the widening moves
+	// in front of the loop (DE's old upper byte is dead there).
+	loop := `; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L
+f:
+    LD B, 10
+.f_head:
+    LD E, B
+    LD D, C
+    LD HL, tab
+` + adlWidenDE + `
+    ADD HL, DE
+    LD (HL), A
+    DEC B
+    JRS NZ, .f_head
+    RET
+`
+	out = adlUpperPass(loop)
+	head := strings.Index(out, ".f_head:")
+	if adlCountWidenings(out) != 0 || !strings.Contains(out[:head], "LD DE, 0") {
+		t.Fatalf("widening not hoisted:\n%s", out)
+	}
+	// The same loop with a pointer loaded into DE inside: no hoist.
+	bad := strings.Replace(loop, "    LD (HL), A\n", "    LD (HL), A\n    LD DE, (p)\n    LD (DE), A\n", 1)
+	out = adlUpperPass(bad)
+	if adlCountWidenings(out) != 1 {
+		t.Fatalf("widening hoisted out of a loop that reloads DE:\n%s", out)
+	}
+	// DE live into the loop head with a significant upper byte: no hoist.
+	live := strings.Replace(loop, "    LD B, 10\n", "    LD B, 10\n    LD DE, (p)\n", 1)
+	live = strings.Replace(live, "    LD E, B\n    LD D, C\n", "    LD A, (DE)\n    LD E, B\n    LD D, C\n", 1)
+	out = adlUpperPass(live)
+	if adlCountWidenings(out) != 1 {
+		t.Fatalf("widening hoisted where DE's upper byte is live:\n%s", out)
+	}
+}
+
+func TestADLUpperOpaqueRegionUnchanged(t *testing.T) {
+	// A relative jump makes the CFG unknown: nothing is rewritten.
+	src := "f:\n    LD DE, 5\n    JR $+3\n" + adlWidenDE + "\n    ADD HL, DE\n    RET\n"
+	if out := adlUpperPass(src); adlCountWidenings(out) != 1 {
+		t.Fatalf("opaque region rewritten:\n%s", out)
+	}
+}

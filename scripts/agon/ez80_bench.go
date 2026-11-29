@@ -18,7 +18,7 @@
 // Build from minzc/:
 //
 //	go build -o OUT/ez80_bench ../scripts/agon/ez80_bench.go
-//	OUT/ez80_bench -measure DIR/default -profile default case.c...
+//	OUT/ez80_bench -measure DIR/default -profile default [-asm ASMDIR] case.c...
 package main
 
 import (
@@ -52,6 +52,7 @@ const (
 var (
 	measureDir = flag.String("measure", "", "measure.go output directory for this profile (contains CASE/)")
 	profile    = flag.String("profile", "default", "default or size")
+	asmDir     = flag.String("asm", "", "optional directory: write each case's eZ80 assembly as CASE.asm")
 )
 
 func main() {
@@ -158,6 +159,9 @@ func run(source string) string {
 	steps, err := pipeline.CompileHIRSteps(hm, opts)
 	if err != nil {
 		return row("ERR", rep.TotalT, z80Code, 0, 0) + " " + err.Error()
+	}
+	if *asmDir != "" {
+		_ = os.WriteFile(filepath.Join(*asmDir, name+".asm"), []byte(steps.Assembly), 0o644)
 	}
 	res, err := assemble(steps.Assembly)
 	if err != nil {

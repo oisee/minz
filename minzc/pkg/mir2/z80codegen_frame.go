@@ -169,6 +169,14 @@ func (g *z80cg) emitADLExtendPair(pair string, signed bool) {
 	g.addrMode = true // SBC HL,HL must clear all 24 bits
 	defer func() { g.addrMode = saved }()
 	hi, lo := highByte(pair), lowByte(pair)
+	// The markers delimit the widening for adlUpperPass, which removes it
+	// where the pair's upper byte is already known (adl_upper.go).
+	kind := "z"
+	if signed {
+		kind = "s"
+	}
+	g.emitf("    ; @adlx %s %s", pair, kind)
+	defer g.emit("    ; @adlx-end")
 	g.emit("    PUSH HL")
 	g.emit("    OR A")
 	g.emit("    SBC HL, HL") // in addrMode: 24-bit

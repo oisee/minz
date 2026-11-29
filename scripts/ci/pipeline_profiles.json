@@ -142,6 +142,7 @@
     "TestEZ80ADLPointers",
     "TestEZ80ADLRuntimeHelpers",
     "TestEZ80ADLStackAndMemoryWidths",
+    "TestEZ80ADLUpperFacts",
     "TestEZ80ADLWordFlagsAndExtensions",
     "TestEZ80AssertModeRunsInProcess",
     "TestEZ80AssertPoisonsUpperBytes",

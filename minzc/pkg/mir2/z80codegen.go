@@ -641,6 +641,10 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 	if opt.RuntimeStackBytes == 0 {
 		result = asmPeepholePassWithSize(result, opt.OptimizeForSize)
 	}
+	if opt.ADL {
+		// Upper-byte facts on the final text (ADR 0054 §3, adl_upper.go).
+		result = adlUpperPass(result)
+	}
 
 	// Emit __rotate runtime: multi-entry RLCA sled (barrel shifter).
 	// CALL __rotate_N rotates A left by N bits. 8 bytes shared; each CALL adds 27 T-states.
