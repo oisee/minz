@@ -159,9 +159,10 @@ every site of the class, with a native test), *open* (not yet audited).
 | SMC immediate (`@smc` slot) | `z80codegen_inst.go` OpPatchSlot | `EQU $-3` for a word slot (3-byte immediate) | done |
 | TSMC tunnels | `z80codegen.go` (scanTSMCSpillPairs) | off | done |
 | word ADD/ADC/SBC (compares, carries, arithmetic) | every site, via `z80cg.emit` | `.S` unless addrMode | done |
-| pair copies | `z80codegen_move.go` emitMov; `z80codegen_copy.go` parallel-copy moves | PUSH/POP | done (byte-granular resolution of mixed pair/half shuffles still copies halves: open) |
+| pair copies | `z80codegen_move.go` emitMov; `z80codegen_copy.go` parallel-copy moves; mixed pair/half shuffles (sources snapshotted with PUSH, byte shuffle, then POP); `z80codegen_cmp.go` operand staging | PUSH/POP | done |
 | index into pointer add | `z80codegen_inst.go` OpPtrAdd generic form | extend offset (zero/sign) | done |
-| other address arithmetic with a variable narrow operand (fused loop patterns in `z80codegen_patterns.go`, `ptrAddFolds`) | — | — | open |
+| other address arithmetic with a variable narrow operand | `z80codegen_ptradd.go` tryPtrAddForms: kept off in ADL (cost on the 26 benchmark cases: +258 bytes default, +260 `--Osize`, eZ80 bare images); `ptrAddFolds` feed the generic form (widened); LUT pattern replaces only L under a 24-bit `LD HL,sym` (page-aligned table); bit/field patterns use constant offsets; `add(ptr,int)` rewritten to `ptr_add` | widened or not emitted | done |
+| block instructions (LDIR) | `z80codegen_byte_loop.go` fill/copy | BC zero-extended (LDIR counts 24 bits), DE copied 24-bit | done |
 | pointer type in frontends (C, Nanz) | — | 24-bit | open |
 | immediates `LD rr,-n` | — | 24-bit immediate is the sign extension: right for addresses, and a narrow value's upper byte is unspecified | no change needed |
 | 32-bit return / wide paths | `z80codegen_wide*.go` | halves are 16-bit values (.S) | partly audited |
