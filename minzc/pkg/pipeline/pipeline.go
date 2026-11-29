@@ -136,6 +136,8 @@ type Options struct {
 	// (mir2.InlineSmall); an internal differential-testing switch.
 	DisableSmallInline bool `json:",omitempty"`
 
+	disableEZ80AccPressure bool // measurement switch for the eZ80 accumulator-pressure default
+
 	// DisableCountedLoops is an internal differential-testing switch.
 	DisableCountedLoops bool `json:",omitempty"`
 	// DisableLoopUnroll keeps short constant-trip loops as loops in the speed
@@ -877,7 +879,10 @@ func allocationTable(opt Options, ct mir2.CostTable, name string) mir2.CostTable
 	if variantFor(opt, name).SizeAllocation {
 		allocationCost = mir2.Z80CostTable{OptimizeForSize: true}
 	}
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && variantFor(opt, name).AccPressure {
+	// eZ80 has no variant search (it is Z80-measured), so the accumulator
+	// pressure term that the search picks per function on Z80 is on for
+	// every eZ80 function in the speed profile.
+	if z, ok := allocationCost.(mir2.Z80CostTable); ok && (variantFor(opt, name).AccPressure || opt.Backend == "ez80" && !opt.OptSize && !opt.disableEZ80AccPressure) {
 		z.AccumulatorPressure = true
 		allocationCost = z
 	}
