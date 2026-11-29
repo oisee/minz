@@ -44,7 +44,7 @@ func wideMulShapes() []wideShape {
 	single("uu8", "u16", "u8", "u16", 8)
 	single("uu6", "u16", "u8", "u16", 6)
 	single("uu13", "u16", "u8", "u16", 13)
-	for _, k := range []int{8, 10, 14, 15, 16} {
+	for _, k := range []int{1, 6, 7, 8, 10, 14, 15, 16} {
 		single(fmt.Sprintf("ww%d", k), "i16", "i16", "i16", k)
 	}
 	single("wu10", "i16", "u16", "i16", 10)

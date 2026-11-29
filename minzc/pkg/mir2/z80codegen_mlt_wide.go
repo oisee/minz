@@ -34,13 +34,14 @@ import "fmt"
 //	[LD A,E]                          P0.lo, k < 8
 //	LD E,D / LD D,0 / ADD HL,DE       HL = R8
 //
-// 16 x 16, result bits k..k+15, k = 8..16: with Pxy = ax*by,
+// 16 x 16, result bits k..k+15, k = 1..16: with Pxy = ax*by,
 // T2 = P00.hi + P10 + P01 (at most 18 bits, summed in 24-bit HL) and
 //
 //	Y = P11 + (T2 >> 8) - [b<0]*au - [a<0]*bu        (mod 2^16)
 //
 // bits 8..31 of the product are Y:T2.lo, so the window is Y:T2.lo shifted
-// left 16-k times. T2 >> 8 is read with DEC SP / PUSH HL / INC SP / POP HL
+// left 16-k times; below k = 8 the low byte P00.lo is computed again and the
+// window taken from Y.lo:T2.lo:P00.lo. T2 >> 8 is read with DEC SP / PUSH HL / INC SP / POP HL
 // (below).
 //
 // Accumulators (Acc24): the pair holds a 16 x 8 product modulo 2^24,
@@ -518,9 +519,29 @@ func (g *z80cg) genADLWideMul(inst *Inst) {
 				g.emit("    SBC HL, BC")
 				g.emitf(".wma_%d:", idx)
 			}
+			if k < 8 {
+				// P00.lo again (it was dropped above): C = al*bl, bl is
+				// no longer needed.
+				g.emit("    PUSH DE")
+				g.emit("    LD D, C")
+				g.emit("    MLT DE")
+				g.emit("    LD C, E")
+				g.emit("    POP DE")
+			}
 			g.emit("    LD E, B")
 			g.emit("    MLT DE") // P11
 			g.emit("    ADD HL, DE")
+			if k < 8 {
+				// bits k..k+15 of Y.lo:T2.lo:P00.lo
+				for i := 0; i < 8-k; i++ {
+					g.emit("    SLA C")
+					g.emit("    RLA")
+					g.emit("    RL L")
+				}
+				g.emit("    LD H, L")
+				g.emit("    LD L, A")
+				return
+			}
 			// bits k-8..k+7 of Y:T2.lo
 			g.adlWindow24(k - 8)
 		})

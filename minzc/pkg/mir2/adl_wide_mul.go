@@ -268,7 +268,7 @@ func RecognizeADLWideMul(f *Func) int {
 			}
 			if x.Op == OpMul {
 				a, bb, ok := product(x, w)
-				if !ok || !stable(a, i) || !stable(bb, i) || bb.width == 16 && k < 8 {
+				if !ok || !stable(a, i) || !stable(bb, i) {
 					continue
 				}
 				nm := &Inst{Op: OpMul, Dst: t.Dst, Ty: t.Ty, Cls: t.Cls, SrcLine: t.SrcLine, SrcFile: t.SrcFile,
@@ -332,6 +332,11 @@ func RecognizeADLWideMul(f *Func) int {
 			}
 			lo, hi, ok := walk(s.Src[0], pos[s])
 			if !ok || len(leaves) < 2 {
+				continue
+			}
+			// The root takes over the truncation's result below: nothing
+			// between the two may read or write that register.
+			if touchedBetween(b, pos[x], i, t.Dst) {
 				continue
 			}
 			fill := false
@@ -505,4 +510,31 @@ func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*re
 			}
 		}
 	}
+}
+
+// touchedBetween reports whether r is read or written by b.Insts[from+1 .. to-1].
+func touchedBetween(b *Block, from, to int, r Reg) bool {
+	if redefinedBetween(b, from, to, r) {
+		return true
+	}
+	for _, in := range b.Insts[from+1 : to] {
+		for _, u := range in.Uses() {
+			if u == r {
+				return true
+			}
+		}
+		for _, u := range in.Args {
+			if u == r {
+				return true
+			}
+		}
+		if in.Asm != nil {
+			for _, u := range in.Asm.Ins {
+				if u == r {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
