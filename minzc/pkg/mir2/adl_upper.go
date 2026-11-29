@@ -1534,7 +1534,11 @@ func adlRemoveExtends(nodes []*adlNode, ret uint64) ([]*adlNode, bool) {
 				nodes, changed, progress = cand, true, true
 				break
 			}
-			if cand, ok := adlByteExtend(nodes, s); ok && adlVerify(cand, ret) {
+			if cand, ok := adlByteExtendPair(nodes, s); ok && adlVerify(cand, ret) {
+				nodes, changed, progress = cand, true, true
+				break
+			}
+			if cand, ok := adlByteExtend(nodes, s, ret); ok && adlVerify(cand, ret) {
 				nodes, changed, progress = cand, true, true
 				break
 			}
@@ -1556,7 +1560,61 @@ func adlPairName(p int) string {
 //
 // as LD pair, 0 / LD lo, r: the 24-bit immediate clears bits 8-23 at once,
 // without the flags or HL the widening uses.
-func adlByteExtend(nodes []*adlNode, s adlExtendSite) ([]*adlNode, bool) {
+func adlByteExtend(nodes []*adlNode, s adlExtendSite, ret uint64) ([]*adlNode, bool) {
+	if s.need != afZero || s.pair > apHL {
+		return nil, false
+	}
+	r := adlBuildRegion(nodes, ret)
+	if r.opaque {
+		return nil, false
+	}
+	liveIn := r.liveness()
+	_, _, up := adlPairRes(s.pair)
+	all := adlPairAll(s.pair)
+	// Walk back over straight-line code that does not write the pair's
+	// upper byte; the first point where the whole pair is dead takes
+	// LD pair,0. Its bytes are then written by byte operations only, so the
+	// upper byte is still zero at the widening.
+	for k, seen := s.begin-1, 0; k >= 0 && seen < 12; k-- {
+		n := r.nodes[k]
+		if n.label != "" || n.dir || strings.HasPrefix(n.marker, "@adl") {
+			return nil, false
+		}
+		if n.insn == nil {
+			continue
+		}
+		seen++
+		e := r.effs[k]
+		if e.ctl != actNormal || e.mayDef&up != 0 || e.uses&up != 0 || n.insn.mn == "EX" || n.insn.mn == "EXX" {
+			return nil, false
+		}
+		if liveIn[k]&all != 0 {
+			continue
+		}
+		name := adlPairName(s.pair)
+		ins := adlParse("    LD " + name + ", 0 ; ADL: zero upper byte for a later 24-bit use")
+		out := make([]*adlNode, 0, len(nodes)+1)
+		out = append(out, nodes[:k]...)
+		out = append(out, ins[0])
+		out = append(out, nodes[k:s.begin]...)
+		out = append(out, adlUseNode(s))
+		out = append(out, nodes[s.end+1:]...)
+		return out, true
+	}
+	return nil, false
+}
+
+// adlUseNode is the "@adluse" requirement left where a widening was removed.
+func adlUseNode(s adlExtendSite) *adlNode {
+	k := "z"
+	if s.need == afSign {
+		k = "s"
+	}
+	m := fmt.Sprintf("@adluse %s %s", adlPairName(s.pair), k)
+	return &adlNode{raw: "    ; " + m, marker: m}
+}
+
+func adlByteExtendPair(nodes []*adlNode, s adlExtendSite) ([]*adlNode, bool) {
 	if s.need != afZero || s.pair > apHL {
 		return nil, false
 	}
@@ -1594,7 +1652,7 @@ func adlByteExtend(nodes []*adlNode, s adlExtendSite) ([]*adlNode, bool) {
 			}
 		}
 		e := adlEffectOf(in)
-		if e.ctl != actNormal || (e.uses|e.mayDef)&all != 0 || !e.stackOK {
+		if e.ctl != actNormal || (e.uses|e.mayDef)&all != 0 || !e.stackOK || in.mn == "EX" || in.mn == "EXX" {
 			return nil, false
 		}
 	}
@@ -1612,6 +1670,7 @@ func adlByteExtend(nodes []*adlNode, s adlExtendSite) ([]*adlNode, bool) {
 			out = append(out, nodes[k])
 		}
 	}
+	out = append(out, adlUseNode(s))
 	out = append(out, nodes[s.end+1:]...)
 	return out, true
 }
@@ -1762,6 +1821,31 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 			in := n.insn
 			if in == nil || touched[i] {
 				continue
+			}
+			// A register load of an immediate or a register whose result is
+			// dead has no effect (LD A,I/R set flags and are excluded).
+			if in.mn == "LD" && len(in.ops) == 2 && n.label == "" {
+				e := r.effs[i]
+				_, srcMem := adlMemUses(in.ops[1])
+				if e.mustDef != 0 && e.mustDef == e.mayDef && e.mustDef&(arFC|arFO) == 0 && !srcMem && e.stackOK && liveOut(i)&e.mustDef == 0 {
+					del[i] = true
+					touched[i] = true
+					continue
+				}
+			}
+			// LD X,Y / LD Z,X with X dead afterwards: LD Z,Y (F11).
+			if in.mn == "LD" && len(in.ops) == 2 && n.label == "" {
+				if j := adlNextInsn(nodes, i); j > 0 && !touched[j] {
+					nx := nodes[j].insn
+					simple := func(o string) bool { return len(o) == 1 && strings.Contains("ABCDEHL", o) }
+					if nx.mn == "LD" && len(nx.ops) == 2 && simple(in.ops[0]) && simple(in.ops[1]) && simple(nx.ops[0]) &&
+						nx.ops[1] == in.ops[0] && nx.ops[0] != in.ops[1] && liveOut(j)&adlReg8[in.ops[0]] == 0 {
+						del[i] = true
+						repl[j] = []string{"    LD " + nx.ops[0] + ", " + in.ops[1]}
+						touched[i], touched[j] = true, true
+						continue
+					}
+				}
 			}
 			switch in.mn {
 			case "ADD.S", "ADC.S", "SBC.S":

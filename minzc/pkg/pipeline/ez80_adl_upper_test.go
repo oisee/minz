@@ -159,3 +159,41 @@ assert fill(200) == 124
 		runEZ80Native(t, name, src)
 	}
 }
+
+// F07..F12 (nordic-port compiler findings): the rewritten forms keep their
+// results.
+func TestEZ80ADLFindingsF07F12(t *testing.T) {
+	src := `global hasf: [u8; 14]
+global cbase: [^u8; 14]
+global fbm: [u16; 14]
+global blob: [u8; 64]
+fun isp(p: ^u8) -> u8 {
+    if p == ptr(0x050002) { return 1 }
+    return 0
+}
+fun seg(k: u8) -> ^u8 {
+    if k == 0 { return ptr(0x050002) }
+    return ptr(0x074000)
+}
+fun isp0() -> u8 { return isp(seg(0)) }
+fun isp1() -> u8 { return isp(seg(1)) }
+fun pack(a: u8, b: u8) -> u16 { return u16(a) * 256 + u16(b) }
+fun probe(c: u8, k: u8) -> u8 {
+    hasf[c] = 1
+    cbase[c] = &blob[0]
+    fbm[c] = 5
+    blob[5 + u16(k >> 3)] = 0x5A
+    if hasf[c] != 0 {
+        return cbase[c][fbm[c] + u16(k >> 3)] & 0x0F
+    }
+    return 0
+}
+assert isp0() == 1
+assert isp1() == 0
+assert pack(1, 2) == 258
+assert pack(255, 255) == 65535
+assert probe(3, 5) == 10
+assert probe(13, 200) == 10
+`
+	runEZ80Native(t, "findings.nanz", src)
+}

@@ -97,14 +97,14 @@ f:
 	// The same loop with a pointer loaded into DE inside: no hoist.
 	bad := strings.Replace(loop, "    LD (HL), A\n", "    LD (HL), A\n    LD DE, (p)\n    LD (DE), A\n", 1)
 	out = adlUpperPass(bad)
-	if adlCountWidenings(out) != 1 {
+	if strings.Contains(out[:strings.Index(out, ".f_head:")], "LD DE, 0") {
 		t.Fatalf("widening hoisted out of a loop that reloads DE:\n%s", out)
 	}
 	// DE live into the loop head with a significant upper byte: no hoist.
 	live := strings.Replace(loop, "    LD B, 10\n", "    LD B, 10\n    LD DE, (p)\n", 1)
 	live = strings.Replace(live, "    LD E, B\n    LD D, C\n", "    LD A, (DE)\n    LD E, B\n    LD D, C\n", 1)
 	out = adlUpperPass(live)
-	if adlCountWidenings(out) != 1 {
+	if strings.Contains(out[:strings.Index(out, ".f_head:")], "LD DE, 0") {
 		t.Fatalf("widening hoisted where DE's upper byte is live:\n%s", out)
 	}
 }
@@ -145,7 +145,7 @@ func TestADLUpperPairCopies(t *testing.T) {
 	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
 	// A narrow value copied and used as 16 bits: byte loads.
 	out := adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, E\n    ADD A, D\n    LD (x), A\n    RET\n")
-	if !strings.Contains(out, "LD D, H") || !strings.Contains(out, "LD E, L") || strings.Contains(out, "POP DE") {
+	if !strings.Contains(out, "LD D, H") || strings.Contains(out, "POP DE") {
 		t.Errorf("narrow copy not rewritten:\n%s", out)
 	}
 	// The copy is used as an address: all 24 bits must move.
@@ -166,7 +166,41 @@ func TestADLUpperPairCopies(t *testing.T) {
 	// DE -> IX by halves.
 	hdrIX := "; fun f() ; clobbers: A, F, IX, IXH, IXL\nf:\n"
 	out = adlUpperPass(hdrIX + "    PUSH DE\n    POP IX\n    LD A, IXL\n    LD (x), A\n    RET\n")
-	if !strings.Contains(out, "LD IXH, D") {
+	if !strings.Contains(out, "LD IXL, E") || strings.Contains(out, "POP IX") {
 		t.Errorf("DE->IX not rewritten:\n%s", out)
+	}
+}
+
+func TestADLUpperFindings(t *testing.T) {
+	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	// F07: a byte index shifted into a word index (SLA C / RL B) still
+	// gets LD BC,0 up front instead of the widening.
+	src := hdr + "    LD C, A\n    LD B, 0\n    SLA C\n    RL B\n    LD HL, tab\n" + strings.ReplaceAll(adlWidenDE, "DE", "BC") + "\n    ADD HL, BC\n    LD A, (HL)\n    RET\n"
+	src = strings.Replace(src, "LD H, D\n    LD L, E\n    EX BC, HL", "LD H, B\n    LD L, C\n    PUSH HL\n    POP BC", 1)
+	out := adlUpperPass(src)
+	if adlCountWidenings(out) != 0 || !strings.Contains(out, "LD BC, 0") {
+		t.Errorf("shifted byte index still widened:\n%s", out)
+	}
+	// Dead register loads go; F11: LD L,D / LD H,L with L dead -> LD H,D.
+	ret16 := "; fun f() -> u16 = HL ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	out = adlUpperPass(ret16 + "    LD L, D\n    LD H, 0\n    LD H, L\n    LD L, 0\n    RET\n")
+	if strings.Contains(out, "LD H, 0") || !strings.Contains(out, "LD H, D") || strings.Contains(out, "LD L, D") {
+		t.Errorf("F11 shuffle kept:\n%s", out)
+	}
+}
+
+// Found by the player with item 4: EX DE,HL moves a pair's upper byte, so a
+// zeroing placed before it does not reach the widening (no LD DE,0 across
+// the swap, and the widening of a 24-bit sum stays).
+func TestADLUpperZeroNotAcrossExchange(t *testing.T) {
+	src := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n" +
+		"    LD DE, 12\n    LD C, A\n    LD B, 0\n    PUSH HL\n    EX DE, HL\n    ADD.S HL, BC\n    EX DE, HL\n    POP HL\n" +
+		adlWidenDE + "\n    ADD HL, DE\n    LD A, (HL)\n    RET\n"
+	if out := adlUpperPass(src); adlCountWidenings(out) != 1 {
+		t.Fatalf("widening of DE removed across EX DE,HL:\n%s", out)
+	}
+	src2 := "f:\n    LD E, A\n    LD D, 0\n    EX DE, HL\n    EX DE, HL\n" + adlWidenDE + "\n    ADD HL, DE\n    RET\n"
+	if out := adlUpperPass(src2); strings.Contains(out, "LD DE, 0") && strings.Index(out, "LD DE, 0") < strings.Index(out, "EX DE, HL") {
+		t.Fatalf("zeroing placed before EX DE,HL:\n%s", out)
 	}
 }
