@@ -5928,7 +5928,14 @@ func (p *parser) parseExprStmt() (hir.Stmt, error) {
 		p.warnUninitInExpr(rhs)
 		switch lv := lhs.(type) {
 		case *hir.LoadExpr:
-			// ptr^ = val → StoreStmt
+			// ptr^ = val → StoreStmt. An untyped integer literal takes the
+			// pointee type (R02), as it does in arr[i] = val; out of range
+			// it keeps its own type and the store is refused.
+			if lit, ok := rhs.(*hir.IntLitExpr); ok && lit.Untyped && lv.Ty != nil {
+				if et := mir2.BaseOf(lv.Ty); mir2.IsInt(et) && et.Width() <= 32 && intLiteralFits(lit.Val, et.Width()) {
+					rhs = &hir.IntLitExpr{Val: lit.Val, Ty: lv.Ty, Untyped: true}
+				}
+			}
 			return &hir.StoreStmt{Ptr: lv.Ptr, Val: rhs}, nil
 		case *hir.IndexExpr:
 			// arr[i] = val → AssignStmt (HIR lowerer handles ptr arithmetic)
@@ -8105,4 +8112,13 @@ func (p *parser) pointerType() mir2.Ty {
 }
 func (p *parser) pointerTo(elem mir2.Ty) mir2.Ty {
 	return mir2.PointerToFor(p.pointerType().Width(), elem)
+}
+
+// intLiteralFits reports whether v is representable in width bits, signed or
+// unsigned.
+func intLiteralFits(v int64, width int) bool {
+	if width >= 64 {
+		return true
+	}
+	return v >= -(int64(1)<<(width-1)) && v < int64(1)<<width
 }

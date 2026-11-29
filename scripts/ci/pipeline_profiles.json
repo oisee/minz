@@ -507,6 +507,7 @@
     "TestSpectrumPhaseWorkloadNative",
     "TestSpectrumPhaseWorkloadRefusals",
     "TestSpilledPointerByteLoadKeepsAccumulatorVMZ80",
+    "TestStoreUntypedLiteralThroughPointer",
     "TestStructMethodPointerAndFieldScratchNative",
     "TestStructReturnCanonicalIndirectSlotsDoNotOverlap",
     "TestStructReturnCanonicalReturnSlotsDoNotOverlap",
