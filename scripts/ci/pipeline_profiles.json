@@ -145,6 +145,7 @@
     "TestEZ80InlineSmallLeaves",
     "TestEZ80LoopAwareAllocation",
     "TestEZ80SignedCmpCarryExhaustive",
+    "TestEZ80SpillRewrite",
     "TestEZ80ADLMulMLTExhaustive",
     "TestEZ80ADLPointerFindings",
     "TestEZ80ADLPointerWalks",

@@ -719,7 +719,8 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	for _, f := range m.Funcs {
 		mir2.PreallocCoalesce(f) // BUG-001 fix: union block-arg/param pairs before PBQP
 	}
-	allocate := func(calls *mir2.CallCostModel) *mir2.AllocResult {
+	var spillErr error
+	allocate := func(calls *mir2.CallCostModel, final bool) *mir2.AllocResult {
 		combined := &mir2.AllocResult{Locs: make(map[mir2.Reg]mir2.PhysLoc)}
 		funcs := m.Funcs
 		if calls != nil {
@@ -732,7 +733,16 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 				z.Calls = calls
 				allocationCost = z
 			}
-			ar := mir2.PBQPAllocate(f, lr, allocationCost)
+			var ar *mir2.AllocResult
+			if z, ok := allocationCost.(mir2.Z80CostTable); ok && final && spillRewriteEnabled(opt) {
+				var st mir2.SpillRewriteStats
+				ar, st = mir2.AllocateWithSpillRewrite(m, f, z, w39Int("MZ_W39_SPILLROUNDS", 8))
+				if st.Err != nil && spillErr == nil {
+					spillErr = st.Err
+				}
+			} else {
+				ar = mir2.PBQPAllocate(f, lr, allocationCost)
+			}
 			for r, loc := range ar.Locs {
 				combined.Locs[r] = loc
 			}
@@ -740,14 +750,20 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		}
 		return combined
 	}
-	combined := allocate(nil)
+	callRound := callCostsEnabled(opt) && (!opt.SkipZ80Emission || NeedsZ80Asserts(hm, opt.AssertMode))
+	combined := allocate(nil, !callRound)
 	// Call-aware allocation (W39 stage 1): callers are allocated again with
 	// the register writes proven for their callees from a first emission
 	// (pbqp_frequency.go). The final product proves its own contracts.
-	if callCostsEnabled(opt) && (!opt.SkipZ80Emission || NeedsZ80Asserts(hm, opt.AssertMode)) {
+	if callRound {
 		if writes, ok := predictCallWrites(m, combined, opt, &s); ok {
-			combined = allocate(mir2.NewCallCostModel(m, writes))
+			combined = allocate(mir2.NewCallCostModel(m, writes), true)
+		} else {
+			combined = allocate(nil, true)
 		}
+	}
+	if spillErr != nil {
+		return s, fmt.Errorf("MIR2 verify after spill rewrite: %w", spillErr)
 	}
 	s.Allocation = combined
 
@@ -929,10 +945,26 @@ func w39Int(name string, def int) int {
 	return def
 }
 
+// w39Target reports whether the W39 allocation model applies: the eZ80 speed
+// profile. MZ_W39_Z80=1 applies it to the Z80 speed profile too, for the
+// measurement of whether it pays there (it is not enabled for Z80).
+func w39Target(opt Options) bool {
+	if opt.OptSize {
+		return false
+	}
+	return opt.Backend == "ez80" || (opt.Backend == "" || opt.Backend == "z80") && w39Int("MZ_W39_Z80", 0) != 0
+}
+
+// spillRewriteEnabled reports whether memory-homed values are rewritten into
+// explicit memory moves and allocated again (W39 stage 2, eZ80 speed).
+func spillRewriteEnabled(opt Options) bool {
+	return w39Target(opt) && w39Int("MZ_W39_SPILLRW", 1) != 0
+}
+
 // callCostsEnabled reports whether callers are allocated with the proven
 // writes of their callees (eZ80 speed profile).
 func callCostsEnabled(opt Options) bool {
-	return opt.Backend == "ez80" && !opt.OptSize && w39Int("MZ_W39_CALLS", 1) != 0
+	return w39Target(opt) && w39Int("MZ_W39_CALLS", 1) != 0
 }
 
 // predictCallWrites emits the module once with the first allocation and
@@ -985,7 +1017,7 @@ func allocationTable(opt Options, ct mir2.CostTable, name string) mir2.CostTable
 		allocationCost = z
 	}
 	// Execution-frequency weights (W39 stage 1, pbqp_frequency.go).
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && opt.Backend == "ez80" && !opt.OptSize {
+	if z, ok := allocationCost.(mir2.Z80CostTable); ok && w39Target(opt) {
 		z.LoopWeightCap = w39Int("MZ_W39_LOOPCAP", 3)
 		z.LoopWeightBase = w39Int("MZ_W39_LOOPBASE", 8)
 		z.AccPressurePerUse = w39Int("MZ_W39_ACCUSE", 8)

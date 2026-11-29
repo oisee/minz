@@ -334,6 +334,9 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		applyADLWideMulClobberCosts(f, lr, states, allLocs, wideMulWeights(f, ct))
 	}
 
+	if z, ok := ct.(Z80CostTable); ok && z.Pins != nil {
+		applySpillPins(states, allLocs, z.Pins)
+	}
 	var aff copyAffinity
 	if z, ok := ct.(Z80CostTable); ok && z.CopyAffinity {
 		aff = buildCopyAffinity(f, ig, states, loopWeightsFor(f, ct))
@@ -624,11 +627,14 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 			fmt.Fprintf(os.Stderr, "  solved r%d -> %s\n", r, physName(result.Locs[r]))
 		}
 	}
+	var oracle recolorOracle
 	if aff != nil && coalesceCostAware {
-		coalesceAllocResultWith(f, result, lr, aff.oracle(f, raw, states, allLocs, result), ct)
-	} else {
-		coalesceAllocResult(f, result, lr, ct)
+		oracle = aff.oracle(f, raw, states, allLocs, result)
 	}
+	if z, ok := ct.(Z80CostTable); ok && z.Pins != nil {
+		oracle = z.Pins.guard(oracle)
+	}
+	coalesceAllocResultWith(f, result, lr, oracle, ct)
 	for r := range remat {
 		result.Locs[r] = PhysLoc{Kind: LocRemat, Name: RematLocName}
 	}

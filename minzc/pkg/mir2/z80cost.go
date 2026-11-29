@@ -90,6 +90,14 @@ type Z80CostTable struct {
 	Calls          *CallCostModel
 	// CopyAffinity adds copy-affinity edges to the solve (pbqp_copy_edges.go).
 	CopyAffinity bool
+	// Pins, when set, holds the values RewriteSpills left in memory (they get
+	// only a memory home) and its temporaries (never a memory home).
+	Pins *SpillPins
+}
+
+// SpillPins is what the solver must respect after RewriteSpills.
+type SpillPins struct {
+	Mem, NoMem map[Reg]bool
 }
 
 var _ CostTable = (*Z80CostTable)(nil)
