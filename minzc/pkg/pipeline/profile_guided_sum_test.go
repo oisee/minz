@@ -73,7 +73,7 @@ func TestProfileGuidedSumVMZ80(t *testing.T) {
 	// options: fast 141+37*n, zero-length entry 142, fallback 176+74*n,
 	// 170/217 B (on main it measured fallback 184+74*n; the 188+78*n here
 	// predated #317).
-	model := hir.LoopCostModel{CompilerID: context.CompilerID, SemanticsID: context.SemanticsID, Function: "sum_array", HIRSHA256: profileRun.Profile.Compatibility.HIRSHA256, TargetID: context.TargetID, EvidenceID: "sum-array-z80-acc-pressure-v16", OriginalBytes: 170, PointerBytes: 217, OriginalEntry: 41, OriginalIteration: 54, EqualEntryExtra: 0, FastEntry: 141, FastIteration: 37, FastZeroEntry: 142, FastZeroMeasured: true, FallbackEntry: 176, FallbackIteration: 74, FallbackMeasured: true}
+	model := hir.LoopCostModel{CompilerID: context.CompilerID, SemanticsID: context.SemanticsID, Function: "sum_array", HIRSHA256: profileRun.Profile.Compatibility.HIRSHA256, TargetID: context.TargetID, EvidenceID: "sum-array-z80-acc-pressure-v16", OriginalBytes: 170, PointerBytes: 215, OriginalEntry: 41, OriginalIteration: 54, EqualEntryExtra: 0, FastEntry: 120, FastIteration: 37, FastZeroEntry: 121, FastZeroMeasured: true, FallbackEntry: 176, FallbackIteration: 74, FallbackMeasured: true}
 	decisions, e := hir.SelectLoopVariants(bytes.NewReader(profileJSON), input, context, model, false)
 	if e != nil {
 		t.Fatal(e)
@@ -243,9 +243,9 @@ func TestProfileGuidedSumVMZ80(t *testing.T) {
 	}
 	writeJSON("size-decision.json", sizeDecisions)
 	// Execute both sides of the profitability boundary, including retained original.
-	// 41+54n against 141+37n: the pointer walk wins from n = 6 (365 vs 363 T);
-	// with the former 152+37n entry it won from n = 7.
-	for _, n := range []int64{0, 1, 5, 6, 7, 8} {
+	// 41+54n against 120+37n: the pointer walk wins from n = 5 (311 vs 305 T);
+	// with the former 141+37n entry it won from n = 6, with 152+37n from n = 7.
+	for _, n := range []int64{0, 1, 4, 5, 6, 7, 8} {
 		one := workload
 		one.Calls = []hir.ProfileInvocation{{Function: "sum_array", Arguments: []hir.ProfileArgument{{Resource: "array"}, literal(n)}}}
 		run, e := hir.RunLoopProfile(parse(), one)
@@ -263,7 +263,7 @@ func TestProfileGuidedSumVMZ80(t *testing.T) {
 				t.Fatal(e)
 			}
 			expectedVariant := "original"
-			if n >= 6 && !size {
+			if n >= 5 && !size {
 				expectedVariant = "pointer-walk"
 			}
 			if d[0].Variant != expectedVariant {

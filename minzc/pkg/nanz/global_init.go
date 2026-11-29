@@ -92,10 +92,16 @@ func (p *parser) staticValue(e hir.Expr, ty mir2.Ty, at token) (staticInit, erro
 	if sym, addend, ok, err := p.staticAddress(e, at); err != nil {
 		return staticInit{}, err
 	} else if ok {
-		if width != 2 {
-			return staticInit{}, p.initErr(at, "address of %s needs a 16-bit slot, %s is %d bytes", sym, ty, width)
+		// A relocation fills one pointer-sized slot: 2 bytes, 3 under the
+		// 24-bit (ADL) pointer ABI (R01).
+		slot := 2
+		if p.opts.PointerBits == 24 {
+			slot = 3
 		}
-		return staticInit{data: make([]byte, 2), relocs: []mir2.GlobalRelocation{{Symbol: sym, Addend: addend}}}, nil
+		if width != slot {
+			return staticInit{}, p.initErr(at, "address of %s needs a %d-bit slot, %s is %d bytes", sym, 8*slot, ty, width)
+		}
+		return staticInit{data: make([]byte, slot), relocs: []mir2.GlobalRelocation{{Symbol: sym, Addend: addend}}}, nil
 	}
 	if width < 1 || width > 4 {
 		return staticInit{}, p.initErr(at, "unsupported initializer type %s", ty)

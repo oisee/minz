@@ -557,7 +557,7 @@ func TestScratchSequenceWritesBalancedPushPop(t *testing.T) {
 		// A spill label is not SP.
 		{"PUSH DE\nLD A, (_spill_f_r1)\nLD D, A\nPOP DE", []string{"A"}, []string{"D", "E"}},
 	} {
-		w := scratchSequenceWrites(tc.asm)
+		w := scratchSequenceWrites(tc.asm, false)
 		for _, r := range tc.written {
 			if !w[r] {
 				t.Errorf("%q: %s should be a lasting write (%v)", tc.asm, r, w)
@@ -736,6 +736,43 @@ func TestProvablyBelow256ByteDefinitionSignedness(t *testing.T) {
 		// The block parameter is fed by the load and by the loop's add.
 		if got := g.provablyBelow256(v, 16, map[Reg]bool{}); got != want {
 			t.Fatalf("%s loop-carried parameter: provablyBelow256 = %v, want %v", ty, got, want)
+		}
+	}
+}
+
+// The value walk: swaps and copies that put every register back are no
+// lasting write; ADL upper bytes are restored only by whole-pair moves.
+func TestScratchSequenceWritesFollowsValues(t *testing.T) {
+	for _, tc := range []struct {
+		asm     string
+		adl     bool
+		written []string
+		kept    []string
+	}{
+		{"EX DE, HL\nADD HL, BC\nEX DE, HL", false, []string{"D", "E"}, []string{"H", "L", "A", "B", "C", "IXH", "IXL"}},
+		{"EX AF, AF'\nLD A, (BC)\nLD C, A\nEX AF, AF'", false, []string{"C"}, []string{"A", "B"}},
+		{"LD B, A\nADD A, C\nLD IXL, A\nLD A, B", false, []string{"B", "IXL"}, []string{"A", "C"}},
+		{"ADD.S HL, DE", true, []string{"H", "L"}, []string{"A", "B", "C", "D", "E"}},
+		{"EXX\nLD B, 1\nEXX", false, nil, []string{"B", "C", "D", "E", "H", "L"}},
+		{"EXX\nLD B, 1", false, []string{"B", "C", "D", "E", "H", "L"}, nil},
+		// ADL: byte copies restore H and L but not HL's upper byte.
+		{"LD B, H\nLD C, L\nLD HL, 7\nLD H, B\nLD L, C", true, []string{"B", "C", "H", "L"}, nil},
+		{"LD B, H\nLD C, L\nLD HL, 7\nLD H, B\nLD L, C", false, []string{"B", "C"}, []string{"H", "L"}},
+		{"PUSH HL\nLD HL, 7\nPOP HL", true, nil, []string{"H", "L"}},
+		{"MLT DE", true, []string{"D", "E"}, []string{"H", "L"}},
+		{"OR A\nSBC HL, DE", false, []string{"H", "L"}, []string{"A", "D", "E"}},
+		{"FOO A", false, []string{"A", "B", "H", "IYL"}, nil},
+	} {
+		w := scratchSequenceWrites(tc.asm, tc.adl)
+		for _, r := range tc.written {
+			if !w[r] {
+				t.Errorf("%q adl=%v: %s should be a lasting write (%v)", tc.asm, tc.adl, r, w)
+			}
+		}
+		for _, r := range tc.kept {
+			if w[r] {
+				t.Errorf("%q adl=%v: %s is restored, not written (%v)", tc.asm, tc.adl, r, w)
+			}
 		}
 	}
 }

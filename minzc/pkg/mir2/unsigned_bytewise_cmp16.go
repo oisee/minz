@@ -11,9 +11,20 @@ import "strconv"
 // the PUSH HL / OR A / SBC HL, rr / POP HL save (40T) disappears when lhs is
 // live after the comparison. Z is not the equality flag here, so only
 // predicates read from carry are accepted; Ugt/Ule swap their operands.
+//
+// Signed orderings (Q03) use the same chain: the 8-bit SBC of the high bytes
+// leaves S xor V = (lhs < rhs) for the 16-bit signed values, which the branch
+// reads directly (emitSignedBranch); Gt/Le swap their operands, since Z is
+// again not equality.
 func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
+	signed := false
 	switch inst.Cond {
 	case CmpUlt, CmpUge, CmpUgt, CmpUle:
+	case CmpLt, CmpGe, CmpGt, CmpLe:
+		if !isSignedOrdering(inst) || inst.SrcTy.Width() != 16 {
+			return false
+		}
+		signed = true
 	default:
 		return false
 	}
@@ -24,7 +35,7 @@ func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
 		return false
 	}
 	lhsReg, rhsReg := inst.Src[0], inst.Src[1]
-	swapped := inst.Cond == CmpUgt || inst.Cond == CmpUle
+	swapped := inst.Cond == CmpUgt || inst.Cond == CmpUle || inst.Cond == CmpGt || inst.Cond == CmpLe
 	if swapped {
 		lhsReg, rhsReg = rhsReg, lhsReg
 	}
@@ -67,6 +78,9 @@ func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
 		delete(g.cmpSwapped, inst.Dst)
 	}
 	delete(g.cmpNeedsTwo, inst.Dst)
+	if signed {
+		g.setCmpBranchCC(inst.Dst, "signed")
+	}
 	return true
 }
 

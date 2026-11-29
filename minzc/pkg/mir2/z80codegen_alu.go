@@ -997,6 +997,27 @@ func (g *z80cg) genShift(mnem string, inst *Inst) {
 			// Unsigned word >> 8 is just its high byte, zero extended.
 			g.emitf("    LD %s, %s", lo, hi)
 			g.emitf("    LD %s, 0", hi)
+		} else if mnem == "SRA" && count >= 8 && count <= 15 && inst != g.shiftCarryInst && shiftDst != "A" {
+			// Signed word >> 8..15 (Q05): the high byte moves down and the
+			// sign fills the high byte (RLA puts it in carry, SBC A,A spreads
+			// it); the remaining count-8 shifts act on the low byte alone.
+			// A is scratch, saved when it holds a live value.
+			saveA := !g.accDeadAfterInst(inst, false) || g.pendingAccReg != NoReg
+			if saveA {
+				g.emit("    PUSH AF")
+			}
+			g.emitf("    LD %s, %s", lo, hi)
+			g.emitf("    LD A, %s", hi)
+			g.emit("    RLA")
+			g.emit("    SBC A, A")
+			g.emitf("    LD %s, A", hi)
+			for i := int64(8); i < count; i++ {
+				g.emitf("    SRA %s", lo)
+			}
+			if saveA {
+				g.emit("    POP AF")
+			}
+			g.invalidate("A")
 		} else if g.functionOptions.CompactShifts && g.genCompactConstantShift(mnem, inst, shiftDst, count, 16) {
 			// Complete native candidate; the pipeline measures its encoded bytes.
 		} else {

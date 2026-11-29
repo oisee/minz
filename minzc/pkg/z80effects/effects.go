@@ -222,6 +222,15 @@ func byteMemory(s string) bool {
 	return indirect(s) && (r == HL || r == IX || r == IY)
 }
 
+// adlWordPair names the pairs of the eZ80 word LD rr,(HL|IX+d|IY+d) forms.
+func adlWordPair(s string) bool {
+	switch s {
+	case "BC", "DE", "HL", "IX", "IY":
+		return true
+	}
+	return false
+}
+
 func pairOperand(s string) bool {
 	switch s {
 	case "BC", "DE", "HL", "SP", "IX", "IY":
@@ -292,11 +301,36 @@ func Instruction(line string) Effect {
 		}
 		e.Flow = Wait
 		e.ReadsINT = true
+	case "MLT":
+		// eZ80: rr = rr_high * rr_low; no flags change.
+		if !arity(1) || args[0] != "BC" && args[0] != "DE" && args[0] != "HL" {
+			return unknown("MLT operand")
+		}
+		e.Reads |= Register(args[0])
+		e.Writes |= Register(args[0])
+	case "LEA":
+		// eZ80: rr = IX/IY + d; no memory access, no flags.
+		if !arity(2) || !adlWordPair(args[0]) || !strings.HasPrefix(args[1], "IX") && !strings.HasPrefix(args[1], "IY") {
+			return unknown("LEA operands")
+		}
+		e.Reads |= addressReads("(" + args[1] + ")")
+		e.Writes |= Register(args[0])
 	case "LD":
 		if !arity(2) {
 			return unknown("LD operands")
 		}
 		dst, src := args[0], args[1]
+		// eZ80 word loads and stores through (HL), (IX+d) and (IY+d).
+		if a := addressReads(src); adlWordPair(dst) && (a == HL || a == IX || a == IY) {
+			readOperand(&e, src)
+			e.Writes |= Register(dst)
+			break
+		}
+		if a := addressReads(dst); adlWordPair(src) && (a == HL || a == IX || a == IY) {
+			e.Reads |= a | Register(src)
+			e.MemoryWrite = true
+			break
+		}
 		if !validLD(dst, src) {
 			return unknown("unsupported native LD form")
 		}

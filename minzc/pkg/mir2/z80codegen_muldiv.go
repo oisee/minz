@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/minz/minzc/pkg/z80effects"
 )
 
 // ── Multiply ──────────────────────────────────────────────────────────────────
@@ -1716,7 +1718,7 @@ func (g *z80cg) saveWrittenScratch(inst *Inst) func() {
 	}
 	return func() {
 		g.sb = outer
-		writes := scratchSequenceWrites(body.String())
+		writes := scratchSequenceWrites(body.String(), g.adl)
 		// A primary word store temporarily advances HL and restores it itself.
 		// Counting both INC and DEC as lasting writes would add a redundant
 		// PUSH/POP around every store through a loop-carried pointer.
@@ -1743,16 +1745,23 @@ func (g *z80cg) saveWrittenScratch(inst *Inst) func() {
 	}
 }
 
-// These helpers emit only ordinary scalar Z80 instructions. Unknown operations
-// conservatively write all registers, so adding a sequence cannot omit a save.
+// These helpers emit only ordinary scalar Z80 instructions. Each instruction's
+// register writes come from z80effects (the decoder checked against the Z80
+// and eZ80 emulators); an instruction it does not know conservatively writes
+// all registers, so adding a sequence cannot omit a save.
 //
-// A pair the sequence saves and restores itself (PUSH rr ... POP rr) carries
-// no lasting write: at the POP its bytes are as written as they were at the
-// PUSH. That is tracked only in straight-line code that leaves SP to PUSH and
-// POP: a label, branch, call or return, or any other instruction naming SP,
-// turns every POP back into a plain write.
-func scratchSequenceWrites(asm string) map[string]bool {
-	writes := make(map[string]bool)
+// In straight-line code that leaves SP to PUSH and POP, the walk follows
+// values instead of names: a register written back with its own original
+// value (PUSH rr ... POP rr, EX DE,HL ... EX DE,HL, LD B,A ... LD A,B) carries
+// no lasting write. A label, branch, call or return, or any other instruction
+// naming SP, turns the walk into a plain union of every instruction's writes.
+// Flags and the alternate bank are not reported (see saveWrittenScratch).
+//
+// In ADL a pair also has an upper byte that byte copies do not restore: any
+// instruction writing a whole pair writes it, and a pair whose upper byte
+// does not end with its own value is reported written in both halves.
+func scratchSequenceWrites(asm string, adl bool) map[string]bool {
+	var lines []string
 	straight := true
 	for _, line := range strings.Split(asm, "\n") {
 		line = strings.TrimSpace(strings.SplitN(line, ";", 2)[0])
@@ -1762,114 +1771,142 @@ func scratchSequenceWrites(asm string) map[string]bool {
 		}
 		if strings.HasSuffix(line, ":") {
 			straight = false
-			break
+			continue
 		}
 		switch fields[0] {
 		case "JP", "JR", "JRS", "DJNZ", "CALL", "RET", "RETI", "RETN", "RST", "HALT":
 			straight = false
 		}
-		for _, arg := range strings.Split(strings.TrimPrefix(line, fields[0]), ",") {
-			switch strings.ToUpper(strings.TrimSpace(arg)) {
-			case "SP", "(SP)", "[SP]":
-				straight = false
+		if fields[0] != "PUSH" && fields[0] != "POP" {
+			for _, arg := range strings.Split(strings.TrimPrefix(line, fields[0]), ",") {
+				switch strings.ToUpper(strings.TrimSpace(arg)) {
+				case "SP", "(SP)", "[SP]":
+					straight = false
+				}
 			}
 		}
-		if !straight {
-			break
+		lines = append(lines, line)
+	}
+	bytesOf := []string{"A", "B", "C", "D", "E", "H", "L", "IXH", "IXL", "IYH", "IYL"}
+	pairs := []string{"BC", "DE", "HL", "IX", "IY"}
+	upper := func(p string) string { return p + "U" }
+	all := func() map[string]bool {
+		w := map[string]bool{}
+		for _, r := range bytesOf {
+			w[r] = true
+		}
+		return w
+	}
+	// val[r] is the original register whose value r holds, or "" once r is
+	// written with anything else.
+	val := map[string]string{}
+	for _, r := range bytesOf {
+		val[r] = r
+	}
+	for _, p := range pairs {
+		val[upper(p)] = upper(p)
+	}
+	for _, r := range []string{"A", "B", "C", "D", "E", "H", "L", "BCU", "DEU", "HLU"} {
+		val[r+"'"] = r + "'"
+	}
+	swap := func(rs ...string) {
+		for _, r := range rs {
+			val[r], val[r+"'"] = val[r+"'"], val[r]
 		}
 	}
-	type saved struct {
-		pair string
-		keys []string
-		was  []bool
-	}
-	var stack []saved
-	pairKeys := func(r string) []string {
-		if r == "AF" {
+	writes := map[string]bool{}
+	var stack [][]string
+	pairBytes := func(p string) []string {
+		switch p {
+		case "AF":
 			return []string{"A"}
-		}
-		if isPairReg(r) {
-			return []string{highByte(r), lowByte(r)}
+		case "BC", "DE", "HL", "IX", "IY":
+			return []string{highByte(p), lowByte(p), upper(p)}
 		}
 		return nil
 	}
-	mark := func(r string) {
-		if r == "AF" {
-			writes["A"] = true
-		} else if isPairReg(r) {
-			writes[highByte(r)], writes[lowByte(r)] = true, true
-		} else if isSimpleReg(r) || isIXYReg(r) {
-			if r != "F" {
-				writes[r] = true
-			}
+	for _, line := range lines {
+		e := z80effects.Instruction(line)
+		if !e.Known {
+			return all()
 		}
-	}
-	for _, line := range strings.Split(asm, "\n") {
-		line = strings.TrimSpace(strings.SplitN(line, ";", 2)[0])
 		fields := strings.Fields(line)
-		if len(fields) == 0 || strings.HasSuffix(line, ":") {
-			continue
-		}
 		op := fields[0]
 		args := strings.Split(strings.TrimSpace(strings.TrimPrefix(line, op)), ",")
 		for i := range args {
-			args[i] = strings.TrimSpace(args[i])
+			args[i] = strings.ToUpper(strings.TrimSpace(args[i]))
 		}
-		switch op {
-		case "PUSH":
-			if straight {
-				keys := pairKeys(args[0])
-				was := make([]bool, len(keys))
-				for k, key := range keys {
-					was[k] = writes[key]
+		if !straight {
+			for _, r := range bytesOf {
+				if e.Writes&z80effects.Register(r) != 0 {
+					writes[r] = true
 				}
-				stack = append(stack, saved{args[0], keys, was})
 			}
 			continue
-		case "POP":
-			if straight && len(stack) > 0 {
+		}
+		switch {
+		case op == "PUSH":
+			var v []string
+			for _, b := range pairBytes(args[0]) {
+				v = append(v, val[b])
+			}
+			stack = append(stack, v)
+			continue
+		case op == "POP":
+			bs := pairBytes(args[0])
+			if len(stack) > 0 && len(stack[len(stack)-1]) == len(bs) {
 				top := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
-				if top.pair == args[0] && top.keys != nil {
-					for k, key := range top.keys {
-						writes[key] = top.was[k]
-					}
-					continue
+				for k, b := range bs {
+					val[b] = top[k]
 				}
+				continue
 			}
-			mark(args[0])
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		case op == "EX" && len(args) == 2 && args[0] == "DE" && args[1] == "HL":
+			val["D"], val["H"] = val["H"], val["D"]
+			val["E"], val["L"] = val["L"], val["E"]
+			val["DEU"], val["HLU"] = val["HLU"], val["DEU"]
+			continue
+		case op == "EX" && len(args) == 2 && args[0] == "AF" && args[1] == "AF'":
+			swap("A") // F is not reported
+			continue
+		case op == "EXX" && len(args) == 1 && args[0] == "":
+			swap("B", "C", "D", "E", "H", "L", "BCU", "DEU", "HLU")
+			continue
+		case (op == "OR" || op == "AND") && len(args) == 1 && args[0] == "A",
+			(op == "OR" || op == "AND") && len(args) == 2 && args[0] == "A" && args[1] == "A":
+			// OR A / AND A leave A as it was; only flags change.
+			continue
+		case op == "LD" && len(args) == 2 && slices.Contains(bytesOf, args[0]) && slices.Contains(bytesOf, args[1]):
+			// A register-to-register byte copy (valid: e.Known above).
+			val[args[0]] = val[args[1]]
 			continue
 		}
-		switch op {
-		case "LD", "POP", "INC", "DEC", "SLA", "SRA", "SRL", "RL", "RR", "RLC", "RRC":
-			mark(args[0])
-		case "SET", "RES":
-			if len(args) > 1 {
-				mark(args[1])
+		for _, r := range bytesOf {
+			if e.Writes&z80effects.Register(r) != 0 {
+				val[r] = ""
 			}
-		case "ADD", "ADC", "SBC":
-			if len(args) > 1 {
-				mark(args[0])
-			} else {
-				mark("A")
+		}
+		for _, p := range pairs {
+			if w := e.Writes & z80effects.Register(p); w == z80effects.Register(p) {
+				val[upper(p)] = ""
 			}
-		case "AND", "OR":
-			if args[0] != "A" {
-				mark("A")
-			}
-		case "SUB", "XOR", "NEG", "RLA", "RRA", "RLCA", "RRCA", "CPL":
-			mark("A")
-		case "EX":
-			for _, r := range args {
-				mark(r)
-			}
-		case "CP", "BIT", "PUSH", "JP", "JR", "SCF", "CCF", "NOP":
-		case "DJNZ":
-			mark("B")
-		default:
-			for _, r := range []string{"AF", "HL", "DE", "BC", "IX", "IY"} {
-				mark(r)
-			}
+		}
+	}
+	if !straight {
+		return writes
+	}
+	for _, r := range bytesOf {
+		if val[r] != r {
+			writes[r] = true
+		}
+	}
+	for _, p := range pairs {
+		if adl && val[upper(p)] != upper(p) {
+			writes[highByte(p)], writes[lowByte(p)] = true, true
 		}
 	}
 	return writes

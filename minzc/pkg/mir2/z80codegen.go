@@ -806,6 +806,7 @@ type z80cg struct {
 	unsignedPairComparePolicy             UnsignedPairComparePolicy
 	nativeCallFrameSink                   *[]NativeCallFrameSnapshot
 	nativeCallSpillSink                   *[]NativeCallSpillSnapshot
+	reentry                               map[*Func]*reentryInfo // module call-graph reachability (calleeMayReenter)
 	nativeCallSpillActive                 *NativeCallSpillSnapshot
 	nativeCallFrameActive                 *NativeCallFrameSnapshot
 	nativeMemoryOrigins                   map[*Inst]GlobalMemoryOrigin
