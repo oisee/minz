@@ -275,7 +275,7 @@ var p: ^u8              // typed pointer to u8
 var q: ptr              // untyped pointer
 
 let val = p^            // dereference → u8
-let elem = p[3]         // index (equivalent to (p+3)^) → u8
+let elem = p[3]         // index (equivalent to p.step(3)^; bare p+3 on a wider ^T is refused, ADR 0055) → u8
 p[0] = 42               // store through pointer
 
 let addr = &my_global   // address-of

@@ -33,6 +33,7 @@ We use a lightweight format inspired by Michael Nygard's template:
 | [ADR-0050](0050-nanz-generator-fusion.md) | Nanz demand preserving generator fusion | Draft | 2026-10-18 |
 | [ADR-0051](0051-region-handles-and-banked-arenas.md) | Region handles and banked arenas | Accepted direction / experimental | 2026-10-26 |
 | [ADR-0052](0052-autosiril-demand-driven-pipeline.md) | Autosiril demand driven bounded pipeline | Accepted direction / experimental | 2026-10-26 |
+| [ADR-0055](0055-nanz-typed-pointer-steps.md) | Nanz typed pointers name the unit of a step | Accepted | 2026-11-29 |
 
 ## Creating a New ADR
 

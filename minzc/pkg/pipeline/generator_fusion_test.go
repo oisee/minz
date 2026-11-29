@@ -465,7 +465,7 @@ func TestGeneratorFusionWordAndBool(t *testing.T) {
 	}{
 		{`global words:[u16;2]=[4660,22136]
 gen stream(src:^u16,n:u8)->u16{while n!=0{yield src[0]
-src=src+2
+src=src.next()
 n=n-1}}
 fun main()->u16{var total:u16=0
 for value in stream(&words,2){total=total+value}

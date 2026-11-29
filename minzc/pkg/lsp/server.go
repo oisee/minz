@@ -628,6 +628,14 @@ func (s *Server) handleCompletion(req Request) error {
 				Detail: "iterator method",
 			})
 		}
+		// Built-in pointer steps (ADR 0055): units named, zero cost.
+		for _, m := range []string{"next", "prev", "step", "bytes"} {
+			items = append(items, CompletionItem{
+				Label:  m,
+				Kind:   CompletionItemKindFunction,
+				Detail: "pointer method",
+			})
+		}
 	}
 
 	s.sendResponse(req.ID, CompletionList{
