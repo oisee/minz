@@ -43,7 +43,9 @@ package mir2
 // near-tree, so R0/R1 alone solve ≥90% of nodes optimally.
 
 import (
+	"fmt"
 	"maps"
+	"os"
 	"slices"
 )
 
@@ -86,33 +88,40 @@ func nodeCosts(f *Func, info map[Reg]RegInfo, ct CostTable, locs []PhysLoc) map[
 	}
 
 	// Count how many times each reg is used (defs + uses in instructions + terms).
+	// With frequency weights (pbqp_frequency.go) each occurrence counts the
+	// weight of its block instead of 1.
 	useCount := make(map[Reg]int)
+	weights := loopWeightsFor(f, ct)
 
 	for _, p := range f.Contract.Params {
 		useCount[p.Reg]++ // param = one definition
 	}
 	for _, b := range f.Blocks {
+		w := 1
+		if weights != nil {
+			w = weights[b.Label]
+		}
 		for _, p := range b.Params {
-			useCount[p.Dst]++ // block param = one def
+			useCount[p.Dst] += w // block param = one def
 		}
 		for _, inst := range b.Insts {
 			if inst.Dst != NoReg {
-				useCount[inst.Dst]++ // definition
+				useCount[inst.Dst] += w // definition
 			}
 			for _, s := range inst.Src {
 				if s != NoReg {
-					useCount[s]++ // use
+					useCount[s] += w // use
 				}
 			}
 			for _, a := range inst.Args {
 				if a != NoReg {
-					useCount[a]++ // call arg use
+					useCount[a] += w // call arg use
 				}
 			}
 			if inst.Asm != nil {
 				for _, r := range inst.Asm.Ins {
 					if r != NoReg {
-						useCount[r]++ // inline-asm input use
+						useCount[r] += w // inline-asm input use
 					}
 				}
 			}
@@ -120,7 +129,7 @@ func nodeCosts(f *Func, info map[Reg]RegInfo, ct CostTable, locs []PhysLoc) map[
 		if b.Term != nil {
 			for _, r := range b.Term.termUses() {
 				if r != NoReg {
-					useCount[r]++
+					useCount[r] += w
 				}
 			}
 		}
@@ -164,7 +173,10 @@ func nodeCosts(f *Func, info map[Reg]RegInfo, ct CostTable, locs []PhysLoc) map[
 				cv[i] = InfCost
 				continue
 			}
-			cv[i] = uc * c
+			if loc.Kind == LocMem && weights != nil {
+				c = c * memCostScale / 4
+			}
+			cv[i] = min(uc*c, InfCost-1)
 		}
 		costs[r] = cv
 	}
@@ -308,15 +320,41 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		}
 		applyByteMemoryCosts(f, lr, states, allLocs)
 		if ct.(Z80CostTable).AccumulatorPressure {
-			applyAccumulatorPressureCosts(f, lr, states, allLocs)
+			applyAccumulatorPressureCosts(f, lr, states, allLocs, ct)
+		}
+		if z.Calls != nil {
+			applyCallCrossingCosts(f, lr, states, allLocs, loopWeightsFor(f, ct), z.Calls)
+		}
+		if w := loopWeightsFor(f, ct); w != nil && indexShapeCosts {
+			applyIndexShapeCosts(f, states, allLocs, w)
 		}
 		// Asm.Clobbers is a Z80 register-class set, so excluding homes by it is
 		// only meaningful for a table that understands those classes.
 		applyAsmClobberCosts(f, lr, states, allLocs, ct)
-		applyADLWideMulClobberCosts(f, lr, states, allLocs)
+		applyADLWideMulClobberCosts(f, lr, states, allLocs, wideMulWeights(f, ct))
+	}
+
+	var aff copyAffinity
+	if z, ok := ct.(Z80CostTable); ok && z.CopyAffinity {
+		aff = buildCopyAffinity(f, ig, states, loopWeightsFor(f, ct))
 	}
 
 	result := &AllocResult{Locs: make(map[Reg]PhysLoc)}
+	debug := pbqpDebugFunc != "" && f.Name == pbqpDebugFunc
+	if debug {
+		initial := map[Reg]*regState{}
+		for r, st := range states {
+			initial[r] = &regState{info: st.info, costs: slices.Clone(st.costs)}
+		}
+		defer pbqpDebugDump(f, initial, allLocs, result)
+		for r, ns := range aff {
+			for n, w := range ns {
+				if r < n {
+					fmt.Fprintf(os.Stderr, "  aff r%d-r%d w=%d\n", r, n, w)
+				}
+			}
+		}
+	}
 
 	// assigned[r] = index into allLocs, or -1 if not yet assigned.
 	assigned := make(map[Reg]int, len(info))
@@ -346,6 +384,12 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 			if assigned[r] >= 0 {
 				continue
 			}
+			// A node pending R1 back-assignment has left the graph. Without
+			// affinity edges the historical sweep R0-assigns it a provisional
+			// home (overwritten at back-assignment); with them it is skipped.
+			if aff != nil && assigned[r] == -2 {
+				continue
+			}
 			deg := 0
 			var theNeighbor Reg
 			ig.Neighbors(r).Each(func(n Reg) {
@@ -354,6 +398,12 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 					theNeighbor = n
 				}
 			})
+			for _, n := range aff.neighbors(r) {
+				if assigned[n] == -1 && !ig.Neighbors(r).Has(n) {
+					deg++
+					theNeighbor = n
+				}
+			}
 
 			switch deg {
 			case 0: // R0: assign immediately to minimum-cost candidate.
@@ -363,6 +413,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 				}
 				assigned[r] = best
 				result.Locs[r] = allLocs[best]
+				aff.foldAssigned(states, allLocs, assigned, r, best)
 				changed = true
 
 			case 1: // R1: fold edge into neighbor, defer assignment.
@@ -372,6 +423,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 				// optimal r candidate i that doesn't conflict; add that cost.
 				nbCV := states[nb].costs
 				rCV := states[r].costs
+				interferes := ig.Neighbors(r).Has(nb)
 				for j := range nbCV {
 					if nbCV[j] >= InfCost {
 						continue
@@ -383,9 +435,10 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 							continue
 						}
 						// Conflict: r and nb overlap (same or aliased loc) → skip.
-						if physicallyConflicts(allLocs[i], allLocs[j]) {
+						if interferes && physicallyConflicts(allLocs[i], allLocs[j]) {
 							continue
 						}
+						c = min(c+aff.cost(states, allLocs, r, nb, i, j), InfCost-1)
 						if c < best {
 							best = c
 						}
@@ -413,7 +466,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 
 	remaining := make([]Reg, 0)
 	for r := range states {
-		if assigned[r] < 0 {
+		if assigned[r] == -1 || assigned[r] < 0 && aff == nil {
 			remaining = append(remaining, r)
 		}
 	}
@@ -434,6 +487,15 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		}
 		return int(a) - int(b)
 	})
+
+	// With the W39 model (copy-affinity edges) the order is dynamic: each
+	// step places the node that loses most if it misses its best location
+	// among those its placed neighbours leave free (regret), so a value with
+	// many equally cheap homes is not left for last when only expensive ones
+	// remain.
+	if aff != nil && regretOrder && len(remaining) > 1 {
+		remaining = dynamicRegretOrder(remaining, states, assigned, ig, allLocs, aff)
+	}
 
 	nextMem := 0
 	for _, r := range remaining {
@@ -485,6 +547,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 			}
 			result.Locs[r] = loc
 		}
+		aff.foldAssigned(states, allLocs, assigned, r, assigned[r])
 	}
 
 	// ── R1 back-assignment (reverse stack order) ──────────────────────────────
@@ -522,6 +585,9 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 			if blockedR1[i] {
 				continue // conflict with a neighbor
 			}
+			if idx := assigned[e.neighbor]; idx >= 0 {
+				c += aff.cost(states, allLocs, r, e.neighbor, i, idx)
+			}
 			if c < bestCost {
 				bestCost = c
 				best = i
@@ -553,7 +619,16 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 	for r := range remat {
 		result.Locs[r] = PhysLoc{Kind: LocRemat, Name: RematLocName}
 	}
-	coalesceAllocResult(f, result, lr, ct)
+	if debug {
+		for _, r := range slices.Sorted(maps.Keys(result.Locs)) {
+			fmt.Fprintf(os.Stderr, "  solved r%d -> %s\n", r, physName(result.Locs[r]))
+		}
+	}
+	if aff != nil && coalesceCostAware {
+		coalesceAllocResultWith(f, result, lr, aff.oracle(f, raw, states, allLocs, result), ct)
+	} else {
+		coalesceAllocResult(f, result, lr, ct)
+	}
 	for r := range remat {
 		result.Locs[r] = PhysLoc{Kind: LocRemat, Name: RematLocName}
 	}

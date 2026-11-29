@@ -1,5 +1,7 @@
 package mir2
 
+import "os"
+
 // coalesceAllocResult performs post-allocation copy coalescing to eliminate
 // parallel copies at block boundaries and within-block OpMove instructions.
 //
@@ -28,7 +30,20 @@ package mir2
 //   - OpMove coalescing is gated on the IG: if src and dst interfere,
 //     src is a neighbour of dst ⟹ the check fails ⟹ no coalescing.
 func coalesceAllocResult(f *Func, result *AllocResult, lr *LivenessResult, tables ...CostTable) {
+	coalesceAllocResultWith(f, result, lr, nil, tables...)
+}
+
+// recolorOracle, when set, admits a recoloring of r from one location to
+// another only when the modelled node cost does not rise by more than the
+// copy it removes (gain): the solver with copy-affinity edges already priced
+// those copies, so the coalescer may only take what the model agrees with.
+type recolorOracle func(r Reg, from, to PhysLoc, gain int) bool
+
+func coalesceAllocResultWith(f *Func, result *AllocResult, lr *LivenessResult, oracle recolorOracle, tables ...CostTable) {
 	if len(result.Locs) == 0 {
+		return
+	}
+	if z, ok := tableOrDefault(tables).(Z80CostTable); ok && z.CopyAffinity && coalesceAllOff {
 		return
 	}
 	// Byte-lane homes for pack_bytes, after every coalescing step below.
@@ -219,7 +234,17 @@ func coalesceAllocResult(f *Func, result *AllocResult, lr *LivenessResult, table
 	// so that subsequent block-arg affinity edges can chain from A to the
 	// block params that receive the value.
 	locA := PhysLoc{Kind: LocReg, Name: "A"}
+	// With copy-affinity edges the solver has already priced the A forms
+	// against the copies (pbqp_copy_edges.go); forcing results into A here
+	// would split a chain it kept in one register.
+	skipISA := false
+	if z, ok := ct.(Z80CostTable); ok && z.CopyAffinity && coalesceISAOff {
+		skipISA = true
+	}
 	for _, b := range f.Blocks {
+		if skipISA {
+			break
+		}
 		for _, inst := range b.Insts {
 			if inst.Dst == NoReg || recolored[inst.Dst] {
 				continue
@@ -256,6 +281,13 @@ func coalesceAllocResult(f *Func, result *AllocResult, lr *LivenessResult, table
 	for _, e := range edges {
 		if recolored[e.dst] {
 			continue // already committed this reg's location
+		}
+		if oracle != nil {
+			if from, ok := result.Locs[e.dst]; ok {
+				if to, ok := result.Locs[e.src]; ok && from != to && !oracle(e.dst, from, to, 0) {
+					continue
+				}
+			}
 		}
 		srcLoc, srcOk := result.Locs[e.src]
 		_, dstOk := result.Locs[e.dst]
@@ -397,3 +429,10 @@ func tableOrDefault(tables []CostTable) CostTable {
 	}
 	return Z80CostTable{}
 }
+
+// Experiment switches for the coalescer under copy affinity (W39).
+var (
+	coalesceISAOff    = os.Getenv("MZ_W39_COALISA") != "0"
+	coalesceAllOff    = os.Getenv("MZ_W39_COALOFF") == "1"
+	coalesceCostAware = os.Getenv("MZ_W39_COALCOST") != "0"
+)

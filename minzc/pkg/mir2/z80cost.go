@@ -78,6 +78,18 @@ type Z80CostTable struct {
 	// ShiftCarryPreference enables applyShiftCarryAffinityNudge. The
 	// pipeline sets it only for speed-profile allocation (never OptSize).
 	ShiftCarryPreference bool
+	// LoopWeightCap > 0 weights every def and use by
+	// LoopWeightBase^min(loop depth, LoopWeightCap) (base 8 when 0); Calls,
+	// when set, prices values live across calls by the callees' proven
+	// writes. See pbqp_frequency.go.
+	LoopWeightCap  int
+	LoopWeightBase int
+	// AccPressurePerUse is the accumulator-pressure charge per A-working
+	// instruction when LoopWeightCap is set (8 when 0).
+	AccPressurePerUse int
+	Calls          *CallCostModel
+	// CopyAffinity adds copy-affinity edges to the solve (pbqp_copy_edges.go).
+	CopyAffinity bool
 }
 
 var _ CostTable = (*Z80CostTable)(nil)

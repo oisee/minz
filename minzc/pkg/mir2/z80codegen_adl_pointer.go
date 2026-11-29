@@ -1,6 +1,9 @@
 package mir2
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // ADL pointer memory access (ADR 0054 §2): a 24-bit pointer occupies three
 // bytes in memory and is loaded and stored whole with the eZ80 forms
@@ -483,4 +486,59 @@ func (g *z80cg) genADLPointerSub(inst *Inst) {
 		g.emit("    POP HL")
 	}
 	g.invalidate(dst)
+}
+
+// SnapshotADLPointerTypes records every field NarrowADLPointerTypes may
+// change and returns a function that restores them, so that a trial emission
+// (the allocator's call-clobber prediction) can narrow a module that is then
+// allocated again with its 24-bit types.
+func SnapshotADLPointerTypes(m *Module) (restore func()) {
+	type instState struct {
+		op            Op
+		ty, srcTy     Ty
+		src           [2]Reg
+		ip, ir, extra []Ty
+	}
+	insts := map[*Inst]instState{}
+	blockParams := map[*Block][]Ty{}
+	params := map[*Func][]Ty{}
+	returns := map[*Func][]Ty{}
+	for _, f := range m.Funcs {
+		for _, p := range f.Contract.Params {
+			params[f] = append(params[f], p.Ty)
+		}
+		for _, r := range f.Contract.Returns {
+			returns[f] = append(returns[f], r.Ty)
+		}
+		for _, b := range f.Blocks {
+			for _, p := range b.Params {
+				blockParams[b] = append(blockParams[b], p.Ty)
+			}
+			for _, x := range b.Insts {
+				insts[x] = instState{x.Op, x.Ty, x.SrcTy, x.Src, slices.Clone(x.IndirectParamTys), slices.Clone(x.IndirectReturnTys), slices.Clone(x.ExtraRetTys)}
+			}
+		}
+	}
+	return func() {
+		for _, f := range m.Funcs {
+			for i := range f.Contract.Params {
+				f.Contract.Params[i].Ty = params[f][i]
+			}
+			for i := range f.Contract.Returns {
+				f.Contract.Returns[i].Ty = returns[f][i]
+			}
+			for _, b := range f.Blocks {
+				for i := range b.Params {
+					b.Params[i].Ty = blockParams[b][i]
+				}
+				for _, x := range b.Insts {
+					s := insts[x]
+					x.Op, x.Ty, x.SrcTy, x.Src = s.op, s.ty, s.srcTy, s.src
+					copy(x.IndirectParamTys, s.ip)
+					copy(x.IndirectReturnTys, s.ir)
+					copy(x.ExtraRetTys, s.extra)
+				}
+			}
+		}
+	}
 }

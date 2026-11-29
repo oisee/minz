@@ -716,16 +716,38 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	}
 
 	// Register allocation: per-function PBQP, combined result for codegen.
-	combined := &mir2.AllocResult{Locs: make(map[mir2.Reg]mir2.PhysLoc)}
 	for _, f := range m.Funcs {
 		mir2.PreallocCoalesce(f) // BUG-001 fix: union block-arg/param pairs before PBQP
-		lr := mir2.ComputeLiveness(f)
-		allocationCost := allocationTable(opt, ct, f.Name)
-		ar := mir2.PBQPAllocate(f, lr, allocationCost)
-		for r, loc := range ar.Locs {
-			combined.Locs[r] = loc
+	}
+	allocate := func(calls *mir2.CallCostModel) *mir2.AllocResult {
+		combined := &mir2.AllocResult{Locs: make(map[mir2.Reg]mir2.PhysLoc)}
+		funcs := m.Funcs
+		if calls != nil {
+			funcs = allocationOrder(m)
 		}
-		combined.Spilled = append(combined.Spilled, ar.Spilled...)
+		for _, f := range funcs {
+			lr := mir2.ComputeLiveness(f)
+			allocationCost := allocationTable(opt, ct, f.Name)
+			if z, ok := allocationCost.(mir2.Z80CostTable); ok && calls != nil {
+				z.Calls = calls
+				allocationCost = z
+			}
+			ar := mir2.PBQPAllocate(f, lr, allocationCost)
+			for r, loc := range ar.Locs {
+				combined.Locs[r] = loc
+			}
+			combined.Spilled = append(combined.Spilled, ar.Spilled...)
+		}
+		return combined
+	}
+	combined := allocate(nil)
+	// Call-aware allocation (W39 stage 1): callers are allocated again with
+	// the register writes proven for their callees from a first emission
+	// (pbqp_frequency.go). The final product proves its own contracts.
+	if callCostsEnabled(opt) && (!opt.SkipZ80Emission || NeedsZ80Asserts(hm, opt.AssertMode)) {
+		if writes, ok := predictCallWrites(m, combined, opt, &s); ok {
+			combined = allocate(mir2.NewCallCostModel(m, writes))
+		}
 	}
 	s.Allocation = combined
 
@@ -870,6 +892,82 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	return s, nil
 }
 
+// allocationOrder is the order functions are allocated in: callees before
+// callers (BuildCallGraph order, cycle members last). Allocation of one
+// function never reads another's result, so the order only matters for what
+// a caller may know about its callees.
+func allocationOrder(m *mir2.Module) []*mir2.Func {
+	var out []*mir2.Func
+	seen := map[*mir2.Func]bool{}
+	for _, name := range mir2.BuildCallGraph(m).Order() {
+		for _, f := range m.Funcs {
+			if f.Name == name && !seen[f] {
+				seen[f] = true
+				out = append(out, f)
+			}
+		}
+	}
+	for _, f := range m.Funcs {
+		if !seen[f] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// w39Int reads a measurement override of a W39 allocation default
+// (MZ_W39_LOOPCAP, MZ_W39_LOOPBASE, MZ_W39_ACCUSE, MZ_W39_AFF, MZ_W39_CALLS,
+// MZ_W39_NOACC). Products are defined by the defaults; the overrides exist so
+// the measurements in the W39 report can be repeated.
+func w39Int(name string, def int) int {
+	if v := os.Getenv(name); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+// callCostsEnabled reports whether callers are allocated with the proven
+// writes of their callees (eZ80 speed profile).
+func callCostsEnabled(opt Options) bool {
+	return opt.Backend == "ez80" && !opt.OptSize && w39Int("MZ_W39_CALLS", 1) != 0
+}
+
+// predictCallWrites emits the module once with the first allocation and
+// proves the callees' register writes from that text. The module's ADL types
+// are narrowed for the emission and restored afterwards.
+func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Steps) (map[string]map[string]bool, bool) {
+	if mir2.ValidateZ80Symbols(m) != nil || mir2.ValidateZ80IndirectCalls(m) != nil {
+		return nil, false
+	}
+	fullABI, err := checkedLocalTableFullABI(m, ar, opt)
+	if err != nil {
+		return nil, false
+	}
+	if opt.Backend == "ez80" {
+		restore := mir2.SnapshotADLPointerTypes(m)
+		defer restore()
+		mir2.NarrowADLPointerTypes(m)
+	}
+	writes, err := mir2.ProvenCallWrites(m, ar, mir2.Z80CodegenOptions{
+		FullABI:                   fullABI,
+		OptimizeForSize:           opt.OptSize,
+		FunctionOptions:           variantCodegenOptions(opt),
+		CalledMain:                opt.Backend == "ez80" || opt.CPMApplicationEntry || opt.Runtime == mir2.Z80RuntimeAgonZ80,
+		CPMApplicationEntry:       opt.CPMApplicationEntry,
+		ZXApplicationEntry:        opt.ZXApplicationEntry,
+		Runtime:                   opt.Runtime,
+		RuntimeStackBytes:         opt.RuntimeStackBytes,
+		UnsignedPairComparePolicy: s.UnsignedPairComparePolicy,
+		NoExactClobbers:           opt.NoExactClobbers,
+		DisableLoopRotation:       s.DisableLoopRotation,
+		ADL:                       opt.Backend == "ez80",
+	})
+	return writes, err == nil
+}
+
 // allocationTable is the PBQP cost table of one function: the recipe's
 // size/accumulator variants, and the shift-carry home preference, which is
 // a speed-profile term only (the size profile keeps its allocation byte for
@@ -882,8 +980,16 @@ func allocationTable(opt Options, ct mir2.CostTable, name string) mir2.CostTable
 	// eZ80 has no variant search (it is Z80-measured), so the accumulator
 	// pressure term that the search picks per function on Z80 is on for
 	// every eZ80 function in the speed profile.
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && (variantFor(opt, name).AccPressure || opt.Backend == "ez80" && !opt.OptSize && !opt.disableEZ80AccPressure) {
+	if z, ok := allocationCost.(mir2.Z80CostTable); ok && (variantFor(opt, name).AccPressure || opt.Backend == "ez80" && !opt.OptSize && !opt.disableEZ80AccPressure && w39Int("MZ_W39_NOACC", 0) == 0) {
 		z.AccumulatorPressure = true
+		allocationCost = z
+	}
+	// Execution-frequency weights (W39 stage 1, pbqp_frequency.go).
+	if z, ok := allocationCost.(mir2.Z80CostTable); ok && opt.Backend == "ez80" && !opt.OptSize {
+		z.LoopWeightCap = w39Int("MZ_W39_LOOPCAP", 3)
+		z.LoopWeightBase = w39Int("MZ_W39_LOOPBASE", 8)
+		z.AccPressurePerUse = w39Int("MZ_W39_ACCUSE", 8)
+		z.CopyAffinity = w39Int("MZ_W39_AFF", 1) != 0
 		allocationCost = z
 	}
 	if z, ok := allocationCost.(mir2.Z80CostTable); ok && !opt.OptSize && !opt.disableShiftCarryPreference && !z.OptimizeForSize {

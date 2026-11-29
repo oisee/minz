@@ -1,5 +1,10 @@
 package mir2
 
+import (
+	"fmt"
+	"os"
+)
+
 // applyAccumulatorPressureCosts charges the A home of a byte value that stays
 // live across an instruction which needs A as its own working register: a byte
 // ALU operation or comparison (the Z80 has them only as A-forms) and a byte
@@ -11,7 +16,7 @@ package mir2
 //
 // These are candidate costs like applyByteMemoryCosts; interference, ABI pins
 // and the ordinary PBQP reductions still decide the final homes.
-func applyAccumulatorPressureCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc) {
+func applyAccumulatorPressureCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc, ct CostTable) {
 	aIdx := -1
 	for i, loc := range locs {
 		if loc.Kind == LocReg && loc.Name == "A" {
@@ -21,7 +26,21 @@ func applyAccumulatorPressureCosts(f *Func, lr *LivenessResult, states map[Reg]*
 	if aIdx < 0 {
 		return
 	}
-	for r, cost := range accumulatorPressure(f, lr) {
+	// With frequency weights on, the pressure uses the same block weights as
+	// the node costs it competes with (pbqp_frequency.go); otherwise its own
+	// ×8-per-level loop scaling.
+	pressure := accumulatorPressure(f, lr)
+	if weights := loopWeightsFor(f, ct); weights != nil {
+		perUse := 8
+		if z, ok := ct.(Z80CostTable); ok && z.AccPressurePerUse > 0 {
+			perUse = z.AccPressurePerUse
+		}
+		pressure = accumulatorPressureWith(f, lr, func(b *Block) int { return weights[b.Label] }, perUse, accLiveThrough)
+	}
+	if pbqpDebugFunc == f.Name {
+		fmt.Fprintf(os.Stderr, "  acc pressure %v weights=%v\n", pressure, loopWeightsFor(f, ct))
+	}
+	for r, cost := range pressure {
 		if state := states[r]; state != nil && state.costs[aIdx] < InfCost {
 			state.costs[aIdx] += cost
 		}
@@ -31,16 +50,28 @@ func applyAccumulatorPressureCosts(f *Func, lr *LivenessResult, states map[Reg]*
 // accumulatorPressure returns, per byte value, the modelled cost of homing it
 // in A (see applyAccumulatorPressureCosts).
 func accumulatorPressure(f *Func, lr *LivenessResult) map[Reg]int {
-	if lr == nil {
-		return nil
-	}
-	info := collectRegInfo(f)
 	depth := map[string]int{}
 	for _, loop := range AnalyzeNaturalLoops(f) {
 		for label := range loop.Blocks {
 			depth[label]++
 		}
 	}
+	return accumulatorPressureWith(f, lr, func(b *Block) int {
+		weight := 1
+		for d := 0; d < depth[b.Label] && d < 3; d++ {
+			weight *= 8
+		}
+		return weight
+	}, 8, false) // EX AF,AF' twice, or LD r,A / LD A,r
+}
+
+// accumulatorPressureWith is accumulatorPressure with a block weight and a
+// per-instruction cost.
+func accumulatorPressureWith(f *Func, lr *LivenessResult, blockWeight func(*Block) int, perUse int, liveThrough bool) map[Reg]int {
+	if lr == nil {
+		return nil
+	}
+	info := collectRegInfo(f)
 	defs := map[Reg]*Inst{}
 	consts := map[Reg]int64{}
 	for _, b := range f.Blocks {
@@ -53,13 +84,35 @@ func accumulatorPressure(f *Func, lr *LivenessResult) map[Reg]int {
 			}
 		}
 	}
-	const perUse = 8 // EX AF,AF' twice, or LD r,A / LD A,r
+	// Values whose every use is an equality test against zero.
+	zeroTestedOnly := map[Reg]bool{}
+	if liveThrough {
+		bad := map[Reg]bool{}
+		for _, b := range f.Blocks {
+			for _, i := range b.Insts {
+				for k, r := range i.Uses() {
+					if i.Op == OpCmp && k == 0 && (i.Cond == CmpEq || i.Cond == CmpNe) {
+						if v, ok := consts[i.Src[1]]; ok && v == 0 {
+							zeroTestedOnly[r] = true
+							continue
+						}
+					}
+					bad[r] = true
+				}
+			}
+			if b.Term != nil {
+				for _, r := range b.Term.termUses() {
+					bad[r] = true
+				}
+			}
+		}
+		for r := range bad {
+			delete(zeroTestedOnly, r)
+		}
+	}
 	pressure := map[Reg]int{}
 	for bi, b := range f.Blocks {
-		weight := 1
-		for d := 0; d < depth[b.Label] && d < 3; d++ {
-			weight *= 8
-		}
+		weight := blockWeight(b)
 		live := lr.LiveOut[bi].Clone()
 		if b.Term != nil {
 			for _, r := range b.Term.termUses() {
@@ -72,13 +125,22 @@ func accumulatorPressure(f *Func, lr *LivenessResult) map[Reg]int {
 			for _, r := range inst.ExtraRets {
 				live.Remove(r)
 			}
-			if needsAccumulator(inst) && !bitTestable(inst, defs, consts) {
+			bitTest := bitTestable(inst, defs, consts)
+			// A single-bit mask is a BIT n,r only when its result is just
+			// tested for zero; as a value (count += x & 1) it goes through A.
+			if liveThrough && bitTest && inst.Op == OpAnd && !zeroTestedOnly[inst.Dst] {
+				bitTest = false
+			}
+			if (needsAccumulator(inst) || liveThrough && needsAccumulatorWide(inst)) && !bitTest {
 				read := map[Reg]bool{}
 				for _, r := range inst.Uses() {
 					read[r] = true
 				}
+				// An operand that stays live after an instruction whose result
+				// lands in A is overwritten there too (a compare leaves A).
+				through := liveThrough && inst.Op != OpCmp
 				live.Each(func(r Reg) {
-					if ri, ok := info[r]; !read[r] && ok && ri.Ty != nil && ri.Ty.Width() <= 8 {
+					if ri, ok := info[r]; (!read[r] || through) && ok && ri.Ty != nil && ri.Ty.Width() <= 8 {
 						pressure[r] += perUse * weight
 					}
 				})
@@ -145,4 +207,22 @@ func loopCounters(f *Func) map[Reg]bool {
 		}
 	}
 	return counters
+}
+
+// accLiveThrough charges operands that stay live through an A-writing
+// instruction (W39; MZ_W39_ACCTHRU=0 disables, for measurement).
+var accLiveThrough = os.Getenv("MZ_W39_ACCTHRU") != "0"
+
+// needsAccumulatorWide reports word operations the Z80 emitter also works
+// through A: bitwise logic (no 16-bit AND/OR/XOR exists) and word compares
+// (LD A,L / SUB E / LD A,H / SBC A,D).
+func needsAccumulatorWide(inst *Inst) bool {
+	wordTy := func(t Ty) bool { return t != nil && t.Width() == 16 }
+	switch inst.Op {
+	case OpAnd, OpOr, OpXor:
+		return wordTy(inst.Ty)
+	case OpCmp:
+		return wordTy(inst.SrcTy)
+	}
+	return false
 }

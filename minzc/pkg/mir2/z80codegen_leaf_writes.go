@@ -105,6 +105,26 @@ func exactCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions) (string, map[
 // re-proved once: sets proved from the first emission can be larger than what
 // the final bodies write, and a narrower set that holds is kept.
 func exactTransitiveCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions, original string) (string, map[string]map[string]bool, error) {
+	prove := exactWriteProver(m, o)
+	return exactTransitiveCodegenWith(m, ar, o, original, prove)
+}
+
+// ProvenCallWrites emits m once with the conservative ABI and returns the
+// register writes proven for every called function, leaves first (the first
+// proof of exactTransitiveCodegen). The allocator uses them as predictions of
+// what a call clobbers (CallCostModel); the final product is proved again.
+func ProvenCallWrites(m *Module, ar *AllocResult, o Z80CodegenOptions) (map[string]map[string]bool, error) {
+	o.validation = sharedValidation
+	original, err := z80CodegenEmit(m, ar, nil, o)
+	if err != nil {
+		return nil, err
+	}
+	return exactWriteProver(m, o)(original, map[string]bool{}), nil
+}
+
+// exactWriteProver returns the leaves-first proof of called functions'
+// writes from an emitted product, skipping FullABI and dropped functions.
+func exactWriteProver(m *Module, o Z80CodegenOptions) func(string, map[string]bool) map[string]map[string]bool {
 	called := map[string]bool{}
 	for _, caller := range m.Funcs {
 		for _, b := range caller.Blocks {
@@ -145,6 +165,10 @@ func exactTransitiveCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions, ori
 		}
 		return cache
 	}
+	return prove
+}
+
+func exactTransitiveCodegenWith(m *Module, ar *AllocResult, o Z80CodegenOptions, original string, prove func(string, map[string]bool) map[string]map[string]bool) (string, map[string]map[string]bool, error) {
 	emit := func(cache map[string]map[string]bool, text string) (string, map[string]bool, error) {
 		eo := o
 		if !o.noAsmInline {

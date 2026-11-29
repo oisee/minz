@@ -447,7 +447,7 @@ const ADLWideMulClobberCost = 21
 // marked by RecognizeADLWideMul away from the registers their code writes
 // (A, DE, HL; BC for 16 x 16), so the allocator weighs the emitter's saves.
 // Only functions with marked instructions (eZ80 ADL) are affected.
-func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc) {
+func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc, weights map[string]int) {
 	if lr == nil {
 		return
 	}
@@ -464,6 +464,12 @@ func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*re
 	}
 	info := collectRegInfo(f)
 	for bi, b := range f.Blocks {
+		// Weighted by execution frequency like the node costs it competes
+		// with, when those are (pbqp_frequency.go).
+		bw := 1
+		if weights != nil && weights[b.Label] > 0 {
+			bw = weights[b.Label]
+		}
 		live := lr.LiveOut[bi].Clone()
 		if b.Term != nil {
 			for _, r := range b.Term.termUses() {
@@ -488,7 +494,7 @@ func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*re
 					}
 					for i, loc := range locs {
 						if loc.Kind == LocReg && names[loc.Name] && st.costs[i] < InfCost {
-							st.costs[i] += ADLWideMulClobberCost
+							st.costs[i] = min(st.costs[i]+ADLWideMulClobberCost*bw, InfCost-1)
 						}
 					}
 				})

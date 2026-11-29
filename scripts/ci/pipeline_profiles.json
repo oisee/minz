@@ -143,6 +143,7 @@
     "TestEZ80ADLFindingsF07F12",
     "TestEZ80ADLMulMLT",
     "TestEZ80InlineSmallLeaves",
+    "TestEZ80LoopAwareAllocation",
     "TestEZ80SignedCmpCarryExhaustive",
     "TestEZ80ADLMulMLTExhaustive",
     "TestEZ80ADLPointerFindings",
