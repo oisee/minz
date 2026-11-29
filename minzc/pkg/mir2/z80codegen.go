@@ -767,14 +767,14 @@ func (c *validationCache) validate(asm string) []z80validate.Error {
 // ── Internal codegen state ────────────────────────────────────────────────────
 
 type z80cg struct {
-	adl                                   bool // eZ80 ADL mode (ADR 0054)
+	adl bool // eZ80 ADL mode (ADR 0054)
 	// addrMode is set while an instruction that computes an address (a
 	// pointer-typed value, or the address of a load/store) is emitted. Only
 	// then does ADL word arithmetic stay 24-bit; otherwise it is 16-bit
 	// (adlShortWordArith).
 	addrMode bool
 	// foreignHomes caches the spill-home widths of every function (ADL).
-	foreignHomes map[string]int
+	foreignHomes                          map[string]int
 	functionOptions                       Z80FunctionOptions
 	optimizeForSize                       bool
 	cpmGlobalStores                       map[*Inst]*Global
