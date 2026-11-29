@@ -1414,27 +1414,53 @@ func adlReturnUses(nodes []*adlNode) map[string]uint64 {
 			clobbered[strings.TrimSpace(r)] = true
 		}
 		uses := uint64(arAll)
+		for r := range clobbered {
+			switch r {
+			case "F":
+				uses &^= arFC | arFO
+			case "BC", "DE", "HL", "IX", "IY":
+				uses &^= adlPairAll(adlPairIndex[r])
+			default:
+				if m, ok := adlReg8[r]; ok {
+					uses &^= m
+				}
+			}
+		}
+		// A pair's upper byte is dead at RET when any byte of it is clobbered.
 		for p := apBC; p <= apIY; p++ {
-			name := adlPairName(p)
-			if clobbered[name] || clobbered[name[:1]] || clobbered[name[1:]] || clobbered[name+"H"] || clobbered[name+"L"] {
-				_, _, u := adlPairRes(p)
+			h, l, u := adlPairRes(p)
+			if uses&(h|l) != h|l {
 				uses &^= u
 			}
 		}
+		// Return registers stay live (with the upper byte of a pair that
+		// returns a pointer or a value wider than 16 bits).
 		if k := strings.LastIndex(sig, ") -> "); k >= 0 {
 			ret := sig[k+len(") -> "):]
-			ty, regs, _ := strings.Cut(ret, " = ")
+			ty, regs, found := strings.Cut(ret, " = ")
 			narrow := map[string]bool{"u8": true, "i8": true, "bool": true, "u16": true, "i16": true}[strings.TrimSpace(ty)]
-			if !narrow {
-				for p := apBC; p <= apIY; p++ {
-					if strings.Contains(regs, adlPairName(p)) {
-						_, _, u := adlPairRes(p)
+			if !found || !narrow && strings.TrimSpace(ty) != "ptr" {
+				uses = arAll // tuples, wide values, flag returns: keep everything
+			}
+			for _, tok := range strings.FieldsFunc(regs, func(c rune) bool { return c == ',' || c == ':' || c == ' ' || c == '(' || c == ')' }) {
+				tok = strings.TrimSuffix(tok, "'")
+				switch {
+				case adlPairIndex[tok] != 0 || tok == "BC":
+					h, l, u := adlPairRes(adlPairIndex[tok])
+					uses |= h | l
+					if !narrow {
 						uses |= u
 					}
+				default:
+					if m, ok := adlReg8[tok]; ok {
+						uses |= m
+					} else {
+						uses = arAll // a return home not understood
+					}
 				}
-				if !strings.ContainsAny(regs, "ABCDEHLIX") {
-					uses = arAll
-				}
+			}
+			if strings.Contains(regs, "'") {
+				uses = arAll // alternate-set halves of a wide value
 			}
 		}
 		if _, dup := out[name]; dup {
@@ -1463,25 +1489,16 @@ func adlRewriteRegion(nodes []*adlNode, ret uint64) []string {
 		}
 		return out
 	}
-	hasSite := false
-	for _, n := range nodes {
-		if strings.HasPrefix(n.marker, "@adl") {
-			hasSite = true
-			break
-		}
-	}
-	if !hasSite {
-		return raw(nodes)
-	}
 	r := adlBuildRegion(nodes, ret)
 	if r.opaque {
 		return raw(nodes)
 	}
 	cur := nodes
-	for _, try := range []func([]*adlNode, uint64) ([]*adlNode, bool){adlRemoveExtends} {
-		if next, ok := try(cur, ret); ok {
-			cur = next
-		}
+	if next, ok := adlRemoveExtends(cur, ret); ok {
+		cur = next
+	}
+	if next, ok := adlLocalRewrites(cur, ret, adlPairCopies); ok && adlVerify(next, ret) {
+		cur = next
 	}
 	return raw(cur)
 }
@@ -1704,4 +1721,183 @@ func adlHoist(r *adlRegion, nodes []*adlNode, s adlExtendSite) ([]*adlNode, bool
 		return adlReplaceSite(cand, shift), true
 	}
 	return nil, false
+}
+
+// adlPairCopies enables the PUSH X / POP Y -> byte loads rewrite.
+const adlPairCopies = false
+
+// adlPushRes returns the resources of a PUSH/POP operand.
+func adlPushRes(op string) (uint64, bool) {
+	r, ok := adlReg16Res(op)
+	if !ok || op == "SP" {
+		return 0, false
+	}
+	return r, true
+}
+
+// adlLocalRewrites applies liveness-based rewrites that need no facts:
+//   - a word ADD.S/ADC.S/SBC.S whose flags are dead afterwards becomes the
+//     24-bit form (one byte and one cycle less; the low 16 bits are the
+//     same and bits 16-23 of a .S result are undefined anyway);
+//   - PUSH X ... POP X in straight-line code, stack balanced in between and
+//     not addressed relative to SP, where every resource of X written in
+//     between is dead after the POP: both go (the wordStore's PUSH AF /
+//     POP AF when A is dead, saves around .S arithmetic of pairs it does not
+//     write, a widening's PUSH HL when HL is dead);
+//   - PUSH X / POP Y, a pair copy, where Y's upper byte is dead afterwards:
+//     LD Yh,Xh / LD Yl,Xl (copies=true; ADR 0054 §3).
+func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bool) {
+	changed := false
+	for round := 0; round < 8; round++ {
+		r := adlBuildRegion(nodes, ret)
+		if r.opaque {
+			return nodes, changed
+		}
+		liveIn := r.liveness()
+		liveOut := func(i int) uint64 { return r.liveOutFrom(i, liveIn) }
+		del := map[int]bool{}
+		repl := map[int][]string{}
+		touched := map[int]bool{}
+		for i, n := range nodes {
+			in := n.insn
+			if in == nil || touched[i] {
+				continue
+			}
+			switch in.mn {
+			case "ADD.S", "ADC.S", "SBC.S":
+				need := arFC
+				if in.mn != "ADD.S" {
+					need |= arFO
+				}
+				if liveOut(i)&need == 0 {
+					repl[i] = []string{"    " + strings.TrimSuffix(in.mn, ".S") + " " + strings.Join(in.ops, ", ")}
+					touched[i] = true
+				}
+			case "PUSH":
+				if len(in.ops) != 1 {
+					continue
+				}
+				x, ok := adlPushRes(in.ops[0])
+				if !ok {
+					continue
+				}
+				j, between, ok := adlMatchingPop(r, i)
+				if !ok || touched[j] {
+					continue
+				}
+				y := nodes[j].insn.ops[0]
+				if y == in.ops[0] {
+					if between&x&liveOut(j) == 0 {
+						del[i], del[j] = true, true
+						touched[i], touched[j] = true, true
+					}
+					continue
+				}
+				if !copies || j != adlNextInsn(nodes, i) {
+					continue
+				}
+				if code, ok := adlByteCopy(in.ops[0], y); ok {
+					py := adlPairIndex[y]
+					_, _, uy := adlPairRes(py)
+					if liveOut(j)&uy == 0 {
+						del[i] = true
+						repl[j] = code
+						touched[i], touched[j] = true, true
+					}
+				}
+			}
+		}
+		if len(del) == 0 && len(repl) == 0 {
+			break
+		}
+		var out []*adlNode
+		for i, n := range nodes {
+			if del[i] {
+				continue
+			}
+			if c, ok := repl[i]; ok {
+				ns := adlParse(strings.Join(c, "\n"))
+				if n.label != "" {
+					return nodes, changed // never rewrite a labelled line
+				}
+				out = append(out, ns...)
+				continue
+			}
+			out = append(out, n)
+		}
+		nodes, changed = out, true
+	}
+	return nodes, changed
+}
+
+func adlNextInsn(nodes []*adlNode, i int) int {
+	for k := i + 1; k < len(nodes); k++ {
+		if nodes[k].label != "" || nodes[k].dir || nodes[k].marker != "" {
+			return -1
+		}
+		if nodes[k].insn != nil {
+			return k
+		}
+	}
+	return -1
+}
+
+// adlMatchingPop finds the POP that takes the slot pushed at i, in
+// straight-line code (no label, branch or call in between), with the stack
+// not addressed relative to SP; between is everything written meanwhile.
+func adlMatchingPop(r *adlRegion, i int) (int, uint64, bool) {
+	depth := 0
+	var between uint64
+	for k := i + 1; k < len(r.nodes) && k < i+64; k++ {
+		n := r.nodes[k]
+		if n.label != "" || n.dir || strings.HasPrefix(n.marker, "@adl") {
+			return 0, 0, false
+		}
+		if n.insn == nil {
+			continue
+		}
+		e := r.effs[k]
+		in := n.insn
+		switch {
+		case e.ctl != actNormal, !e.stackOK, in.mn == "CALL", in.mn == "RST", in.mn == "RST.LIL", in.mn == "PEA":
+			return 0, 0, false
+		case in.mn == "EX" && len(in.ops) == 2 && in.ops[0] == "(SP)":
+			return 0, 0, false
+		case len(in.ops) == 2 && in.ops[1] == "SP":
+			return 0, 0, false // ADD HL,SP and friends read SP
+		case in.mn == "PUSH":
+			depth++
+		case in.mn == "POP":
+			if depth == 0 {
+				return k, between, true
+			}
+			depth--
+		}
+		if e.mayDef == arAll {
+			return 0, 0, false
+		}
+		between |= e.mayDef
+		if in.mn == "EX" || in.mn == "EXX" {
+			between |= arAll &^ (arFC | arFO) // permutations: treat as writing
+		}
+	}
+	return 0, 0, false
+}
+
+// adlByteCopy gives the two byte loads that copy pair x into pair y.
+func adlByteCopy(x, y string) ([]string, bool) {
+	px, okx := adlPairIndex[x]
+	py, oky := adlPairIndex[y]
+	if !okx || !oky || px == py {
+		return nil, false
+	}
+	hi := map[int]string{apBC: "B", apDE: "D", apHL: "H", apIX: "IXH", apIY: "IYH"}
+	lo := map[int]string{apBC: "C", apDE: "E", apHL: "L", apIX: "IXL", apIY: "IYL"}
+	// H/L cannot be combined with an index half in one instruction, and
+	// IX<->IY has no byte form.
+	idx := func(p int) bool { return p == apIX || p == apIY }
+	if idx(px) && (idx(py) || py == apHL) || idx(py) && px == apHL {
+		return nil, false
+	}
+	return []string{"    LD " + hi[py] + ", " + hi[px], "    LD " + lo[py] + ", " + lo[px]}, true
 }

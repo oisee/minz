@@ -116,3 +116,27 @@ func TestADLUpperOpaqueRegionUnchanged(t *testing.T) {
 		t.Fatalf("opaque region rewritten:\n%s", out)
 	}
 }
+
+func TestADLUpperLocalRewrites(t *testing.T) {
+	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	cases := []struct{ name, body, want, notWant string }{
+		{"dead flags drop .S", "    ADD.S HL, DE\n    LD A, (BC)\n    LD (HL), A\n    RET\n", "    ADD HL, DE", "ADD.S"},
+		{"live carry keeps .S", "    ADD.S HL, DE\n    JR C, .f_x\n    LD (HL), A\n.f_x:\n    RET\n", "ADD.S HL, DE", ""},
+		{"ADC.S zero flag live", "    ADC.S HL, DE\n    JR Z, .f_x\n    LD (HL), A\n.f_x:\n    RET\n", "ADC.S HL, DE", ""},
+		{"word store with A dead", "    PUSH AF\n    LD A, L\n    LD (x), A\n    LD A, H\n    LD (x+1), A\n    POP AF\n    LD A, 5\n    LD (y), A\n    RET\n", "LD (x+1), A", "PUSH AF"},
+		{"word store with A live", "    PUSH AF\n    LD A, L\n    LD (x), A\n    LD A, H\n    LD (x+1), A\n    POP AF\n    LD (y), A\n    RET\n", "PUSH AF", ""},
+		{"save of an unwritten pair", "    PUSH BC\n    PUSH DE\n    OR A\n    SBC.S HL, DE\n    POP DE\n    POP BC\n    JR C, .f_x\n    LD (BC), A\n.f_x:\n    RET\n", "SBC.S HL, DE", "PUSH DE"},
+		{"save of a written live pair", "    PUSH HL\n    INC HL\n    LD (HL), A\n    POP HL\n    LD (HL), B\n    RET\n", "PUSH HL", ""},
+	}
+	for _, c := range cases {
+		out := adlUpperPass(hdr + c.body)
+		if !strings.Contains(out, c.want) || c.notWant != "" && strings.Contains(out, c.notWant) {
+			t.Errorf("%s:\n%s", c.name, out)
+		}
+	}
+	// A RET of a function that does not clobber A reads A: the save stays.
+	keep := "; fun g() ; clobbers: H, L, HL\ng:\n    PUSH AF\n    LD A, L\n    LD (x), A\n    POP AF\n    RET\n"
+	if out := adlUpperPass(keep); !strings.Contains(out, "PUSH AF") {
+		t.Errorf("A preserved by contract was dropped:\n%s", out)
+	}
+}
