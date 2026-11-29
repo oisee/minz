@@ -132,6 +132,10 @@ type Options struct {
 	// test (--no-loop-rotation) instead of repeating a small test at the latch.
 	DisableLoopRotation bool `json:",omitempty"`
 
+	// DisableSmallInline keeps eZ80 calls to small multi-block leaves
+	// (mir2.InlineSmall); an internal differential-testing switch.
+	DisableSmallInline bool `json:",omitempty"`
+
 	// DisableCountedLoops is an internal differential-testing switch.
 	DisableCountedLoops bool `json:",omitempty"`
 	// DisableLoopUnroll keeps short constant-trip loops as loops in the speed
@@ -465,6 +469,13 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		inlineStats.KeepCallers[name] = v.KeepCalls
 	}
 	mir2.InlineSingleCallSites(m, functionPruneRoots(hm), inlineStats)
+	// eZ80: small acyclic leaves (min/max/clamp/abs, bounded lookups) cost
+	// more as a CALL than as code; pointer operations are fine in ADL. Before
+	// the per-function passes, so the inlined copies are optimised in place.
+	// Not under --Osize, and not on Z80 (see InlineSmall).
+	if opt.Backend == "ez80" && !opt.OptSize && !opt.DisableSmallInline {
+		mir2.InlineSmall(m, 5, 12, 48, true, inlineStats.KeepCallers, opt.variantInlinedCallers)
+	}
 	for _, f := range m.Funcs {
 		mir2.EliminateDeadGlobalLoads(m, f)
 	}
