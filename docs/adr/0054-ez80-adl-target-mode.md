@@ -292,6 +292,128 @@ LD E,L` 2 bytes 2 cycles, the widening 8 bytes 14 cycles, `MLT` 6 cycles.
 A 16-bit store to a global stays byte-wise (`LD (nn),rr` writes three
 bytes); only its `PUSH AF / POP AF` goes when A is dead.
 
+### Widening multiplies (W29, stage 4)
+
+The scene code multiplies 16-bit values by 8- or 16-bit values and keeps a
+16-bit window of the product. `RecognizeADLWideMul` (`adl_wide_mul.go`)
+rewrites these shapes for `-b ez80` just before allocation, after every MIR
+optimisation, into 16-bit instructions marked `Inst.WideMul`; the ADL emitter
+(`z80codegen_mlt_wide.go`) emits them with `MLT`. Decided there, not in the
+emitter, because by emission the 32-bit temporaries already have two-pair
+homes or spill slots; and as a marked `OpMul`/`OpAdd`/`OpSub`/`OpSar`, not a
+new opcode, because allocation and liveness then need no change (they see an
+ordinary two-operand 16-bit instruction). Signed operands correct the
+unsigned `MLT` product (`a*b = au*bu - [a<0]*bu*2^16 - [b<0]*au*2^8`), two
+conditional subtractions; nothing measured cheaper.
+
+**Source idioms that trigger a form.** `a`, `x`, `z` 16-bit (`i16`/`u16`),
+`b`, `c`, `s` 8-bit (`i8`/`u8`), `w` 16-bit; `k` a constant. In Nanz the
+widening is `as i32` (or `as u32`, `as i24`, `as u24`), in C a cast to
+`long`/`unsigned long` of one operand (the other is converted by the usual
+arithmetic conversions); either operand may instead be an integer constant
+that fits 8 or 16 bits.
+
+| Form | Nanz | C |
+|---|---|---|
+| 16x8, window `k` = 1..16 | `(a as i32 * b as i32 >> k) as i16` | `(short)(((long)a * b) >> k)` |
+| 16x16, window `k` = 1..16 | `(a as i32 * w as i32 >> k) as i16` | `(short)(((long)a * w) >> k)` |
+| sum of 16x8 products | `((x as i32 * c as i32 - z as i32 * s as i32) >> k) as i16` (up to 5 products, `+`/`-`) | `(short)(((long)x * c - (long)z * s) >> k)` |
+| whole 16x8 product | `a as i32 * b as i32` (any later use) | `(long)a * b` |
+
+Conditions: each intermediate (extension, product, sum, shift) is used once,
+inside one statement (one basic block); the result is truncated to 16 bits
+(`as i16`/`as u16`, `(short)`); `>>` is arithmetic or logical (the same bits
+for these windows); `k <= 16` with a 32-bit multiply, `k <= 8` with a 24-bit
+one. A sum is admitted for `k <= 8` always (the window lies in bits 0..23,
+which 24-bit arithmetic keeps exactly), and for `k > 8` only when the exact sum
+provably fits 24 bits by the operand types: a difference of two `i16 x i8`
+products does, a sum of two does not (`-32768 * -128` twice is 2^23). A
+shape that does not match compiles as before (the generic 32-bit code: several
+thousand cycles). Not recognised: 16x16 terms of a
+sum, an 8x8 widening (u8 x u8 is already one `MLT`), shapes whose
+intermediates are named variables used twice.
+
+Measured on `pkg/ez80emu` (`mze80 -trace`), function body of a one-statement
+function including its register saves and `RET`, both operands negative /
+both positive; core = the multiply sequence without saves, operand staging and
+`RET`; before = the generic 32-bit code of the same function:
+
+| Form | bytes | core cycles | body cycles | before |
+|---|---|---|---|---|
+| i16 x i8 >> 6 | 36 | 41 / 36 | 49 / 44 | 4344 |
+| i16 x i8 >> 7 | 33 | 38 / 33 | 46 / 41 | 4362 |
+| i16 x i8 >> 8 | 29 | 34 / 29 | 42 / 37 | 4372 |
+| i16 x i8 >> 11, >> 14 | 41 | 46 / 41 | 54 / 49 | 4402, 4432 |
+| i16 x u8 >> 8 | 22 | 27 / 24 | 35 / 32 | 3150 |
+| u16 x u8 >> 8 | 14 | 19 | 27 | 3150 |
+| i16 x i16 >> 6, >> 7 | 65, 60 | 93 / 89, 88 / 84 | 114 / 110, 109 / 105 | - |
+| i16 x i16 >> 8 | 49 | 67 / 63 | 88 / 84 | 4287 |
+| i16 x i16 >> 10 | 59 | 77 / 73 | 98 / 94 | 4307 |
+| i16 x i16 >> 14 | 53 | 71 / 67 | 92 / 88 | 4347 |
+| i16 x u16 >> 10 | 52 | 70 / 68 | 91 / 89 | 3367 |
+| (i16 x i8 - i16 x i8) >> 7 | 81 | 126 / 116 | 138 / 128 | 8684 |
+| sum of three i16 x i8, >> 6 | 119 | 181 / 166 | 197 / 182 | 12972 |
+
+The multiply code writes only A, F, DE and HL (16x8; BC too for 16x16),
+and saves a register only when it holds a value live after the instruction.
+When A is live, a 16x8 form with k >= 8 or a product of a sum stages the
+byte in C instead (BC free), and otherwise A is kept with `EX AF,AF'` when
+A' holds nothing live and no operand is in A (else `PUSH AF`). The
+allocator is told the cost of those saves: a value live across a marked
+instruction pays 21 (a PUSH/POP pair on the cost table's Z80 scale) for a
+home in A, DE or HL (and BC for 16x16), `applyADLWideMulClobberCosts`. The
+root add/sub of a sum extracts the window itself.
+
+**Rotate-and-project micro-benchmark** (`TestEZ80ADLVertexBench`, scene-like:
+`x' = (x*c - z*s) >> 7`, `z' = (x*s + z*c) >> 7`, a table reciprocal `rk`,
+`sx = 160 + (x'*rk >> 10)`, `sy = 120 - (y*rk >> 10)`; Nanz and C, 32 vertices,
+cycles per vertex with a 900-cycle budget): generic 32-bit code 22548
+(Nanz) / 22661 (C); first MLT forms 1199 / 1197; after the changes above and
+the ADL word loads and stores below 765 / 823. Word accesses in ADL: a
+16-bit load through HL, IX or IY into a pair is one `LD rr,(HL)` /
+`LD rr,(IX+d)` (it reads a third byte into bits 16-23, unspecified; not
+for volatile loads), through DE it is `EX DE,HL` around it; a 16-bit store
+through DE of HL or BC is `EX DE,HL / LD (HL),lo / INC HL / LD (HL),hi /
+DEC HL / EX DE,HL` (no A). Left in the loop: the array index is widened and
+doubled again for each of the five arrays, and the products of a sum each
+pay a 24-bit shift (`PUSH HL / DEC SP / POP HL / INC SP`, 10 cycles).
+
+Verification (`TestEZ80ADLWideMul`, `TestEZ80ADLWideMulC`): every form
+against a reference computed on the emulator from a running sum by the
+generic 32-bit code, over all 256 values of the 8-bit operand (256 values
+spread over the 16-bit range for 16x16) times 32 16-bit operands (all edges
+and sign combinations), sums over all values of one 8-bit operand, constant
+operands, whole products, and seeded random host-checked asserts; Nanz and
+C, default and `--Osize`, poisoned upper bytes.
+
+### Byte loops (W29)
+
+`RecognizeByteLoops` runs for `-b ez80` (it was Z80-only). It accepts the
+24-bit untyped pointer (`walkPointerTy`) where it accepted `TyPtr`, and
+`AnalyzeNaturalLoops` reads `p = ptr_add p, k` of a 24-bit pointer as an
+induction (ADL lowers `p + 1` so; the Z80 keeps `add`). Semantics checked
+against `pkg/ez80emu`: in ADL `CPIR`, `LDIR` and `LDI` step 24-bit HL/DE and
+count down the whole 24-bit BC. So:
+
+- a pointer walk and a `base + i` walk whose 16-bit index is below the count
+  (fill, copy) are exact with 24-bit HL/DE; the count is zero-extended to 24
+  bits before `LDIR` (as before);
+- a `base + i` index is admitted only zero-extended (`OffsetSign` not
+  signed);
+- the unbounded scan by a 16-bit index wraps the index at 65536 where HL
+  would go on: `LD BC,$010000 / CPIR`, and on a miss `HL -= $10000` and
+  again (a miss means the source loop never ends: no zero in the 64 KB
+  window); the length is `65535 - BC` as on the Z80. `--Osize` uses the same
+  code for that scan (the compact scalar scan walks HL without wrapping);
+- a pointer-walk scan keeps `LD BC,0 / CPIR / JP NZ`.
+
+Not recognised (also not on the Z80): copies whose index is an expression,
+e.g. the player's LZ4 loops `dst[di + i] = src[si + i]` with u16 `di + i`. In
+ADL such an index wraps at 65536 while a 24-bit `LDIR` walk would not, so
+admitting them needs a proof that `di + count <= 65536` or a run-time guard.
+Written as pointer walks (`var d: ^u8 = dst + di` ... `d[i] = s[i]`) they are
+recognised.
+
 ## Consequences
 
 The ADL path shares every allocator and emitter fix with Z80. The cost is an

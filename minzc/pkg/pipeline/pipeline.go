@@ -577,7 +577,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		if mir2.FuseByteAbsDiffCFG(f) {
 			tr.FuseAbsDiff++
 		}
-		if (opt.Backend == "" || opt.Backend == "z80") && opt.Runtime == "" && !opt.CPMApplicationEntry && !opt.ZXApplicationEntry {
+		if (opt.Backend == "" || opt.Backend == "z80" || opt.Backend == "ez80") && opt.Runtime == "" && !opt.CPMApplicationEntry && !opt.ZXApplicationEntry {
 			tr.PtrThreading += mir2.RecognizeByteLoops(f)
 		}
 		n := mir2.StrengthReduceCountedPointersWithOptions(f, mir2.PointerWalkOptions{DisableAffine: opt.disableAffinePointers || variantFor(opt, f.Name).IndexedPointers})
@@ -691,6 +691,14 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	if (opt.Backend == "" || opt.Backend == "z80") && (!opt.SkipZ80Emission || NeedsZ80Asserts(hm, opt.AssertMode)) {
 		for _, f := range m.Funcs {
 			mir2.NarrowWideningByteMul(f)
+		}
+	}
+	// eZ80 ADL: widening multiplies whose product is shifted and truncated
+	// become MLT forms (adl_wide_mul.go). The last MIR rewrite before
+	// allocation: no other pass sees the marked instructions.
+	if opt.Backend == "ez80" {
+		for _, f := range m.Funcs {
+			mir2.RecognizeADLWideMul(f)
 		}
 	}
 

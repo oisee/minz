@@ -274,9 +274,18 @@ func (g *z80cg) genInst(inst *Inst) {
 	case OpAdd:
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
+		if g.adl && inst.WideMul != nil {
+			g.genADLAcc24Arith(inst)
+			break
+		}
 		g.genBinOp("ADD", inst)
 
 	case OpSub:
+		if g.adl && inst.WideMul != nil {
+			g.lastFlagsLhs, g.lastFlagsRhs = "", ""
+			g.genADLAcc24Arith(inst)
+			break
+		}
 		// pointer - integer: a dedicated 24-bit form (ADR 0054 §3).
 		if g.adl && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
 			g.genADLPointerSub(inst)
@@ -504,15 +513,18 @@ func (g *z80cg) genInst(inst *Inst) {
 		}
 		g.genShift("SLA", inst)
 
-	case OpShr:
+	case OpShr, OpSar:
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
-		g.genShift("SRL", inst)
-
-	case OpSar:
-		g.lastFlagsLhs = ""
-		g.lastFlagsRhs = ""
-		g.genShift("SRA", inst)
+		if g.adl && inst.WideMul != nil {
+			g.genADLAcc24Extract(inst)
+			break
+		}
+		if inst.Op == OpShr {
+			g.genShift("SRL", inst)
+		} else {
+			g.genShift("SRA", inst)
+		}
 
 	case OpPackBytes:
 		g.genPackBytes(inst)
@@ -715,6 +727,39 @@ func (g *z80cg) genInst(inst *Inst) {
 			if g.emitBitMemOp(pat.op, pat.bit, ptr, pat.byteOffset) {
 				break
 			}
+		}
+		// eZ80 ADL: LD rr,(HL) / LD rr,(IX+d) load a whole pair in one
+		// instruction. They read a third byte, which lands in bits 16-23 of
+		// the pair, unspecified for a 16-bit value (ADR 0054 §3); not used
+		// for a volatile access, whose extra read could be observable.
+		if g.adl && w == 16 && !inst.Volatile && (ptr == "HL" || ptr == "DE" || isIXY(ptr)) && (isWholePair(dst) || isSpill(dst) && ptr != "DE") {
+			switch {
+			case isSpill(dst):
+				g.emit("    PUSH HL")
+				g.emitNativeMemoryf(inst, 0, 2, "    LD HL, %s     ; ADL word load", ptrIndirect(ptr, 0))
+				g.storeSpill16(dst, "HL")
+				g.emit("    POP HL")
+			case ptr == "DE":
+				// EX DE,HL / LD rr,(HL) / EX DE,HL, rr the destination as
+				// seen with DE and HL exchanged.
+				swapped := map[string]string{"HL": "DE", "DE": "HL"}[dst]
+				if swapped == "" {
+					swapped = dst
+				}
+				g.emit("    EX DE, HL")
+				g.emitNativeMemoryf(inst, 0, 2, "    LD %s, (HL)     ; ADL word load", swapped)
+				g.emit("    EX DE, HL")
+			default:
+				g.emitNativeMemoryf(inst, 0, 2, "    LD %s, %s     ; ADL word load", dst, ptrIndirect(ptr, 0))
+			}
+			g.invalidate(dst)
+			// As below: the base pointer a ptr_add saved for this load.
+			if g.ptrAddPushHL == inst.Src[0] {
+				g.emit("    POP HL         ; restore base ptr (saved by ptr_add)")
+				g.ptrAddPushHL = NoReg
+				g.invalidate("HL")
+			}
+			break
 		}
 		// Word loads may need A to bridge indirect/prefix restrictions. Keep
 		// live accumulator values and flags intact without borrowing a pair.
@@ -1263,6 +1308,17 @@ func (g *z80cg) genInst(inst *Inst) {
 				g.emitNativeMemoryf(inst, 1, 1, "    LD (HL), %s     ; hi", hi)
 			}
 			g.emitf("    DEC %s", ptr)
+		} else if g.adl && ptr == "DE" && wordValue && (val == "HL" || val == "BC") {
+			// eZ80 ADL: exchange the address into HL and store the two bytes
+			// from registers, keeping A (a 16-bit store may not write a third
+			// byte, so LD (HL),rr is no substitute).
+			src := map[string]string{"HL": "DE", "BC": "BC"}[val]
+			g.emit("    EX DE, HL")
+			g.emitNativeMemoryf(inst, 0, 1, "    LD (HL), %s     ; lo", lowByte(src))
+			g.emit("    INC HL")
+			g.emitNativeMemoryf(inst, 1, 1, "    LD (HL), %s     ; hi", highByte(src))
+			g.emit("    DEC HL")
+			g.emit("    EX DE, HL")
 		} else {
 			// DE/BC: only LD (DE),A / LD (BC),A are valid — route both bytes through A.
 			lo := lowByte(val)
