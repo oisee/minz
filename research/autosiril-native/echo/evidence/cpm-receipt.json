@@ -3217,8 +3217,8 @@
     "NOTES.BIN": "4ecfa8a78d0146fe2f7dbcdcab711fa1ca803332044b3e4d81f684c80a37039f",
     "PAIR.COM": "dfc72db1677dc99cedb97d2b6db6d688f279e22b5f553b87a2c19535e53b873f"
   },
-  "standalone_emulator_sha256": "3937260e5d4c1e66a5a274f821a10032dd64031d315e9a0b0bea5aa0398dad94",
+  "standalone_emulator_sha256": "21f6d487aecaabfc843a147e06c9d7a3fb7661635c7a9536f5eb2f843bb329f6",
   "scope": "108 executions/20 native file pairs and four separate COM processes; CALL5 traps and SP/HALT contract, not physical TPA/CCP/boot/full converter",
-  "positive_receipt_sha256": "09188f5932c435f0a09ca1136071f5658315e6ed3074920465710da4e2031e97",
-  "musical_receipt_sha256": "5945f764dcac8e6143105b854882697f93b7b3aa555a2ae5e00138cd91d1087a"
+  "positive_receipt_sha256": "6b37efa2524cb7186de3a3b12c2395515e9e8f44f1439c28ca685e7192b035a1",
+  "musical_receipt_sha256": "6a4e6c05c963ad92ffcd819c8549072bdc5048a5caa0873b54c3b77dbf5fc665"
 }

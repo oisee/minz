@@ -29784,7 +29784,7 @@
     }
   ],
   "scope": "108 three-engine executions/20 saved native TRD chains; traps, not physical ROM/FDC/hardware/boot/full converter",
-  "positive_proof_sha256": "09188f5932c435f0a09ca1136071f5658315e6ed3074920465710da4e2031e97",
+  "positive_proof_sha256": "6b37efa2524cb7186de3a3b12c2395515e9e8f44f1439c28ca685e7192b035a1",
   "ruby_result_sha256": "a8ac91599be9f1335d670d228ff07841637363cda16b111e4ff2cf03abd7ea53",
   "actual_ruby_sha256": "41f621b555fc089effd711319e723494576eb47ea0282847082ec91c1cdd4c01"
 }
