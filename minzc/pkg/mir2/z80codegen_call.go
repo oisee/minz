@@ -601,14 +601,16 @@ func (g *z80cg) pickupCallResults(results []parallelCopy, saved []string, flagRe
 	}
 	g.emit("    LD IX, 0")
 	g.emit("    ADD IX, SP")
+	// One pushed pair per stack slot (2 bytes, 3 in ADL), low byte first.
+	slot := g.stackSlot()
 	snapshot := map[string]int{}
 	for i, p := range pairs {
-		snapshot[p] = 2 * (len(pairs) - 1 - i)
+		snapshot[p] = slot * (len(pairs) - 1 - i)
 	}
-	base := 2 * len(pairs)
+	base := slot * len(pairs)
 	restore := map[string]int{}
 	for i, p := range saved {
-		restore[p] = base + 2 + 2*(len(saved)-1-i)
+		restore[p] = base + slot + slot*(len(saved)-1-i)
 	}
 	byteOffset := func(name string) int {
 		if name == "F" {
@@ -644,9 +646,11 @@ func (g *z80cg) pickupCallResults(results []parallelCopy, saved []string, flagRe
 			continue
 		}
 		if z80ValueWidth(r.ty) > 8 {
+			// A pair result moves whole: 24 bits in ADL.
 			src := snapshot[regToPairMap[r.srcName]]
-			storeByte(src, o)
-			storeByte(src+1, o+1)
+			for k := 0; k < slot; k++ {
+				storeByte(src+k, o+k)
+			}
 		} else {
 			if r.dstName == "A" || r.dstName == highByte(p) {
 				o++
@@ -682,13 +686,22 @@ func (g *z80cg) pickupCallResults(results []parallelCopy, saved []string, flagRe
 			}
 		} else {
 			src := snapshot[regToPairMap[r.srcName]]
-			if p == "IY" || p == "" {
+			switch {
+			case g.adl && p != "":
+				// eZ80 LD rr,(IX+d) loads all 24 bits of the pushed pair.
+				g.emitf("    LD %s, (IX+%d)", p, src)
+			case g.adl:
+				g.emit("    PUSH HL")
+				g.emitf("    LD HL, (IX+%d)", src)
+				g.emitMov(r.dstName, "HL", z80ValueWidth(r.ty))
+				g.emit("    POP HL")
+			case p == "IY" || p == "":
 				g.emit("    PUSH HL")
 				g.emitf("    LD L, (IX+%d)", src)
 				g.emitf("    LD H, (IX+%d)", src+1)
 				g.emitMov(r.dstName, "HL", z80ValueWidth(r.ty))
 				g.emit("    POP HL")
-			} else {
+			default:
 				g.emitf("    LD %s, (IX+%d)", lowByte(p), src)
 				g.emitf("    LD %s, (IX+%d)", highByte(p), src+1)
 			}

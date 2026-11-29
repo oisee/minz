@@ -10,6 +10,9 @@
 //	OUT (40h),A   reset the cycle counter
 //	OUT (41h..4Fh),A  print the cycles elapsed since the last OUT (40h)
 //
+// -poison starts with non-zero garbage in every register pair (all 24 bits),
+// so a program that reads bits 16-23 it never wrote fails instead of seeing 0.
+//
 // Exit codes beyond the program's own: 2 cycle limit reached, 3 halted with
 // interrupts disabled, 4 illegal instruction (TRAP), 64 usage error.
 package main
@@ -56,6 +59,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	wait := fs.Int("wait", 0, "wait states added to every memory access")
 	trace := fs.Bool("trace", false, "print every instruction and the registers after it to stderr")
 	stats := fs.Bool("stats", false, "print total cycles to stderr at exit")
+	poison := fs.Bool("poison", false, "start with distinct non-zero patterns in every register pair (HL DE BC IX IY and the alternate set, all 24 bits) and A, instead of zero")
 	if err := fs.Parse(args); err != nil {
 		return 64
 	}
@@ -117,6 +121,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		cpu.PC = start
 	} else {
 		cpu.PC = start & 0xFFFF
+	}
+	if *poison {
+		// Same seeds as pkg/pipeline's eZ80 assert bootstrap (assertion 0).
+		rep := func(b byte) uint32 { return uint32(b)<<16 | uint32(b^0xFF)<<8 | uint32(b) }
+		cpu.HL, cpu.DE, cpu.BC = rep(0xA5), rep(0x5A), rep(0xC3)
+		cpu.IX, cpu.IY = rep(0x3C), rep(0x96)
+		cpu.HL_, cpu.DE_, cpu.BC_ = rep(0x69), rep(0xE1), rep(0x1E)
+		cpu.A = 0xB4
 	}
 	cpu.SPL = sp.v
 	cpu.SPS = uint16(sp.v)

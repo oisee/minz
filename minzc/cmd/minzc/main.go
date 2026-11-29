@@ -106,6 +106,8 @@ var (
 	assertReceipt        bool   // --assert-receipt enables judge execution reporting
 	assertMode           string // --asserts mir|z80|all|none — select which assert backends run
 	assertForce          string // --asserts-force mir|z80 — force ALL asserts to run on this backend
+	ez80Bare             bool   // --ez80-bare: flat eZ80 image ending in OUT ($00),A
+	ez80Org              string // --ez80-org: origin of the bare eZ80 image (hex)
 
 	// Debug info
 	emitSLD         bool // Emit SLD file for DeZog source-level debugging
@@ -303,7 +305,9 @@ func init() {
 	rootCmd.Flags().IntVar(&assertControlElement, "assert-control-element", 0, "tuple element to perturb (zero-based judge negative control)")
 	rootCmd.Flags().IntVar(&assertControlLine, "assert-control-line", 0, "mutate the expected value at this source line (judge negative control)")
 	rootCmd.Flags().StringVar(&assertMode, "asserts", "", "assert backend: mir2, z80, wasm, llvm, all (default), none")
-	rootCmd.Flags().StringVar(&assertForce, "asserts-force", "", "force ALL asserts to run on this backend (mir2, z80, wasm, or llvm), ignoring 'via' annotations")
+	rootCmd.Flags().StringVar(&assertForce, "asserts-force", "", "force ALL asserts to run on this backend (mir2, z80, ez80 with -b ez80, wasm, or llvm), ignoring 'via' annotations")
+	rootCmd.Flags().BoolVar(&ez80Bare, "ez80-bare", false, "with -b ez80: emit a bare flat image (CALL main, then OUT ($00),A) instead of an Agon MOS executable")
+	rootCmd.Flags().StringVar(&ez80Org, "ez80-org", "", "with --ez80-bare: image origin in hex (default 040000)")
 	rootCmd.Flags().BoolVar(&emitSLD, "emit-sld", false, "emit SLD file for DeZog source-level debugging")
 	rootCmd.Flags().BoolVar(&annotateTStates, "annotate-tstates", false, "annotate each Z80 instruction with its T-state cost")
 	rootCmd.Flags().StringVar(&emitFormat, "emit", "", "emit format: nanz, hir, lanz, mir2-raw, mir2, llvm, wasm, cuda, opencl, vulkan, metal")
@@ -1134,8 +1138,19 @@ func compileViaHIR(sourceFile string) error {
 		NoExactClobbers:         noExactClobbers,
 		DisableLoopRotation:     noLoopRotation,
 		Backend:                 backend,
+		EZ80Bare:                ez80Bare,
 		AssertMode:              am,
 		SkipZ80Emission:         skipZ80,
+	}
+	if ez80Org != "" {
+		org, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ez80Org, "0x"), "$"), "0X"), 16, 32)
+		if err != nil || org > 0xFFFFFF {
+			return fmt.Errorf("--ez80-org %q: want a 24-bit hex address", ez80Org)
+		}
+		opts.EZ80Origin = int(org)
+	}
+	if (ez80Bare || ez80Org != "") && backend != "ez80" {
+		return fmt.Errorf("--ez80-bare and --ez80-org need -b ez80")
 	}
 	if hirProfile.profile != "" || (hirProfileAutoDirectory != "" && !hirProfileCompilerModes && hirProfileCompilerModesReplay == "" && hirProfileLayoutFunction == "" && hirProfileLayoutReplay == "") {
 		// Measured HIR selection has its own compilation policy. Keep MIR Grace
@@ -1420,7 +1435,10 @@ func compileViaHIR(sourceFile string) error {
 		asmTarget = "agon-z80"
 	}
 	if backend == "ez80" {
-		asmTarget = "agon" // eZ80 backend always targets Agon Light 2
+		asmTarget = "agon" // eZ80 backend targets Agon Light 2 by default
+		if ez80Bare {
+			asmTarget = "" // bare flat image at its own origin
+		}
 	}
 	// Profile evidence measures the default assembler at the explicit all-RAM
 	// origin. Reuse that exact configuration, including compact binary layout.

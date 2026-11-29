@@ -17,6 +17,11 @@ type Line struct {
 	Comment   string
 	IsBlank   bool
 	FromJRS   bool // true when expanded from JRS pseudo-instruction; pass 1 reserves 3 bytes
+	// FakePair names the pseudo pair copy (e.g. "LD HL, DE") this line was
+	// expanded from. The expansion copies two bytes; in eZ80 mode a pair is 24
+	// bits wide, so the encoder refuses such lines instead of silently copying
+	// only bits 0-15.
+	FakePair string
 }
 
 // assemblyCommentIndex distinguishes comment delimiters from data bytes in

@@ -1187,7 +1187,7 @@ func (g *z80cg) genCmp32(inst *Inst) {
 					g.emit("    PUSH IX")
 					g.emit("    LD IX, 0")
 					g.emit("    ADD IX, SP")
-					g.emitf("    LD A, (IX+%d)", 3+pushedBytes)
+					g.emitf("    LD A, (IX+%d)", g.stackSlot()+1+pushedBytes)
 					g.emit("    POP IX")
 				} else {
 					g.emitf("    LD A, %s", loc)
@@ -1197,7 +1197,7 @@ func (g *z80cg) genCmp32(inst *Inst) {
 				return
 			}
 			g.emit("    PUSH AF")
-			pushedBytes += 2
+			pushedBytes += g.stackSlot()
 		}
 	}
 	g.emit("    LD IX, 0")
@@ -1206,13 +1206,16 @@ func (g *z80cg) genCmp32(inst *Inst) {
 	g.trampIdx++
 	done := fmt.Sprintf(".wide_cmp_done_%d", idx)
 	for i := 3; i >= 0; i-- {
-		g.emitf("    LD B, (IX+%d)", 7-2*i)
+		// A of the k-th PUSH AF from the top is at slot*k+1: the right
+		// operand's byte i is k = 3-i, the left operand's k = 7-i.
+		slot := g.stackSlot()
+		g.emitf("    LD B, (IX+%d)", slot*(3-i)+1)
 		if i == 3 && isSignedOrdering(inst) {
 			g.emit("    LD A, B")
 			g.emit("    XOR 128")
 			g.emit("    LD B, A")
 		}
-		g.emitf("    LD A, (IX+%d)", 15-2*i)
+		g.emitf("    LD A, (IX+%d)", slot*(7-i)+1)
 		if i == 3 && isSignedOrdering(inst) {
 			g.emit("    XOR 128")
 		}

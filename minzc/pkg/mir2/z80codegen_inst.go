@@ -12,6 +12,11 @@ import (
 // ── Instructions ──────────────────────────────────────────────────────────────
 
 func (g *z80cg) genInst(inst *Inst) {
+	if g.adl {
+		saved := g.addrMode
+		g.addrMode = z80AddressInst(inst)
+		defer func() { g.addrMode = saved }()
+	}
 	// A shr suppressed by a fused bit-accumulate step still defines its
 	// destination here; it runs the relocation/eviction prologue below like
 	// any write, so a value saved in that home is moved first.
@@ -1019,11 +1024,11 @@ func (g *z80cg) genInst(inst *Inst) {
 			if sym, ok := g.globalU16StoreSym[inst.Src[0]]; ok {
 				value := g.loc(inst.Src[1])
 				if value == "HL" {
-					g.emitNativeMemoryf(inst, 0, 2, "    LD (%s), HL    ; u16 direct store (16T, no A clobber)", sanitizeIdent(sym))
+					g.emitNativeMemory(inst, 0, 2, g.wordStore(sanitizeIdent(sym), "HL")+"    ; u16 direct store (16T, no A clobber)")
 					break
 				}
 				if value == "DE" || value == "BC" {
-					g.emitNativeMemoryf(inst, 0, 2, "    LD (%s), %s    ; u16 direct store, no scratch clobber", sanitizeIdent(sym), value)
+					g.emitNativeMemory(inst, 0, 2, g.wordStore(sanitizeIdent(sym), value)+"    ; u16 direct store, no scratch clobber")
 					break
 				}
 			}
@@ -1387,7 +1392,8 @@ func (g *z80cg) genInst(inst *Inst) {
 		// the base; the subsequent OpLoad emits POP HL to restore it.
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
-		if g.tryPtrAddForms(inst) {
+		// ADL: only the generic form below widens the offset (ADR 0054 §3).
+		if !g.adl && g.tryPtrAddForms(inst) {
 			return
 		}
 		// A dead address constant has no materialised home: it is named as
@@ -1467,6 +1473,15 @@ func (g *z80cg) genInst(inst *Inst) {
 			g.emitMov("HL", base, 16)
 		}
 
+		// ADL: the base is a 24-bit pointer; the 16-bit offset's bits 16-23
+		// are unspecified and must be made its zero or sign extension.
+		if g.adl && (offPair == "BC" || offPair == "DE") {
+			signed := false
+			if info, ok := g.regInfo[offReg]; ok && info.Ty != nil {
+				signed = IsSigned(info.Ty)
+			}
+			g.emitADLExtendPair(offPair, signed)
+		}
 		// ADD HL, offPair — only BC/DE/HL/SP valid.
 		if offPair == "IX" || offPair == "IY" {
 			g.emit("    PUSH DE")
@@ -1591,10 +1606,10 @@ func (g *z80cg) genInst(inst *Inst) {
 			g.emit("    DEC SP")
 		}
 		g.emit("    PUSH AF")
-		bias := 2
+		bias := g.stackSlot()
 		if dst != "HL" {
 			g.emit("    PUSH HL")
-			bias += 2
+			bias += g.stackSlot()
 		}
 		g.emitf("    LD HL, %d", bias)
 		g.emit("    ADD HL, SP")
@@ -1623,7 +1638,11 @@ func (g *z80cg) genInst(inst *Inst) {
 		// Named slot (@smc parameter): record EQU label and register patcher.
 		if inst.Sym != "" {
 			eqLabel := SMCImmediateLabel(inst.Sym)
-			g.sb.WriteString(eqLabel + "  EQU $-" + fmt.Sprintf("%d", w/8) + "\n")
+			immBytes := w / 8
+			if g.adl && immBytes == 2 {
+				immBytes = 3 // LD rr,nn carries a 24-bit immediate in ADL
+			}
+			g.sb.WriteString(eqLabel + "  EQU $-" + fmt.Sprintf("%d", immBytes) + "\n")
 			g.smcPatchers = append(g.smcPatchers, smcPatcherInfo{sym: inst.Sym, eqLabel: eqLabel})
 		}
 		if restore != nil {

@@ -2,17 +2,35 @@
 
 // ez80_asserts measures what `mz -b ez80` produces today: for each source it
 // compiles with the same options the mz CLI uses for `-b ez80`, assembles the
-// result for the Agon target, and runs every `assert f(args) == v` in
-// fab-agon-emulator through scripts/agon/run.sh.
+// result for the Agon target, and runs every `assert f(args) == v` on the
+// eZ80: in process on pkg/ez80emu, or in fab-agon-emulator through
+// scripts/agon/run.sh (-emu fab).
 //
 // Build from minzc/ (like research/c89-benchmark/measure.go):
 //
 //	cd minzc && go build -o OUT/ez80_asserts ../scripts/agon/ez80_asserts.go
-//	OUT/ez80_asserts [-run ../scripts/agon/run.sh] [-keep DIR] FILE...
+//	OUT/ez80_asserts [-emu internal|fab] [-run ../scripts/agon/run.sh] [-keep DIR] FILE...
 //
 // One JSON object per source file goes to stdout.
 //
-// Harness: the compiled assembly is kept intact except for its leading
+// Two runners (-emu):
+//
+//   - internal (default): pipeline.EZ80AssertEach runs each assert on
+//     pkg/ez80emu in process, the same path as `mz -b ez80 --asserts-force
+//     ez80`: a fresh program image per top-level assert, one shared machine
+//     per sandbox. A run error (trap, HALT, cycle limit) counts as a crash.
+//   - fab: the image harness below in fab-agon-emulator through -run.
+//
+// Both POISON the registers before every call: each pair (HL DE BC IX IY and
+// HL' DE' BC') gets a distinct non-zero 24-bit pattern and A a non-zero byte
+// (pipeline.EZ80PoisonPrologue); a register argument of 16 bits or less keeps
+// its pair's pattern in bits 16-23 (pipeline.EZ80ArgLoad); only a 24-bit
+// argument is loaded with all 24 bits. Results are judged at their width:
+// bytes, the low 16 bits of a pair for 16-bit values, all 24 bits of one pair
+// for 24-bit values, low word in the pair and high word in the alternate pair
+// for 32-bit values.
+//
+// Harness (fab): the compiled assembly is kept intact except for its leading
 // `.ASSUME ADL=1` / `ORG $040045` lines; a driver is placed in front of it. The
 // driver copies the program image to a save area once, and before each
 // top-level assert (and before the first assert of each sandbox) copies it back,
@@ -20,8 +38,7 @@
 // assert it sets SP, loads the arguments exactly where the Z80 assert bootstrap
 // does (allocation location; spill slots by byte), CALLs the function, stores
 // A/HL/DE/BC/HL'/DE'/BC'/IX/IY (24-bit stores) and prints them as hex on debug
-// port 0x30. The verdict is computed here from the low 16 bits of each pair,
-// i.e. with the Z80 reading of the same registers (the code is Z80 code). A
+// port 0x30. The verdict is computed as described above. A
 // crash or hang loses the remaining asserts of that image; they are retried in
 // a fresh image that starts after the assert that crashed.
 package main
@@ -89,6 +106,7 @@ var (
 	runScript = flag.String("run", "../scripts/agon/run.sh", "path to scripts/agon/run.sh")
 	keepDir   = flag.String("keep", "", "directory for generated harness .asm/.bin and transcripts")
 	timeout   = flag.Int("timeout", 8, "per-image emulator timeout in seconds")
+	emu       = flag.String("emu", "internal", "internal: pkg/ez80emu in process (pipeline.EZ80AssertEach, one call per assert); fab: one image per file in fab-agon-emulator through -run")
 	z80Ref    = flag.Bool("z80ref", true, "also run each top-level assert on the production Z80 path (pipeline.RunZ80Cycles) for reference")
 )
 
@@ -163,6 +181,11 @@ func runFile(path string) fileResult {
 	for i := range hm.Asserts {
 		hm.Asserts[i].Via = ""
 	}
+	for i := range hm.Sandboxes {
+		for j := range hm.Sandboxes[i].Asserts {
+			hm.Sandboxes[i].Asserts[j].Via = ""
+		}
+	}
 	hm.Target = hir.TargetFromString("zxspectrum")
 	opts := pipeline.Options{ContractOpt: true, UseGrace: true, Backend: "ez80", AssertMode: "none"}
 	steps, err := pipeline.CompileHIRSteps(hm, opts)
@@ -200,6 +223,14 @@ func runFile(path string) fileResult {
 			continue
 		}
 		runnable[i] = true
+	}
+	if *emu == "internal" {
+		runInternal(&r, hm, steps, cases, results, runnable)
+		if *z80Ref {
+			z80Reference(path, cases, results)
+		}
+		r.Cases = results
+		return r
 	}
 	body := stripHeader(steps.Assembly)
 	start := 0
@@ -282,6 +313,77 @@ func runFile(path string) fileResult {
 	}
 	r.Cases = results
 	return r
+}
+
+// runInternal runs every runnable assert through pipeline.EZ80AssertEach
+// (pkg/ez80emu in process, poisoned registers, results judged at their width).
+// Asserts are matched to cases in order: top-level first, then sandboxes.
+func runInternal(r *fileResult, hm *hir.Module, steps pipeline.Steps, cases []assertCase, results []caseResult, runnable []bool) {
+	// Not-runnable asserts must not reach the emulator: mark them mir2-only.
+	n := 0
+	for i := range hm.Asserts {
+		if !runnable[n] {
+			hm.Asserts[i].Via = "mir2"
+		}
+		n++
+	}
+	for i := range hm.Sandboxes {
+		for j := range hm.Sandboxes[i].Asserts {
+			if !runnable[n] {
+				hm.Sandboxes[i].Asserts[j].Via = "mir2"
+			}
+			n++
+		}
+	}
+	next := 0
+	advance := func() int {
+		for next < len(cases) && !runnable[next] {
+			next++
+		}
+		i := next
+		next++
+		return i
+	}
+	r.Images = 1
+	r.AsmHarness = "ok"
+	err := pipeline.EZ80AssertEach(hm, steps.MIR2Module, steps.Allocation, steps.EZ80Body(), func(a hir.Assert, sandbox string, err error) bool {
+		i := advance()
+		if i >= len(cases) {
+			return false
+		}
+		switch {
+		case err == nil:
+			results[i].Status = "pass"
+		case strings.Contains(err.Error(), "]: run: "):
+			results[i].Status, results[i].Detail = "crash", firstLine(err.Error())
+		default:
+			results[i].Status, results[i].Detail = "fail", firstLine(err.Error())
+		}
+		return true
+	})
+	if err != nil {
+		r.AsmHarness, r.AsmHarnErr = "error", firstLine(err.Error())
+		for i := range results {
+			if runnable[i] {
+				results[i].Status, results[i].Detail = "not-runnable", "program assembly error"
+			}
+		}
+	}
+	for i := range results {
+		if results[i].Status == "" {
+			results[i].Status, results[i].Detail = "crash", "not reached"
+		}
+		switch results[i].Status {
+		case "pass":
+			r.Pass++
+		case "fail":
+			r.Fail++
+		case "crash":
+			r.Crash++
+		default:
+			r.NotRunnable++
+		}
+	}
 }
 
 // z80Reference compiles the same source for the Z80 backend and runs every
@@ -466,6 +568,8 @@ func buildHarness(cases []assertCase, idx []int, funcs map[string]*mir2.Func, ar
 		w("    LD SP, $%06X", stackTop)
 		w("    LD HL, %d", i)
 		w("    CALL __h_start_mark")
+		// Poison every pair (all 24 bits) and A before the arguments.
+		b.WriteString(pipeline.EZ80PoisonPrologue(i + 1))
 		args := append([]int64(nil), a.Args...)
 		top := int64(stackTop)
 		for _, slot := range mf.Contract.StructReturnBuffers {
@@ -494,6 +598,7 @@ func buildHarness(cases []assertCase, idx []int, funcs map[string]*mir2.Func, ar
 				w("    LD (%s%s), A", label, suffix)
 			}
 		}
+		w("    LD A, $%02X", pipeline.EZ80PoisonPattern(i + 1)[8])
 		for k, v := range args {
 			if k >= len(mf.Contract.Params) {
 				break
@@ -503,14 +608,8 @@ func buildHarness(cases []assertCase, idx []int, funcs map[string]*mir2.Func, ar
 			if loc.Kind == mir2.LocMem || loc.Name == "" {
 				continue
 			}
-			bits := 16
-			switch loc.Name {
-			case "A", "B", "C", "D", "E", "H", "L", "IXH", "IXL", "IYH", "IYL":
-				bits = 8
-			}
-			// Z80 bootstrap writes `LD rr, n`; in ADL the 24-bit immediate is the
-			// 16-bit value zero-extended (a pointer value stays below $010000).
-			w("    LD %s, %d", loc.Name, mask(v, bits))
+			// Narrow values keep the pair's poison in bits 16-23.
+			b.WriteString(pipeline.EZ80ArgLoad(i+1, loc.Name, p.Ty, v))
 		}
 		w("    CALL %s", asmutil.SanitizeZ80Label(a.FuncName))
 		w("    CALL __h_dump")
@@ -669,16 +768,15 @@ func readReturn(d []byte, ret mir2.Return) (int64, uint64, bool) {
 		full := u24(d, o)
 		v = full & 0xffff
 		upper = full >> 16
-		if ret.Ty.Width() > 16 {
+		if ret.Ty.Width() == 24 {
+			v, upper = full, 0
+		} else if ret.Ty.Width() > 24 {
 			so, ok := shadow[loc]
 			if !ok {
 				return 0, 0, false
 			}
 			v |= (u24(d, so) & 0xffff) << 16
 		}
-	}
-	if ret.Ty.Width() == 24 {
-		v &= 0xffffff
 	}
 	return int64(v), upper, true
 }
@@ -712,10 +810,6 @@ func verdict(a hir.Assert, mf *mir2.Func, hfuncs map[string]*hir.Func, d []byte)
 	}
 	if !hir.AssertValueMatches(got, a.Expected, ret.Ty) {
 		return false, fmt.Sprintf("got %s want %d (upper byte %02X)", hir.FormatAssertValue(got, ret.Ty), a.Expected, up)
-	}
-	if up != 0 {
-		// Low 16 bits correct; the 24-bit register's upper byte is not zero.
-		return true, fmt.Sprintf("upper byte %02X", up)
 	}
 	return true, ""
 }

@@ -52,7 +52,9 @@ func (g *z80cg) publishSubBorrow(sub *Inst, start int) {
 			return
 		}
 		if e.FlagsWrite&1 != 0 {
-			writers = append(writers, strings.ToUpper(strings.Join(strings.Fields(strings.SplitN(line, ";", 2)[0]), " ")))
+			w := strings.ToUpper(strings.Join(strings.Fields(strings.SplitN(line, ";", 2)[0]), " "))
+			w = strings.Replace(w, "SBC.S ", "SBC ", 1) // ADL 16-bit form (ADR 0054)
+			writers = append(writers, w)
 		}
 	}
 	n := len(writers)
