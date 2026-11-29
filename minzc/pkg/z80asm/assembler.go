@@ -79,6 +79,9 @@ type Assembler struct {
 
 	// JRS context: set per-instruction so encodeJRRel can reserve 3 bytes in pass 1
 	currentFromJRS bool
+	// jrsLong records eZ80 JRS jumps that a pass from jrsStickyPass on found
+	// out of range: they stay JP, so the layout only grows and converges.
+	jrsLong map[*Line]bool
 
 	// Symbol ownership, so every pass (not only pass 1) detects a redefinition:
 	// symbolLine is the line that defined each symbol, passDefined the symbols
