@@ -140,3 +140,33 @@ func TestADLUpperLocalRewrites(t *testing.T) {
 		t.Errorf("A preserved by contract was dropped:\n%s", out)
 	}
 }
+
+func TestADLUpperPairCopies(t *testing.T) {
+	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	// A narrow value copied and used as 16 bits: byte loads.
+	out := adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, E\n    ADD A, D\n    LD (x), A\n    RET\n")
+	if !strings.Contains(out, "LD D, H") || !strings.Contains(out, "LD E, L") || strings.Contains(out, "POP DE") {
+		t.Errorf("narrow copy not rewritten:\n%s", out)
+	}
+	// The copy is used as an address: all 24 bits must move.
+	out = adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, (DE)\n    LD (x), A\n    RET\n")
+	if !strings.Contains(out, "POP DE") {
+		t.Errorf("address copy rewritten:\n%s", out)
+	}
+	// Copied into a pair that is then stored whole (3 bytes): kept.
+	out = adlUpperPass(hdr + "    PUSH HL\n    POP BC\n    LD (p), BC\n    RET\n")
+	if !strings.Contains(out, "POP BC") {
+		t.Errorf("pair store copy rewritten:\n%s", out)
+	}
+	// HL <-> IX has no byte form.
+	out = adlUpperPass(hdr + "    PUSH HL\n    POP IX\n    LD A, IXL\n    LD (x), A\n    RET\n")
+	if !strings.Contains(out, "POP IX") {
+		t.Errorf("HL->IX rewritten:\n%s", out)
+	}
+	// DE -> IX by halves.
+	hdrIX := "; fun f() ; clobbers: A, F, IX, IXH, IXL\nf:\n"
+	out = adlUpperPass(hdrIX + "    PUSH DE\n    POP IX\n    LD A, IXL\n    LD (x), A\n    RET\n")
+	if !strings.Contains(out, "LD IXH, D") {
+		t.Errorf("DE->IX not rewritten:\n%s", out)
+	}
+}

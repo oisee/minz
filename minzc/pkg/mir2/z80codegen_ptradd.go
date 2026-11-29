@@ -176,10 +176,22 @@ func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 		return false
 	}
 	hlFree := g.ptrAddHLFree(inst)
+	if g.adl && byteOff {
+		return false // the generic form zero-extends a byte offset
+	}
+	// widen makes the offset a 24-bit value in place before a 24-bit ADD
+	// (ADL; a narrow value's upper byte is unspecified, so widening its home
+	// changes nothing else). adlUpperPass removes it where already known.
+	widen := func() {
+		if g.adl {
+			g.emitADLExtendTo(off, g.adlOffsetSigned(inst, offReg))
+		}
+	}
 
 	// Commutative ADD HL: offset already in HL, base in BC/DE.
 	if !byteOff && off == "HL" && (base == "BC" || base == "DE") && hlFree {
 		g.comment("ptr_add: offset in HL, ADD HL, base")
+		widen()
 		g.emit("    ADD HL, " + base)
 		g.finishPtrAddHL(dst)
 		return true
@@ -187,6 +199,7 @@ func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 	// Constant base with HL free: LD HL, sym / ADD HL, off.
 	if sym != "" && !byteOff && (off == "BC" || off == "DE") && hlFree {
 		g.comment("ptr_add: constant base")
+		widen()
 		g.emitf("    LD HL, %s", sym)
 		g.emit("    ADD HL, " + off)
 		g.finishPtrAddHL(dst)
@@ -199,6 +212,7 @@ func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 	if sym != "" && !byteOff && off == "HL" && hlFree {
 		if pair := g.ptrAddFreePair(inst); pair != "" {
 			g.comment("ptr_add: constant base, offset in HL")
+			widen()
 			g.emitf("    LD %s, %s", pair, sym)
 			g.emit("    ADD HL, " + pair)
 			g.invalidate(pair)
@@ -218,6 +232,7 @@ func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 		}
 		if (other == "BC" || other == "HL" && !hlFree) && !g.regsLiveAfterInst(inst)[inDE] {
 			g.comment("ptr_add: into DE through EX DE, HL")
+			widen()
 			g.emit("    EX DE, HL")
 			if other == "HL" {
 				other = "DE" // the swap moved it
@@ -233,7 +248,7 @@ func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 	// The byte-wise form pays off when the generic path would have to save
 	// HL, involves an index register, or has no register for the base.
 	involvesIndex := isIXY(dst) || isIXY(base) || isIXY(off) || isIXYReg(off)
-	if hlFree && !involvesIndex && sym == "" {
+	if hlFree && !involvesIndex && sym == "" || g.adl {
 		return false
 	}
 	if !g.ptrAddFreeA(inst) {

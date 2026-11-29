@@ -1426,8 +1426,9 @@ func (g *z80cg) genInst(inst *Inst) {
 		// the base; the subsequent OpLoad emits POP HL to restore it.
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
-		// ADL: only the generic form below widens the offset (ADR 0054 §3).
-		if !g.adl && g.tryPtrAddForms(inst) {
+		// ADL: the fused forms widen the offset first (adlPtrAddWiden); the
+		// byte-wise form, a 16-bit sum, is not used (ADR 0054 §3).
+		if g.tryPtrAddForms(inst) {
 			return
 		}
 		// A dead address constant has no materialised home: it is named as

@@ -1724,7 +1724,7 @@ func adlHoist(r *adlRegion, nodes []*adlNode, s adlExtendSite) ([]*adlNode, bool
 }
 
 // adlPairCopies enables the PUSH X / POP Y -> byte loads rewrite.
-const adlPairCopies = false
+const adlPairCopies = true
 
 // adlPushRes returns the resources of a PUSH/POP operand.
 func adlPushRes(op string) (uint64, bool) {
