@@ -12,7 +12,11 @@ import (
 func (g *z80cg) emitADDHL(rhs string) {
 	if rhs == "IX" || rhs == "IY" {
 		g.emit("    PUSH DE")
-		if rhs == "IX" {
+		if g.adl {
+			// ADL: all 24 bits of the index register (ADR 0054 §3).
+			g.emitf("    PUSH %s", rhs)
+			g.emit("    POP DE")
+		} else if rhs == "IX" {
 			g.emit("    LD D, IXH")
 			g.emit("    LD E, IXL")
 		} else {
@@ -34,7 +38,11 @@ func (g *z80cg) emitADDHL(rhs string) {
 func (g *z80cg) emitSBCHL(rhs string) {
 	if rhs == "IX" || rhs == "IY" {
 		g.emit("    PUSH DE")
-		if rhs == "IX" {
+		if g.adl {
+			// ADL: all 24 bits of the index register (ADR 0054 §3).
+			g.emitf("    PUSH %s", rhs)
+			g.emit("    POP DE")
+		} else if rhs == "IX" {
 			g.emit("    LD D, IXH")
 			g.emit("    LD E, IXL")
 		} else {

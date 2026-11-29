@@ -2804,11 +2804,12 @@ func (p *parser) parseGlobalDecl() (mir2.Global, error) {
 		if _, err := p.l.eat(tokRParen); err != nil {
 			return g, err
 		}
-		addr, err := atAddress(addrExpr, atTok.line)
+		addr, err := p.atAddress(addrExpr, atTok.line, true)
 		if err != nil {
 			return g, err
 		}
-		g.At = &addr
+		lo := uint16(addr)
+		g.At, g.AtBank = &lo, uint8(addr>>16)
 	}
 
 	// = initializer?
@@ -2833,18 +2834,23 @@ func (p *parser) parseGlobalDecl() (mir2.Global, error) {
 }
 
 // atAddress validates the `at(expr)` clause of a global or var declaration.
-// The address names one fixed Z80 address, so it must be a literal inside
-// 0..0xFFFF; truncating or ignoring it would silently place the variable
-// somewhere else.
-func atAddress(expr hir.Expr, line int) (uint16, error) {
+// The address names one fixed address, so it must be a literal inside the
+// target's address space — 0..0xFFFF, or 0..0xFFFFFF for a global with the
+// 24-bit eZ80 pointer ABI; truncating or ignoring it would silently place
+// the variable somewhere else.
+func (p *parser) atAddress(expr hir.Expr, line int, global bool) (uint32, error) {
+	limit, text := int64(0xFFFF), "0..0xFFFF"
+	if global && p.opts.PointerBits == 24 {
+		limit, text = 0xFFFFFF, "0..0xFFFFFF"
+	}
 	lit, ok := expr.(*hir.IntLitExpr)
 	if !ok {
-		return 0, fmt.Errorf("line %d: at() requires a literal address in 0..0xFFFF", line)
+		return 0, fmt.Errorf("line %d: at() requires a literal address in %s", line, text)
 	}
-	if lit.Val < 0 || lit.Val > 0xFFFF {
-		return 0, fmt.Errorf("line %d: at() address %d is outside 0..0xFFFF", line, lit.Val)
+	if lit.Val < 0 || lit.Val > limit {
+		return 0, fmt.Errorf("line %d: at() address %d is outside %s", line, lit.Val, text)
 	}
-	return uint16(lit.Val), nil
+	return uint32(lit.Val), nil
 }
 
 func (p *parser) parseConstDecl() (mir2.Global, error) {
@@ -4729,10 +4735,11 @@ func (p *parser) parseVarDecl() (hir.Stmt, error) {
 		if _, err := p.l.eat(tokRParen); err != nil {
 			return nil, err
 		}
-		addr, err := atAddress(addrExpr, atTok.line)
+		addr32, err := p.atAddress(addrExpr, atTok.line, false)
 		if err != nil {
 			return nil, err
 		}
+		addr := uint16(addr32)
 		d.At = &addr
 	}
 

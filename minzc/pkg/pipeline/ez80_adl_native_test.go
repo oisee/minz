@@ -271,3 +271,107 @@ int sdiv16(int x, int y) { return x / y; }
 // assert sdiv16(-30000, 7) == -4285
 `)
 }
+
+// Slice 3: the wrong-code findings of the first real program (a music
+// player). Each case mirrors the reduced repro F01-F06.
+func TestEZ80ADLPointerFindings(t *testing.T) {
+	cases := map[string]string{
+		// F01: p + literal with the pointer above 64 KB (the literal was
+		// coerced to the pointer type and the pointer was widened instead).
+		"f01.nanz": `fun add2(p: ^u8) -> ^u8 { return p + 2 }
+fun f01() -> u8 {
+    ptr(0x050002)^ = 12
+    ptr(0x000002)^ = 99
+    var p: ^u8 = ptr(0x050000)
+    return add2(p)^
+}
+assert f01() == 12
+`,
+		// F02: a pointer constant live across a loop with a call (it was a
+		// u24 integer with a two-pair home, and copied as 16 bits).
+		"f02.nanz": `global acc: u16 = 0
+fun take(b: u8) -> void { acc = acc * 10 + u16(b) }
+fun f02() -> u16 {
+    ptr(0x070000)^ = 1
+    ptr(0x070001)^ = 2
+    ptr(0x070002)^ = 3
+    acc = 0
+    var p: ^u8 = ptr(0x070000)
+    var i: u16 = 0
+    while i < 3 {
+        take(p[i])
+        i = i + 1
+    }
+    return acc
+}
+assert f02() == 123
+`,
+		// F03: inlined p + n with constant operands (was ADD.S).
+		"f03.nanz": `fun at(p: ^u8, n: u16) -> u8 {
+    var q: ^u8 = p + n
+    return q^
+}
+fun f03() -> u8 {
+    var i: u16 = 0
+    while i < 16 {
+        ptr(0x050000)[i] = u8(i) + 100
+        i = i + 1
+    }
+    return at(ptr(0x050000), 5)
+}
+assert f03() == 105
+`,
+		// F04: pointer + u16 global (the offset's upper byte came from the
+		// next byte in memory), an LZ4-like copy with a back-reference.
+		"f04.nanz": `global one: u16 = 1
+global two: u16 = 2
+global junk: u8 = 0xEE
+fun f04() -> u16 {
+    ptr(0x050000)^ = 10
+    ptr(0x050001)^ = 11
+    ptr(0x050002)^ = 12
+    var s: ^u8 = ptr(0x050000)
+    var d: ^u8 = ptr(0x060000)
+    var k: u8 = 0
+    while k < 3 {
+        d^ = s^
+        s = s + one
+        d = d + one
+        k = k + 1
+    }
+    var from: ^u8 = d - two
+    return u16(from^) * 256 + u16(ptr(0x060002)^)
+}
+assert f04() == 2828
+`,
+		// F05 (C): an unsigned 16-bit offset computed through int, subtracted
+		// from a pointer (was sign-extended).
+		"f05.c": `typedef unsigned char u8;
+typedef unsigned short u16;
+u8 back(u8 *d, u16 off) { u8 *from = d - off; return *from; }
+u8 f05(void) {
+    u16 off;
+    const u8 *s = (const u8 *)0x050000;
+    *(u8 *)0x050000 = 0x00;
+    *(u8 *)0x050001 = 0x80;
+    *(u8 *)0x070000 = 9;
+    *(u8 *)0x078000 = 1;
+    off = s[0] | (s[1] << 8);
+    return back((u8 *)0x078000, off);
+}
+// assert f05() == 9
+`,
+		// F06: a global placed above 64 KB with at().
+		"f06.nanz": `global buf: [u8; 4096] at(0x060000)
+fun f06() -> u8 {
+    buf[0] = 5
+    buf[4095] = 7
+    return buf[0] + ptr(0x060FFF)^
+}
+assert f06() == 12
+`,
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) { runEZ80Native(t, name, src) })
+	}
+}

@@ -598,7 +598,7 @@ func (g *z80cg) emitParallelCopy(copies []parallelCopy) {
 			g.emitf("    LD %s, %d", c.dstName, (c.immVal>>16)&hiMask)
 			g.emit("    EXX")
 		} else {
-			g.emitf("    LD %s, %d", c.dstName, c.immVal&0xFFFF)
+			g.emitf("    LD %s, %d", c.dstName, g.wordImm(c.ty, c.immVal))
 		}
 	}
 }

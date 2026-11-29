@@ -213,6 +213,44 @@ pointer-add forms, off in ADL, cost 258 bytes (260 with `--Osize`). Spill
 homes are 3 bytes for 16-bit values. Each could be narrowed by proving the
 upper byte (an upper-byte-known lattice) or the value's width.
 
+### Pointer invariant (third slice)
+
+The first real program (a music player) found wrong code on pointer paths.
+The classes behind the findings, and where each is now enforced:
+
+- *Same-width casts lost their type.* HIR returned the source register for
+  a cast between types of equal width, so `ptr(0x070000)` stayed a u24
+  integer (with the two-pair home of a 24-bit integer) and `u16(int)`
+  stayed signed. In ADL a same-width cast emits a typed constant or move.
+- *Which operand is the pointer was decided by register or pattern.* Nanz
+  and C coerced a literal offset to the pointer type, typed `p + n` as an
+  integer, and C converted every offset to `int` (with a 16-bit int,
+  `unsigned short` promotes to `unsigned int`). ADL lowering now emits
+  `ptr_add` / pointer-minus-int from HIR operand types, and records the
+  offset's signedness on the instruction (`Inst.OffsetSign`), so copy
+  propagation replacing the offset register cannot change it.
+- *16-bit assumptions in emission:* pair immediates masked to 16 bits,
+  pointer compares through byte-wise / immediate compare paths, byte offsets
+  promoted into a pair with an unspecified upper byte, IX/IY operands of
+  ADD/SBC HL copied by halves, a pointer truncated to u16 emitted as an
+  8-bit truncation. Pointer compares and pointer-minus-int have one 24-bit
+  form each in ADL (`genADLPointerCmp`, `genADLPointerSub`).
+- **Invariant.** Every address operand (load/store/field/ptr_add base) is
+  pointer-typed; a pointer value has one 24-bit pair or a 3-byte spill home,
+  never a two-pair home; every add with a pointer operand is a `ptr_add`
+  whose base and offset follow from operand types. `RepairADLPointerTypes`
+  establishes it before allocation (address constants retyped, a 16-bit
+  integer address gets an explicit zero extension — a bank-0 address, as a
+  C cast of `unsigned short` — and a 24/32-bit integer address is refused);
+  `VerifyADLPointers` checks it after allocation and fails the compile.
+- `at()` accepts 24-bit addresses for globals with the 24-bit pointer ABI.
+- A program that stores a pointer in a 16-bit cell (corpus
+  30_stream_test: `[buf_ptr:2]`) now truncates and zero-extends as a cast
+  would; its two asserts passed before only by reading bits 16-23 of that
+  cell.
+- `scripts/fuzz_ptr.py` is the pointer-aware differential generator (C and
+  Nanz targets, host C oracle with sanitizers).
+
 ## Consequences
 
 The ADL path shares every allocator and emitter fix with Z80. The cost is an

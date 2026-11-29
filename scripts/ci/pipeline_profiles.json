@@ -138,6 +138,7 @@
     "TestDiamondDivisionSpillSeedsVMZ80",
     "TestDirectStoreAddressHoldsNoHomeNative",
     "TestDivModModuleVMZ80",
+    "TestEZ80ADLPointerFindings",
     "TestEZ80ADLPointers",
     "TestEZ80ADLRuntimeHelpers",
     "TestEZ80ADLStackAndMemoryWidths",

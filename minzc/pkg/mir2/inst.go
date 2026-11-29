@@ -80,6 +80,13 @@ type Inst struct {
 	// Source type for conversion ops (OpExt, OpSext, OpTrunc).
 	// Ty holds the *destination* type.
 	SrcTy Ty
+	// OffsetSign records, for pointer arithmetic (ptr_add, and add/sub with
+	// a pointer operand) under the eZ80 ADL pointer ABI, whether the integer
+	// offset is signed (OffsetSigned) or unsigned (OffsetUnsigned) in the
+	// source. It is a property of the instruction, so copy propagation that
+	// replaces the offset register by a differently typed one cannot change
+	// how the backend widens it (ADR 0054). Zero: decide from the register.
+	OffsetSign OffsetSign `json:",omitempty"`
 
 	// Call metadata (OpCall, OpCallIndirect)
 	CallAttr            CallAttrs
@@ -509,3 +516,12 @@ func regList(regs []Reg) string {
 	}
 	return s
 }
+
+// OffsetSign: see Inst.OffsetSign.
+type OffsetSign uint8
+
+const (
+	OffsetUnknown OffsetSign = iota
+	OffsetUnsigned
+	OffsetSigned
+)

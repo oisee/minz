@@ -193,6 +193,13 @@ func NarrowADLPointerTypes(m *Module) {
 				inst.Ty = narrow(inst.Ty)
 				if inst.SrcTy != nil {
 					inst.SrcTy = narrow(inst.SrcTy)
+					// A pointer converted to a 16-bit integer (a pointer
+					// difference truncated to u16) is now a same-width move.
+					// (An integer converted to a pointer stays an ext: genInst
+					// widens it to 24 bits.)
+					if (inst.Op == OpTrunc || inst.Op == OpExt || inst.Op == OpSext) && inst.SrcTy.Width() == inst.Ty.Width() && IsPointer(inst.SrcTy) && !IsPointer(inst.Ty) {
+						inst.Op, inst.SrcTy = OpMove, nil
+					}
 				}
 				for k := range inst.IndirectParamTys {
 					inst.IndirectParamTys[k] = narrow(inst.IndirectParamTys[k])
@@ -289,5 +296,177 @@ func (g *z80cg) adlStorePointerUpper(dst string) {
 		}
 	}
 	g.emit("    POP AF")
+	g.invalidate(dst)
+}
+
+// wordImm is the immediate of a pair-width constant: its low 16 bits, or in
+// ADL all 24 bits of a pointer constant (an address above 64 KB).
+func (g *z80cg) wordImm(ty Ty, v int64) int64 {
+	if g.adl && ty != nil && IsPointer(ty) {
+		return v & 0xFFFFFF
+	}
+	return v & 0xFFFF
+}
+
+// adlOffsetSigned decides how a pointer-arithmetic offset is widened: from
+// the instruction's recorded source signedness, else the register's type.
+func (g *z80cg) adlOffsetSigned(inst *Inst, off Reg) bool {
+	switch inst.OffsetSign {
+	case OffsetSigned:
+		return true
+	case OffsetUnsigned:
+		return false
+	}
+	info, ok := g.regInfo[off]
+	return ok && info.Ty != nil && IsSigned(info.Ty)
+}
+
+// genADLPointerCmp compares two pointers on all 24 bits (ADR 0054): the
+// byte-wise and immediate fast paths of genCmp read 16 bits. Both operands
+// are staged through the stack into HL and DE (whatever their homes, a
+// literal or an address symbol), HL and DE are restored afterwards, and
+// OR A / SBC HL,DE leaves C = lhs < rhs (unsigned) and Z = equal for the
+// pending predicate.
+func (g *z80cg) genADLPointerCmp(inst *Inst) {
+	g.materializePendingFlag(inst)
+	g.materializePendingAcc(inst)
+	saved := g.addrMode
+	g.addrMode = true
+	defer func() { g.addrMode = saved }()
+	push := func(r Reg) {
+		if c, ok := g.constVals[r]; ok {
+			g.emit("    PUSH HL")
+			g.emitf("    LD HL, %d", c&0xFFFFFF)
+			g.emit("    EX (SP), HL")
+			return
+		}
+		if g.deadConsts[r] {
+			if sym := g.ptrAddBaseSymbol(r); sym != "" {
+				g.emit("    PUSH HL")
+				g.emitf("    LD HL, %s", sym)
+				g.emit("    EX (SP), HL")
+				return
+			}
+		}
+		loc := g.loc(r)
+		switch {
+		case isWholePair(loc):
+			g.emitf("    PUSH %s", loc)
+		case isSpill(loc):
+			g.emit("    PUSH HL")
+			g.emitf("    LD HL, (%s)", loc)
+			g.emit("    EX (SP), HL")
+		default:
+			if g.err == nil {
+				g.err = fmt.Errorf("z80 codegen (ADL): %s: pointer compare operand r%d in %s", g.fn.Name, r, loc)
+			}
+		}
+	}
+	g.emit("    PUSH HL")
+	g.emit("    PUSH DE")
+	push(inst.Src[1])
+	push(inst.Src[0])
+	g.emit("    POP HL")
+	g.emit("    POP DE")
+	g.emit("    OR A")
+	g.emit("    SBC HL, DE")
+	g.emit("    POP DE")
+	g.emit("    POP HL")
+	g.lastFlagsLhs, g.lastFlagsRhs = "", ""
+	delete(g.cmpSwapped, inst.Dst)
+	delete(g.cmpAndZero, inst.Dst)
+	delete(g.cmpBranchCC, inst.Dst)
+	delete(g.cmpNeedsTwo, inst.Dst)
+	g.pendingFlagReg = inst.Dst
+	if inst.Cond == CmpGt || inst.Cond == CmpUgt || inst.Cond == CmpLe || inst.Cond == CmpUle {
+		g.cmpNeedsTwo[inst.Dst] = true
+	}
+}
+
+// genADLPointerSub emits dst = ptr - offset with a 16-bit offset of any home
+// (byte register, pair, spill, constant): the pointer is staged on the
+// stack, the offset is placed in DE and zero- or sign-extended to 24 bits
+// (a byte promoted into a pair leaves bits 16-23 unspecified), then
+// OR A / SBC HL,DE. HL and DE are preserved when they hold other live values.
+func (g *z80cg) genADLPointerSub(inst *Inst) {
+	g.materializePendingFlag(inst)
+	saved := g.addrMode
+	g.addrMode = true
+	defer func() { g.addrMode = saved }()
+	dst := g.loc(inst.Dst)
+	live := g.regsLiveAfterInst(inst)
+	holds := func(pair string) bool {
+		for r := range live {
+			if r == inst.Dst {
+				continue
+			}
+			if loc := g.loc(r); loc == pair || loc == lowByte(pair) || loc == highByte(pair) {
+				return true
+			}
+		}
+		return false
+	}
+	saveHL, saveDE := dst != "HL" && holds("HL"), dst != "DE" && holds("DE")
+	if saveHL {
+		g.emit("    PUSH HL")
+	}
+	if saveDE {
+		g.emit("    PUSH DE")
+	}
+	// The pointer, 24 bits, onto the stack.
+	ptr := g.loc(inst.Src[0])
+	switch {
+	case g.deadConsts[inst.Src[0]] && g.ptrAddBaseSymbol(inst.Src[0]) != "":
+		g.emit("    PUSH HL")
+		g.emitf("    LD HL, %s", g.ptrAddBaseSymbol(inst.Src[0]))
+		g.emit("    EX (SP), HL")
+	case isWholePair(ptr):
+		g.emitf("    PUSH %s", ptr)
+	case isSpill(ptr):
+		g.emit("    PUSH HL")
+		g.emitf("    LD HL, (%s)", ptr)
+		g.emit("    EX (SP), HL")
+	default:
+		if c, ok := g.constVals[inst.Src[0]]; ok {
+			g.emit("    PUSH HL")
+			g.emitf("    LD HL, %d", c&0xFFFFFF)
+			g.emit("    EX (SP), HL")
+		} else if g.err == nil {
+			g.err = fmt.Errorf("z80 codegen (ADL): %s: pointer r%d in %s", g.fn.Name, inst.Src[0], ptr)
+		}
+	}
+	// The offset into DE, then widened.
+	if c, ok := g.constVals[inst.Src[1]]; ok {
+		g.emitf("    LD DE, %d", c&0xFFFF)
+	} else {
+		off := g.loc(inst.Src[1])
+		w := 16
+		if info, ok := g.regInfo[inst.Src[1]]; ok && info.Ty != nil && info.Ty.Width() <= 8 {
+			w = 8
+		}
+		if off != "DE" {
+			if w == 8 && !isPairReg(off) {
+				g.emitMov("E", off, 8)
+				g.emit("    LD D, 0")
+			} else {
+				g.emitMov("DE", off, 16)
+			}
+		}
+	}
+	g.emitADLExtendPair("DE", g.adlOffsetSigned(inst, inst.Src[1]))
+	g.emit("    POP HL")
+	g.emit("    OR A")
+	g.emit("    SBC HL, DE")
+	g.invalidate("HL")
+	g.invalidate("DE")
+	if dst != "HL" {
+		g.emitMov(dst, "HL", 16)
+	}
+	if saveDE {
+		g.emit("    POP DE")
+	}
+	if saveHL {
+		g.emit("    POP HL")
+	}
 	g.invalidate(dst)
 }
