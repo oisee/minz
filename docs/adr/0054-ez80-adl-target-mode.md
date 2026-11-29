@@ -163,7 +163,7 @@ every site of the class, with a native test), *open* (not yet audited).
 | index into pointer add | `z80codegen_inst.go` OpPtrAdd generic form | extend offset (zero/sign) | done |
 | other address arithmetic with a variable narrow operand | `z80codegen_ptradd.go` tryPtrAddForms: kept off in ADL (cost on the 26 benchmark cases: +258 bytes default, +260 `--Osize`, eZ80 bare images); `ptrAddFolds` feed the generic form (widened); LUT pattern replaces only L under a 24-bit `LD HL,sym` (page-aligned table); bit/field patterns use constant offsets; `add(ptr,int)` rewritten to `ptr_add` | widened or not emitted | done |
 | block instructions (LDIR) | `z80codegen_byte_loop.go` fill/copy | BC zero-extended (LDIR counts 24 bits), DE copied 24-bit | done |
-| pointer type in frontends (C, Nanz) | — | 24-bit | open |
+| pointer type in frontends (C, Nanz) | `c89`, `nanz`, `hir` (§2) | 24-bit | done |
 | immediates `LD rr,-n` | — | 24-bit immediate is the sign extension: right for addresses, and a narrow value's upper byte is unspecified | no change needed |
 | 32-bit return / wide paths | `z80codegen_wide*.go` | halves are 16-bit values (.S) | partly audited |
 | runtime helpers | see the table below | — | done |
@@ -184,6 +184,34 @@ every site of the class, with a native test), *open* (not yet audited).
 | compact (scalar) byte loops | `z80codegen_byte_loop_size.go` | pointer walk with `INC HL`; count results 16-bit | none |
 | `__adl_scratch` (new) | `z80codegen_adl_pointer.go` | 3-byte cell to read bits 16-23 of a pair | new |
 | CP/M, Agon-Z80, ZX runtimes | `*_runtime*.go` | not reachable from `-b ez80` (no runtime option is set for it) | none |
+
+### Measured state (stage 2, second slice)
+
+- Corpus sweep, poisoned, in process: 1071 asserts, 1067 pass. Left: the
+  three `sizeof(ptr) == 2` asserts (Z80 facts) and canvas_house's sandbox
+  assert, which calls `@extern` host functions that have no body on either
+  target (their labels fall through); it hangs under `--asserts-force z80`
+  as well. The fab-agon-emulator sweep gives the same verdict on every
+  assert, and 20 harness images print identical register dumps in fab and
+  in `mze80 -agon-ram -rom mos_platform.bin`.
+- Differential fuzzing on ADL (`scripts/fuzz_diff.py --target ez80`):
+  direct-call 3000/3000, `--signed` 1000/1000, `--byte-shifts` 1000/1000.
+  The generated programs are u8/u16/i8/i16 arithmetic and calls; they do
+  not exercise pointers.
+- `scripts/agon/ez80_bench.go`: the 26 benchmark workloads pass on the
+  eZ80 (52/52 with `--Osize`).
+
+### Known costs for the next stage
+
+Counted in the eZ80 output of the 26 benchmark cases (default profile):
+61 `PUSH`/`POP` pair copies (2 bytes, 8 cycles each where two `LD r,r'`
+would do for a 16-bit value), 28 offset widenings at pointer adds
+(`emitADLExtendPair`, 9-11 instructions each, inside loops for array
+walks), 25 byte-wise 16-bit global stores (6 instructions instead of one
+`LD (nn),rr`), 12 `.S` word operations (1 byte, 1 cycle each). The fused
+pointer-add forms, off in ADL, cost 258 bytes (260 with `--Osize`). Spill
+homes are 3 bytes for 16-bit values. Each could be narrowed by proving the
+upper byte (an upper-byte-known lattice) or the value's width.
 
 ## Consequences
 
