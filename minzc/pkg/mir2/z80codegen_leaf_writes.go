@@ -43,7 +43,7 @@ func Z80Codegen(m *Module, ar *AllocResult, opts ...Z80CodegenOptions) (string, 
 		}
 		lens := nativeSinkLens(o)
 		annotated, err := z80CodegenEmit(m, ar, cache, o)
-		if err == nil && exactProductHolds(m, annotated, cache, emittedExactWrites) {
+		if err == nil && exactProductHolds(m, annotated, cache, cachedExactWrites(cache)) {
 			return annotated, nil
 		}
 		truncateNativeSinks(o, lens)
@@ -60,10 +60,10 @@ func exactCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions) (string, map[
 	if err != nil {
 		return original, nil, err
 	}
-	proof, legacy := emittedExactWrites, false
-	if o.NoExactClobbers {
-		proof, legacy = emittedLeafByteWrites, true
+	if !o.NoExactClobbers {
+		return exactTransitiveCodegen(m, ar, o, original)
 	}
+	proof, legacy := emittedLeafByteWrites, true
 	cache := map[string]map[string]bool{}
 	for _, caller := range m.Funcs {
 		for _, b := range caller.Blocks {
@@ -88,6 +88,51 @@ func exactCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions) (string, map[
 		return original, nil, nil
 	}
 	return candidate, cache, nil
+}
+
+// exactTransitiveCodegen proves callees leaves first, so that a callee whose
+// calls all go to proven functions is proven too (exactWritesWith). Only
+// called functions outside FullABI enter the cache. Recursive cycles never
+// reach it: a cycle member's callee is proved after it, or never.
+func exactTransitiveCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions, original string) (string, map[string]map[string]bool, error) {
+	called := map[string]bool{}
+	for _, caller := range m.Funcs {
+		for _, b := range caller.Blocks {
+			for _, x := range b.Insts {
+				if x.Op == OpCall || x.Op == OpCallCond {
+					called[x.Sym] = true
+				}
+			}
+		}
+	}
+	cache := map[string]map[string]bool{}
+	for _, name := range BuildCallGraph(m).Order() {
+		f := m.FuncByName(name)
+		if f == nil || !called[name] || o.FullABI[name] {
+			continue
+		}
+		if writes, reason := exactWritesWith(f, original, cache); reason == "" {
+			cache[name] = writes
+		}
+	}
+	if len(cache) == 0 {
+		return original, nil, nil
+	}
+	candidate, err := z80CodegenEmit(m, ar, cache, o)
+	if err != nil || !exactProductHolds(m, candidate, cache, cachedExactWrites(cache)) {
+		return original, nil, nil
+	}
+	return candidate, cache, nil
+}
+
+// cachedExactWrites re-proves a function against the accepted sets of its
+// callees. The sets are upper bounds once each holds, so a re-proof that
+// stays within its own set keeps every set sound.
+func cachedExactWrites(cache map[string]map[string]bool) func(*Func, string) (map[string]bool, bool) {
+	return func(f *Func, asm string) (map[string]bool, bool) {
+		writes, reason := exactWritesWith(f, asm, cache)
+		return writes, reason == ""
+	}
 }
 
 // exactProductHolds re-checks a final product emitted with cache: removing
@@ -167,7 +212,7 @@ func SpliceKeepsClobbers(f *Func, asm string) bool {
 	if declared&exactClobberMask() == exactClobberMask() {
 		return true
 	}
-	writes, reason := exactWritesReason(f, asm)
+	writes, reason := exactWritesWith(f, asm, declaredCalleeClobbers(f, asm))
 	if reason != "" {
 		return false
 	}
@@ -177,6 +222,43 @@ func SpliceKeepsClobbers(f *Func, asm string) bool {
 		}
 	}
 	return true
+}
+
+// declaredCalleeClobbers reads the header clobber sets of f's direct callees
+// from a product. Headers narrower than the full ABI are proven sets (the
+// product was accepted with them); a full-ABI header adds nothing to a proof
+// and is left out, so a call to it keeps f unproven.
+func declaredCalleeClobbers(f *Func, asm string) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, b := range f.Blocks {
+		for _, x := range b.Insts {
+			if x.Op != OpCall && x.Op != OpCallCond || x.Sym == "" || x.Sym == f.Name || out[x.Sym] != nil {
+				continue
+			}
+			at := strings.Index(asm, "\n"+sanitizeIdent(x.Sym)+":\n")
+			if at < 0 {
+				continue
+			}
+			h := strings.LastIndex("\n"+asm[:at], "\n; fun ")
+			if h < 0 {
+				continue
+			}
+			header, _, _ := strings.Cut(asm[h:], "\n")
+			_, clause, ok := strings.Cut(header, " ; clobbers: ")
+			if !ok {
+				continue
+			}
+			var declared z80effects.Registers
+			for _, name := range strings.Split(clause, ",") {
+				declared |= z80effects.Register(strings.TrimSpace(name))
+			}
+			if declared&exactClobberMask() == exactClobberMask() {
+				continue
+			}
+			out[x.Sym] = writeNames(declared)
+		}
+	}
+	return out
 }
 
 // emittedLeafByteWrites is the #245 proof, kept for --no-exact-clobbers:
@@ -288,6 +370,17 @@ func emittedExactWrites(f *Func, asm string) (map[string]bool, bool) {
 // return address, and the depth check in bodyWrites makes every POP read a
 // slot this body pushed.
 func exactWritesReason(f *Func, asm string) (map[string]bool, string) {
+	return exactWritesWith(f, asm, nil)
+}
+
+// exactWritesWith extends exactWritesReason to bodies that call module
+// functions: a direct call (CALL, conditional CALL, or a tail JP) to a
+// function in known writes what known says it writes, and the call returns
+// at the depth it was made. known holds proven sets only (each one proved by
+// this same rule, leaves first), so a call adds every register its callee and
+// the callee's own callees can change. Anything else that calls keeps the full
+// ABI.
+func exactWritesWith(f *Func, asm string, known map[string]map[string]bool) (map[string]bool, string) {
 	switch {
 	case f == nil:
 		return nil, "unknown callee"
@@ -311,6 +404,8 @@ func exactWritesReason(f *Func, asm string) (map[string]bool, string) {
 	for _, b := range f.Blocks {
 		for _, x := range b.Insts {
 			switch {
+			case (x.Op == OpCall || x.Op == OpCallCond) && x.Sym != f.Name && known[x.Sym] != nil:
+				// Proven callee: its writes are added where the body calls it.
 			case x.Op == OpCall || x.Op == OpCallIndirect || x.Op == OpCallCond:
 				return nil, "calls"
 			case x.Op == OpPatch || x.Op == OpPatchSlot || x.Op == OpLoadPatched:
@@ -322,7 +417,21 @@ func exactWritesReason(f *Func, asm string) (map[string]bool, string) {
 			}
 		}
 	}
-	return bodyWrites(sanitizeIdent(f.Name), asm)
+	var calls map[string]z80effects.Registers
+	if len(known) != 0 {
+		calls = map[string]z80effects.Registers{}
+		for name, w := range known {
+			if name == f.Name {
+				continue
+			}
+			var r z80effects.Registers
+			for reg := range w {
+				r |= z80effects.Register(reg)
+			}
+			calls[sanitizeIdent(name)] = r
+		}
+	}
+	return bodyWritesWith(sanitizeIdent(f.Name), asm, calls)
 }
 
 type bodyInsn struct {
@@ -398,6 +507,12 @@ func parseInsns(text string) ([]bodyInsn, map[string]int, string) {
 // alternate bank count as writes to the main registers they pair with, so a
 // caller keeping a wide value in a pair and its shadow saves both.
 func bodyWrites(label, asm string) (map[string]bool, string) {
+	return bodyWritesWith(label, asm, nil)
+}
+
+// bodyWritesWith is bodyWrites where calls maps the labels of proven callees
+// to their write sets (see exactWritesWith).
+func bodyWritesWith(label, asm string, calls map[string]z80effects.Registers) (map[string]bool, string) {
 	insns, labels, reason := emittedBody(label, asm)
 	if reason != "" {
 		return nil, reason
@@ -405,7 +520,7 @@ func bodyWrites(label, asm string) (map[string]bool, string) {
 	if len(insns) == 0 {
 		return nil, "empty body"
 	}
-	written, reason := walkWrites(insns, labels, false)
+	written, reason := walkWrites(insns, labels, false, calls)
 	if reason != "" {
 		return nil, reason
 	}
@@ -426,10 +541,10 @@ func fragmentWrites(text string) (z80effects.Registers, string) {
 	if len(insns) == 0 {
 		return 0, ""
 	}
-	return walkWrites(insns, labels, true)
+	return walkWrites(insns, labels, true, nil)
 }
 
-func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool) (z80effects.Registers, string) {
+func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls map[string]z80effects.Registers) (z80effects.Registers, string) {
 	main := exactClobberMask()
 	alt := map[z80effects.Registers]z80effects.Registers{
 		z80effects.AAlt: z80effects.A, z80effects.FAlt: z80effects.F, z80effects.BAlt: z80effects.B, z80effects.CAlt: z80effects.C,
@@ -469,6 +584,32 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool) (z80effe
 		work = work[:len(work)-1]
 		in, d := insns[i], depth[i]
 		e := in.effect
+		if cw, ok := calls[in.target]; ok && !fragment && (in.op == "CALL" || in.op == "JP") {
+			if _, local := labels[in.target]; !local {
+				// A proven callee: it returns at this depth having written
+				// cw; a tail JP returns for this body, so it must leave from
+				// the entry depth like RET. Condition tests write nothing.
+				written |= cw
+				if in.op == "JP" && d != 0 {
+					return 0, "tail call with pushed bytes"
+				}
+				if in.op == "CALL" || strings.Contains(in.operands, ",") { // CALL returns; JP cc falls through
+					if r := visit(i+1, d); r != "" {
+						return 0, r
+					}
+				}
+				continue
+			}
+		}
+		if n, w := byteShiftThroughStack(insns, labels, i); n != 0 {
+			// The sequence leaves the depth as it found it and writes only
+			// its POP register (and stack bytes below the depth).
+			written |= w & main
+			if r := visit(i+n, d); r != "" {
+				return 0, r
+			}
+			continue
+		}
 		switch in.op {
 		case "CALL", "RST":
 			return 0, "calls " + in.target
@@ -557,4 +698,36 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool) (z80effe
 		}
 	}
 	return written, ""
+}
+
+// byteShiftThroughStack recognises DEC SP / PUSH rr / INC SP / POP rr' (and
+// PUSH rr / DEC SP / POP rr' / INC SP), the
+// shift of a pair by one byte through the free stack below SP (eZ80 ADL, and
+// Z80). PUSH writes below the entry SP and POP reads those bytes plus the one
+// byte DEC SP skipped, which is also below the entry SP: nothing the body did
+// not write or own is read or overwritten. It returns the length (0 if no
+// match; no label may enter the middle) and the registers written.
+func byteShiftThroughStack(insns []bodyInsn, labels map[string]int, i int) (int, z80effects.Registers) {
+	if i+3 >= len(insns) {
+		return 0, 0
+	}
+	push, pop := i+1, i+3
+	switch {
+	case insns[i].op == "DEC" && insns[i].operands == "SP" && insns[i+1].op == "PUSH" && insns[i+2].op == "INC" && insns[i+2].operands == "SP" && insns[i+3].op == "POP":
+	case insns[i].op == "PUSH" && insns[i+1].op == "DEC" && insns[i+1].operands == "SP" && insns[i+2].op == "POP" && insns[i+3].op == "INC" && insns[i+3].operands == "SP":
+		// PUSH rr / DEC SP / POP rr' / INC SP: the other direction.
+		push, pop = i, i+2
+	default:
+		return 0, 0
+	}
+	for _, at := range labels {
+		if at > i && at <= i+3 {
+			return 0, 0
+		}
+	}
+	src, dst := z80effects.Register(insns[push].operands), z80effects.Register(insns[pop].operands)
+	if src == 0 || dst == 0 || insns[pop].operands == "AF" {
+		return 0, 0
+	}
+	return 4, dst
 }
