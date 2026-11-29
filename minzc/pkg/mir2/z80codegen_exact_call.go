@@ -84,6 +84,13 @@ func (g *z80cg) exactCallerSaves(inst *Inst, callee *Func, exact map[string]bool
 // exact-args marker up to the CALL they feed. They must still be measurable
 // and write nothing the marker does not name.
 func verifyExactArgSites(asm string) bool {
+	return len(exactArgSiteFailures(asm)) == 0
+}
+
+// exactArgSiteFailures returns the callee label of every marked site that no
+// longer measures within its marker ("" when the marker itself is malformed).
+func exactArgSiteFailures(asm string) []string {
+	var bad []string
 	lines := strings.Split(asm, "\n")
 	for i, line := range lines {
 		rest, ok := strings.CutPrefix(line, exactArgsMarker)
@@ -92,7 +99,8 @@ func verifyExactArgSites(asm string) bool {
 		}
 		sym, declared, ok := strings.Cut(rest, " writes ")
 		if !ok {
-			return false
+			bad = append(bad, "")
+			continue
 		}
 		allowed := z80effects.Registers(0)
 		for _, name := range strings.Split(declared, ",") {
@@ -112,16 +120,17 @@ func verifyExactArgSites(asm string) bool {
 				break
 			}
 			if len(code) > 0 && (code[0] == "CALL" || code[0] == "RET" || code[0] == "JP" && !strings.HasPrefix(code[len(code)-1], ".")) {
-				return false
+				break
 			}
 		}
 		if end < 0 {
-			return false
+			bad = append(bad, sym)
+			continue
 		}
 		w, reason := fragmentWrites(strings.Join(lines[i+1:end], "\n"))
 		if reason != "" || w&^allowed != 0 {
-			return false
+			bad = append(bad, sym)
 		}
 	}
-	return true
+	return bad
 }
