@@ -340,18 +340,42 @@ both positive; core = the multiply sequence without saves, operand staging and
 
 | Form | bytes | core cycles | body cycles | before |
 |---|---|---|---|---|
-| i16 x i8 >> 6 | 41 | 42 / 37 | 66 / 61 | 4344 |
-| i16 x i8 >> 7 | 38 | 39 / 34 | 63 / 58 | 4362 |
-| i16 x i8 >> 8 | 34 | 35 / 30 | 59 / 54 | 4372 |
-| i16 x i8 >> 11, >> 14 | 46 | 47 / 42 | 71 / 66 | 4402, 4432 |
-| i16 x u8 >> 8 | 27 | 28 / 25 | 52 / 49 | 3150 |
-| u16 x u8 >> 8 | 15 | 20 | 28 | 3150 |
-| i16 x i16 >> 8 | 53 | 67 / 63 | 104 / 100 | 4287 |
-| i16 x i16 >> 10 | 69 | 83 / 79 | 120 / 116 | 4307 |
-| i16 x i16 >> 14 | 57 | 71 / 67 | 108 / 104 | 4347 |
-| i16 x u16 >> 10 | 62 | 76 / 74 | 113 / 111 | 3367 |
-| (i16 x i8 - i16 x i8) >> 7 | 86 | 139 / 129 | 167 / 157 | 8684 |
-| sum of three i16 x i8, >> 6 | 132 | 226 / 211 | 257 / 242 | 12972 |
+| i16 x i8 >> 6 | 36 | 41 / 36 | 49 / 44 | 4344 |
+| i16 x i8 >> 7 | 33 | 38 / 33 | 46 / 41 | 4362 |
+| i16 x i8 >> 8 | 29 | 34 / 29 | 42 / 37 | 4372 |
+| i16 x i8 >> 11, >> 14 | 41 | 46 / 41 | 54 / 49 | 4402, 4432 |
+| i16 x u8 >> 8 | 22 | 27 / 24 | 35 / 32 | 3150 |
+| u16 x u8 >> 8 | 14 | 19 | 27 | 3150 |
+| i16 x i16 >> 8 | 49 | 67 / 63 | 88 / 84 | 4287 |
+| i16 x i16 >> 10 | 59 | 77 / 73 | 98 / 94 | 4307 |
+| i16 x i16 >> 14 | 53 | 71 / 67 | 92 / 88 | 4347 |
+| i16 x u16 >> 10 | 52 | 70 / 68 | 91 / 89 | 3367 |
+| (i16 x i8 - i16 x i8) >> 7 | 81 | 126 / 116 | 138 / 128 | 8684 |
+| sum of three i16 x i8, >> 6 | 119 | 181 / 166 | 197 / 182 | 12972 |
+
+The multiply code writes only A, F, DE and HL (16x8; BC too for 16x16),
+and saves a register only when it holds a value live after the instruction.
+When A is live, a 16x8 form with k >= 8 or a product of a sum stages the
+byte in C instead (BC free), and otherwise A is kept with `EX AF,AF'` when
+A' holds nothing live and no operand is in A (else `PUSH AF`). The
+allocator is told the cost of those saves: a value live across a marked
+instruction pays 21 (a PUSH/POP pair on the cost table's Z80 scale) for a
+home in A, DE or HL (and BC for 16x16), `applyADLWideMulClobberCosts`. The
+root add/sub of a sum extracts the window itself.
+
+**Rotate-and-project micro-benchmark** (`TestEZ80ADLVertexBench`, scene-like:
+`x' = (x*c - z*s) >> 7`, `z' = (x*s + z*c) >> 7`, a table reciprocal `rk`,
+`sx = 160 + (x'*rk >> 10)`, `sy = 120 - (y*rk >> 10)`; Nanz and C, 32 vertices,
+cycles per vertex with a 900-cycle budget): generic 32-bit code 22548
+(Nanz) / 22661 (C); first MLT forms 1199 / 1197; after the changes above and
+the ADL word loads and stores below 765 / 823. Word accesses in ADL: a
+16-bit load through HL, IX or IY into a pair is one `LD rr,(HL)` /
+`LD rr,(IX+d)` (it reads a third byte into bits 16-23, unspecified; not
+for volatile loads), through DE it is `EX DE,HL` around it; a 16-bit store
+through DE of HL or BC is `EX DE,HL / LD (HL),lo / INC HL / LD (HL),hi /
+DEC HL / EX DE,HL` (no A). Left in the loop: the array index is widened and
+doubled again for each of the five arrays, and the products of a sum each
+pay a 24-bit shift (`PUSH HL / DEC SP / POP HL / INC SP`, 10 cycles).
 
 Verification (`TestEZ80ADLWideMul`, `TestEZ80ADLWideMulC`): every form
 against a reference computed on the emulator from a running sum by the

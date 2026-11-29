@@ -313,6 +313,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		// Asm.Clobbers is a Z80 register-class set, so excluding homes by it is
 		// only meaningful for a table that understands those classes.
 		applyAsmClobberCosts(f, lr, states, allLocs, ct)
+		applyADLWideMulClobberCosts(f, lr, states, allLocs)
 	}
 
 	result := &AllocResult{Locs: make(map[Reg]PhysLoc)}

@@ -27,8 +27,8 @@ package mir2
 //   - sums: trunc16(shift(T, k)) where T is a tree of add/sub over (16, 8)
 //     widening products becomes one `mul : i16 {Acc24}` per product (the
 //     pair holds the product modulo 2^24, all 24 bits significant), 24-bit
-//     add/sub `{Acc24}` and an extraction `sar/shr {Acc24, Shift k}` that
-//     takes bits k..k+15. For k <= 8 the window lies in bits 0..23, which
+//     add/sub `{Acc24}`, the root of which extracts bits k..k+15 of its sum
+//     (`{Acc24, Extract, Shift k}`, the truncation's result). For k <= 8 the window lies in bits 0..23, which
 //     arithmetic modulo 2^24 keeps exactly. For k > 8 the pass proves by
 //     interval arithmetic over the operand types that the exact sum fits 24
 //     bits (signed or unsigned), so its bits above 23 copy bit 23 (or are
@@ -70,6 +70,9 @@ type WideMul struct {
 	// Full: a 16 x 8 multiply whose whole product is used; the result keeps
 	// the instruction's 24/32-bit type and representation.
 	Full bool
+	// Extract (the root OpAdd/OpSub of a sum): the instruction's result is
+	// the window Shift..Shift+15 of its 24-bit sum, not the sum.
+	Extract bool
 }
 
 type wideOperand struct {
@@ -354,12 +357,11 @@ func RecognizeADLWideMul(f *Func) int {
 				y.Ty, y.Cls, y.ClsHard = TyI16, ClassPointer, false
 				y.WideMul = &WideMul{Acc24: true}
 			}
-			op := s.Op
-			ex := &Inst{Op: op, Dst: t.Dst, Ty: t.Ty, Cls: t.Cls, SrcLine: t.SrcLine, SrcFile: t.SrcFile,
-				WideMul: &WideMul{Acc24: true, Shift: k, FillSigned: fill}}
-			ex.Src[0] = s.Src[0]
-			*t = *ex
-			retired[s] = true
+			// The root add/sub extracts the window itself: it takes over the
+			// truncation's result (defined once, used only after it).
+			x.Dst, x.Ty, x.Cls = t.Dst, t.Ty, t.Cls
+			x.WideMul = &WideMul{Acc24: true, Extract: true, Shift: k, FillSigned: fill}
+			retired[s], retired[t] = true, true
 			n++
 		}
 		// Whole products: a widening 16 x 8 multiply left over by the shapes
@@ -428,4 +430,79 @@ func countRegUsesExcept(f *Func, skip map[*Inst]bool) map[Reg]int {
 		}
 	}
 	return u
+}
+
+// ADLWideMulClobberCost is the allocation cost added to a register home of
+// a value live across a marked multiply instruction that overwrites that
+// register (the emitter then saves and restores it: PUSH/POP, 21 T on the
+// Z80 cost scale of the table).
+const ADLWideMulClobberCost = 21
+
+// applyADLWideMulClobberCosts nudges values live across the instructions
+// marked by RecognizeADLWideMul away from the registers their code writes
+// (A, DE, HL; BC for 16 x 16), so the allocator weighs the emitter's saves.
+// Only functions with marked instructions (eZ80 ADL) are affected.
+func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc) {
+	if lr == nil {
+		return
+	}
+	marked := false
+	for _, b := range f.Blocks {
+		for _, in := range b.Insts {
+			if in.WideMul != nil {
+				marked = true
+			}
+		}
+	}
+	if !marked {
+		return
+	}
+	info := collectRegInfo(f)
+	for bi, b := range f.Blocks {
+		live := lr.LiveOut[bi].Clone()
+		if b.Term != nil {
+			for _, r := range b.Term.termUses() {
+				live.Add(r)
+			}
+		}
+		for ii := len(b.Insts) - 1; ii >= 0; ii-- {
+			in := b.Insts[ii]
+			live.Remove(in.Dst)
+			for _, r := range in.ExtraRets {
+				live.Remove(r)
+			}
+			if in.WideMul != nil {
+				names := map[string]bool{"A": true, "D": true, "E": true, "H": true, "L": true, "DE": true, "HL": true}
+				if in.Op == OpMul && !in.WideMul.Acc24 && !in.WideMul.Full && in.Src[1] != NoReg && info[in.Src[1]].Ty != nil && info[in.Src[1]].Ty.Width() == 16 {
+					names["B"], names["C"], names["BC"] = true, true, true
+				}
+				live.Each(func(r Reg) {
+					st := states[r]
+					if st == nil {
+						return
+					}
+					for i, loc := range locs {
+						if loc.Kind == LocReg && names[loc.Name] && st.costs[i] < InfCost {
+							st.costs[i] += ADLWideMulClobberCost
+						}
+					}
+				})
+			}
+			for _, r := range in.Uses() {
+				if r != NoReg {
+					live.Add(r)
+				}
+			}
+			for _, r := range in.Args {
+				if r != NoReg {
+					live.Add(r)
+				}
+			}
+			if in.Asm != nil {
+				for _, r := range in.Asm.Ins {
+					live.Add(r)
+				}
+			}
+		}
+	}
 }

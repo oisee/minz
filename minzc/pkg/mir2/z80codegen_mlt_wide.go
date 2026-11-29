@@ -22,14 +22,17 @@ import "fmt"
 // then (R8:P0.lo) shifted left 8-k times (k < 8), R8 itself (k = 8), or R8
 // shifted right k-8 times with the product's sign (k > 8: the exact 16 x 8
 // product fits 24 bits, signed when either operand is signed, so bit 23 is
-// its sign). Code, a in DE and b in A, result in HL:
+// its sign). Code, a in DE and b in A, result in HL; only A, F, DE and HL
+// are written (MLT leaves the flags alone, so a's sign tested before DE is
+// overwritten is still in Z when it is needed):
 //
 //	LD H,D / LD L,A / MLT HL          HL = P1
-//	LD B,E / LD C,A / MLT BC          BC = P0
 //	BIT 7,A / JR Z,1f / AND A / SBC HL,DE    (b signed)   HL -= a
-//	BIT 7,D / JR Z,2f / NEG / ADD A,H / LD H,A  (a signed) H -= b
-//	[LD A,C]                          P0.lo, k < 8
-//	LD C,B / LD B,0 / ADD HL,BC       HL = R8
+//	[BIT 7,D]                         (a signed) Z = a >= 0
+//	LD D,A / MLT DE                   DE = P0
+//	[JR Z,2f / NEG / ADD A,H / LD H,A] (a signed) H -= b
+//	[LD A,E]                          P0.lo, k < 8
+//	LD E,D / LD D,0 / ADD HL,DE       HL = R8
 //
 // 16 x 16, result bits k..k+15, k = 8..16: with Pxy = ax*by,
 // T2 = P00.hi + P10 + P01 (at most 18 bits, summed in 24-bit HL) and
@@ -63,21 +66,45 @@ func (g *z80cg) adlRegWidth(r Reg) int {
 	return 16
 }
 
-// adlStageByteA loads byte operand r into A.
-func (g *z80cg) adlStageByteA(r Reg) {
+// adlStageByte loads byte operand r into to (A or C; a load into C keeps A).
+func (g *z80cg) adlStageByte(r Reg, to string) {
 	if cv, ok := g.constVals[r]; ok {
-		g.emitf("    LD A, %d", cv&0xFF)
+		g.emitf("    LD %s, %d", to, cv&0xFF)
 		return
 	}
 	switch loc := g.loc(r); {
-	case loc == "A":
+	case loc == to:
 	case isSpill(loc):
-		g.loadSpill8("A", loc)
+		g.loadSpill8(to, loc)
 	case isPairReg(loc):
-		g.emitLD8("A", lowByte(loc))
+		g.emitLD8(to, lowByte(loc))
 	default:
-		g.emitLD8("A", loc)
+		g.emitLD8(to, loc)
 	}
+}
+
+// adlStage16x8 loads the 16-bit operand a into DE and the byte operand b
+// into byteReg (A or C).
+func (g *z80cg) adlStage16x8(a, b Reg, byteReg string) {
+	_, aConst := g.constVals[a]
+	la, lb := g.loc(a), g.loc(b)
+	if _, bConst := g.constVals[b]; bConst {
+		lb = ""
+	}
+	if !aConst && la == "BC" && byteReg == "C" {
+		if lb == "D" || lb == "E" {
+			g.emit("    PUSH BC")
+			g.adlStageByte(b, "C")
+			g.emit("    POP DE")
+			return
+		}
+		g.adlStageWordDE(a)
+		g.adlStageByte(b, byteReg)
+		return
+	}
+	// The byte first: staging a into DE (or EX DE,HL) would overwrite it.
+	g.adlStageByte(b, byteReg)
+	g.adlStageWordDE(a)
 }
 
 // adlStageWordDE loads the 16-bit value of r into DE (bits 16-23 not
@@ -134,16 +161,46 @@ func (g *z80cg) adlStageWords(x, y Reg) {
 	}
 }
 
-// adlWideFrame runs body, which leaves the result in HL and may clobber A,
-// F, BC, DE and HL, and moves the result to inst's destination; whole24
-// keeps all 24 bits of HL in that move.
-func (g *z80cg) adlWideFrame(inst *Inst, pairLive func(string) bool, whole24 bool, body func()) {
+// adlAccLive reports a value live after inst in A (or F), inst's
+// destination excluded.
+func (g *z80cg) adlAccLive(inst *Inst) bool {
+	return g.adlLiveIn(inst, "A") || g.adlLiveIn(inst, "F")
+}
+
+func (g *z80cg) adlLiveIn(inst *Inst, loc string) bool {
+	for r := range g.regsLiveAfterInst(inst) {
+		if r != inst.Dst && g.loc(r) == loc {
+			return true
+		}
+	}
+	return false
+}
+
+// adlWideFrame runs body, which leaves the result in HL and may clobber F,
+// DE and HL (and A when writesA, BC when usesBC), and moves the result to
+// inst's destination; whole24 keeps all 24 bits of HL in that move.
+// Registers are saved only when they hold a value live after inst.
+func (g *z80cg) adlWideFrame(inst *Inst, pairLive func(string) bool, whole24, usesBC, writesA bool, body func()) {
 	dst := g.loc(inst.Dst)
 	holds := func(p string) bool { return dst == p || parentPair(dst) == p }
-	g.emit("    PUSH AF")
-	saveDE := !holds("DE")
+	saveAF := writesA && g.adlLiveIn(inst, "A") || g.adlLiveIn(inst, "F")
+	// A body that writes A stages its byte with plain loads (no EX AF,AF'
+	// of its own), so a free A' keeps A and F in 2 cycles instead of 8.
+	// Not when an operand is in A: the exchange would hide it from staging.
+	exAF := saveAF && writesA && !g.adlLiveIn(inst, "A'")
+	for _, r := range inst.Src {
+		if _, c := g.constVals[r]; r != NoReg && !c && g.loc(r) == "A" {
+			exAF = false
+		}
+	}
+	if exAF {
+		g.emit("    EX AF, AF'")
+	} else if saveAF {
+		g.emit("    PUSH AF")
+	}
+	saveDE := !holds("DE") && pairLive("DE")
 	saveHL := !holds("HL") && pairLive("HL")
-	saveBC := !holds("BC") && pairLive("BC")
+	saveBC := usesBC && !holds("BC") && pairLive("BC")
 	if saveDE {
 		g.emit("    PUSH DE")
 	}
@@ -176,7 +233,11 @@ func (g *z80cg) adlWideFrame(inst *Inst, pairLive func(string) bool, whole24 boo
 	if saveDE {
 		g.emit("    POP DE")
 	}
-	g.emit("    POP AF")
+	if exAF {
+		g.emit("    EX AF, AF'")
+	} else if saveAF {
+		g.emit("    POP AF")
+	}
 	for _, r := range []string{"A", "F", "BC", "DE", "HL", dst} {
 		g.invalidate(r)
 	}
@@ -205,17 +266,15 @@ func (g *z80cg) emit24(s string) {
 	g.addrMode = saved
 }
 
-// adlMul16x8Core: a in DE, b in A. Leaves HL = R8' (R8 before P0.hi) and
-// BC = P0 when stopBeforeHi, else HL = R8 and, when low, A = P0.lo.
+// adlMul16x8Core: a in DE, b in A; writes A, F, DE, HL only. Leaves
+// HL = R8' (R8 before P0.hi) and DE = P0 when stopBeforeHi, else HL = R8
+// and, when low, A = P0.lo.
 func (g *z80cg) adlMul16x8Core(aSigned, bSigned, low, stopBeforeHi bool) {
 	idx := g.trampIdx
 	g.trampIdx++
 	g.emit("    LD H, D")
 	g.emit("    LD L, A")
 	g.emit("    MLT HL")
-	g.emit("    LD B, E")
-	g.emit("    LD C, A")
-	g.emit("    MLT BC")
 	if bSigned {
 		g.emit("    BIT 7, A")
 		g.emitf("    JR Z, .wmb_%d", idx)
@@ -225,6 +284,10 @@ func (g *z80cg) adlMul16x8Core(aSigned, bSigned, low, stopBeforeHi bool) {
 	}
 	if aSigned {
 		g.emit("    BIT 7, D")
+	}
+	g.emit("    LD D, A")
+	g.emit("    MLT DE") // flags unchanged
+	if aSigned {
 		g.emitf("    JR Z, .wma_%d", idx)
 		g.emit("    NEG")
 		g.emit("    ADD A, H")
@@ -235,11 +298,69 @@ func (g *z80cg) adlMul16x8Core(aSigned, bSigned, low, stopBeforeHi bool) {
 		return
 	}
 	if low {
-		g.emit("    LD A, C")
+		g.emit("    LD A, E")
 	}
-	g.emit("    LD C, B")
-	g.emit("    LD B, 0")
-	g.emit("    ADD HL, BC")
+	g.emit("    LD E, D")
+	g.emit("    LD D, 0")
+	g.emit("    ADD HL, DE")
+}
+
+// adlMul16x8CoreC is adlMul16x8Core with b in C, for k >= 8 and
+// accumulators: it writes F, BC, DE and HL, never A.
+func (g *z80cg) adlMul16x8CoreC(aSigned, bSigned, stopBeforeHi bool) {
+	idx := g.trampIdx
+	g.trampIdx++
+	g.emit("    LD H, D")
+	g.emit("    LD L, C")
+	g.emit("    MLT HL")
+	if bSigned {
+		g.emit("    BIT 7, C")
+		g.emitf("    JR Z, .wmb_%d", idx)
+		g.emit("    OR A") // carry clear, A unchanged
+		g.emit("    SBC HL, DE")
+		g.emitf(".wmb_%d:", idx)
+	}
+	if aSigned {
+		g.emit("    BIT 7, D")
+	}
+	g.emit("    LD D, C")
+	g.emit("    MLT DE") // flags unchanged
+	if aSigned {
+		g.emitf("    JR Z, .wma_%d", idx)
+		g.emit("    LD B, C")
+		g.emit("    LD C, 0")
+		g.emit("    OR A")
+		g.emit("    SBC HL, BC") // HL -= b << 8
+		g.emitf(".wma_%d:", idx)
+	}
+	if stopBeforeHi {
+		return
+	}
+	g.emit("    LD E, D")
+	g.emit("    LD D, 0")
+	g.emit("    ADD HL, DE")
+}
+
+// adlWindow24 leaves in HL bits n..n+15 of the 24-bit value HL:A (A the low
+// byte), n = 0..8, by the cheaper of n right shifts of the three bytes
+// (5 cycles each, then two moves) and 8-n left shifts (3 cycles each).
+func (g *z80cg) adlWindow24(n int) {
+	if n <= 0 {
+		g.emit("    LD H, L")
+		g.emit("    LD L, A")
+		return
+	}
+	if 5*n+2 < 3*(8-n) {
+		for i := 0; i < n; i++ {
+			g.emit("    SRL H")
+			g.emit("    RR L")
+			g.emit("    RRA")
+		}
+		g.emit("    LD H, L")
+		g.emit("    LD L, A")
+		return
+	}
+	g.adlWindowLeft(8 - n)
 }
 
 // adlWindowLeft shifts the 24-bit value HL:A (A the low byte) left n times,
@@ -252,12 +373,12 @@ func (g *z80cg) adlWindowLeft(n int) {
 }
 
 // adlWindowRight shifts the 16-bit HL right n times, filling with its sign
-// (signed) or zeros.
-func (g *z80cg) adlWindowRight(n int, signed bool) {
+// (signed) or zeros; with noA it does not use A.
+func (g *z80cg) adlWindowRight(n int, signed, noA bool) {
 	if n <= 0 {
 		return
 	}
-	if n >= 8 {
+	if n >= 8 && !noA {
 		g.emit("    LD L, H")
 		if signed {
 			g.emit("    LD A, H")
@@ -268,10 +389,10 @@ func (g *z80cg) adlWindowRight(n int, signed bool) {
 			g.emit("    LD H, 0")
 		}
 		n -= 8
-		g.adlWindowRight(n, signed)
+		g.adlWindowRight(n, signed, noA)
 		return
 	}
-	if n <= 4 {
+	if n <= 4 || noA {
 		for ; n > 0; n-- {
 			if signed {
 				g.emit("    SRA H")
@@ -306,6 +427,13 @@ func (g *z80cg) adlBytes12() {
 	g.emit("    POP HL")
 }
 
+// adlUseByteC reports whether a 16 x 8 form with k >= 8 (or an
+// accumulator) should stage b in C to keep a live A (BC must be free).
+func (g *z80cg) adlUseByteC(inst *Inst, pairLive func(string) bool) bool {
+	w := inst.WideMul
+	return (w.Acc24 || w.Shift >= 8) && g.adlLiveIn(inst, "A") && !pairLive("BC") && g.loc(inst.Dst) != "BC"
+}
+
 // genADLWideMul emits an OpMul marked by RecognizeADLWideMul.
 func (g *z80cg) genADLWideMul(inst *Inst) {
 	w := inst.WideMul
@@ -315,35 +443,46 @@ func (g *z80cg) genADLWideMul(inst *Inst) {
 	switch {
 	case w.Acc24:
 		g.comment(fmt.Sprintf("wide mul %s * %s → HL (24-bit product, MLT)", g.loc(a), g.loc(b)))
-		g.adlWideFrame(inst, pairLive, true, func() {
-			g.adlStageByteA(b)
-			g.adlStageWordDE(a)
-			g.adlMul16x8Core(w.ASigned, w.BSigned, false, true)
+		useC := g.adlUseByteC(inst, pairLive)
+		g.adlWideFrame(inst, pairLive, true, useC, !useC, func() {
+			if useC {
+				g.adlStage16x8(a, b, "C")
+				g.adlMul16x8CoreC(w.ASigned, w.BSigned, true)
+			} else {
+				g.adlStage16x8(a, b, "A")
+				g.adlMul16x8Core(w.ASigned, w.BSigned, false, true)
+			}
 			// HL = R8' (16 bits) -> R8' << 8 (24 bits), + P0.
 			g.emit("    PUSH HL")
 			g.emit("    DEC SP")
 			g.emit("    POP HL")
 			g.emit("    INC SP")
 			g.emit("    LD L, 0")
-			g.emit24("    ADD HL, BC")
+			g.emit24("    ADD HL, DE")
 		})
 	case bw == 8:
 		k := w.Shift
 		g.comment(fmt.Sprintf("wide mul (%s * %s) >> %d → HL (MLT)", g.loc(a), g.loc(b), k))
-		g.adlWideFrame(inst, pairLive, false, func() {
-			g.adlStageByteA(b)
-			g.adlStageWordDE(a)
+		useC := g.adlUseByteC(inst, pairLive)
+		g.adlWideFrame(inst, pairLive, false, useC, !useC, func() {
+			if useC {
+				g.adlStage16x8(a, b, "C")
+				g.adlMul16x8CoreC(w.ASigned, w.BSigned, false)
+				g.adlWindowRight(k-8, w.ASigned || w.BSigned, true)
+				return
+			}
+			g.adlStage16x8(a, b, "A")
 			g.adlMul16x8Core(w.ASigned, w.BSigned, k < 8, false)
 			if k < 8 {
-				g.adlWindowLeft(8 - k)
+				g.adlWindow24(k)
 			} else {
-				g.adlWindowRight(k-8, w.ASigned || w.BSigned)
+				g.adlWindowRight(k-8, w.ASigned || w.BSigned, false)
 			}
 		})
 	default:
 		k := w.Shift
 		g.comment(fmt.Sprintf("wide mul (%s * %s) >> %d → HL (MLT 16x16)", g.loc(a), g.loc(b), k))
-		g.adlWideFrame(inst, pairLive, false, func() {
+		g.adlWideFrame(inst, pairLive, false, true, true, func() {
 			g.adlStageWords(a, b)
 			idx := g.trampIdx
 			g.trampIdx++
@@ -382,14 +521,27 @@ func (g *z80cg) genADLWideMul(inst *Inst) {
 			g.emit("    LD E, B")
 			g.emit("    MLT DE") // P11
 			g.emit("    ADD HL, DE")
-			// Y:T2.lo << (16-k)
-			if k == 8 {
-				g.emit("    LD H, L")
-				g.emit("    LD L, A")
-			} else {
-				g.adlWindowLeft(16 - k)
-			}
+			// bits k-8..k+7 of Y:T2.lo
+			g.adlWindow24(k - 8)
 		})
+	}
+}
+
+// adlExtract leaves in HL bits k..k+15 of the 24-bit accumulator in HL
+// (bits above 23 copies of bit 23 when fillSigned, else zero). It does not
+// use A.
+func (g *z80cg) adlExtract(k int, fillSigned bool) {
+	switch {
+	case k < 8:
+		for i := 0; i < 8-k; i++ {
+			g.emit24("    ADD HL, HL")
+		}
+		g.adlBytes12()
+	case k == 8:
+		g.adlBytes12()
+	default:
+		g.adlBytes12()
+		g.adlWindowRight(k-8, fillSigned, true)
 	}
 }
 
@@ -401,8 +553,9 @@ func (g *z80cg) genADLAcc24Arith(inst *Inst) {
 	if inst.Op == OpAdd && g.loc(r) == "HL" && g.loc(l) != "HL" {
 		l, r = r, l
 	}
+	w := inst.WideMul
 	g.comment(fmt.Sprintf("acc24 %s %s, %s", inst.Op, g.loc(l), g.loc(r)))
-	g.adlWideFrame(inst, pairLive, true, func() {
+	g.adlWideFrame(inst, pairLive, !w.Extract, false, false, func() {
 		lx, rx := g.loc(l), g.loc(r)
 		switch {
 		case lx == "HL" && (rx == "DE" || rx == "BC"):
@@ -423,6 +576,9 @@ func (g *z80cg) genADLAcc24Arith(inst *Inst) {
 			g.emit("    OR A")
 			g.emit24(fmt.Sprintf("    SBC HL, %s", rx))
 		}
+		if w.Extract {
+			g.adlExtract(w.Shift, w.FillSigned)
+		}
 	})
 }
 
@@ -434,7 +590,7 @@ func (g *z80cg) genADLAcc24Extract(inst *Inst) {
 	src := inst.Src[0]
 	k := w.Shift
 	g.comment(fmt.Sprintf("acc24 bits %d..%d of %s", k, k+15, g.loc(src)))
-	g.adlWideFrame(inst, pairLive, false, func() {
+	g.adlWideFrame(inst, pairLive, false, false, false, func() {
 		switch lx := g.loc(src); {
 		case lx == "HL":
 		case lx == "DE":
@@ -443,18 +599,7 @@ func (g *z80cg) genADLAcc24Extract(inst *Inst) {
 			g.pushWord(lx)
 			g.emit("    POP HL")
 		}
-		switch {
-		case k < 8:
-			for i := 0; i < 8-k; i++ {
-				g.emit24("    ADD HL, HL")
-			}
-			g.adlBytes12()
-		case k == 8:
-			g.adlBytes12()
-		default:
-			g.adlBytes12()
-			g.adlWindowRight(k-8, w.FillSigned)
-		}
+		g.adlExtract(k, w.FillSigned)
 	})
 }
 
@@ -472,10 +617,13 @@ func (g *z80cg) genADLWideMulFull(inst *Inst) {
 	}
 	pairLive := g.adlLiveExcept(inst)
 	g.comment(fmt.Sprintf("wide mul %s * %s → %s:%s' (MLT)", g.loc(a), g.loc(b), dst, dst))
-	g.emit("    PUSH AF")
-	saveDE := dst != "DE"
+	saveAF := g.adlAccLive(inst)
+	if saveAF {
+		g.emit("    PUSH AF")
+	}
+	saveDE := dst != "DE" && pairLive("DE")
 	saveHL := dst != "HL" && pairLive("HL")
-	saveBC := dst != "BC" && pairLive("BC")
+	saveBC := false
 	if saveDE {
 		g.emit("    PUSH DE")
 	}
@@ -485,22 +633,21 @@ func (g *z80cg) genADLWideMulFull(inst *Inst) {
 	if saveBC {
 		g.emit("    PUSH BC")
 	}
-	g.adlStageByteA(b)
-	g.adlStageWordDE(a)
+	g.adlStage16x8(a, b, "A")
 	g.adlMul16x8Core(w.ASigned, w.BSigned, true, false)
 	// HL = bits 8..23, A = bits 0..7.
-	g.emit("    LD C, H")
+	g.emit("    LD E, H")
 	g.emit("    LD H, L")
 	g.emit("    LD L, A")
 	if w.ASigned || w.BSigned {
-		g.emit("    LD A, C")
+		g.emit("    LD A, E")
 		g.emit("    RLA")
 		g.emit("    SBC A, A")
-		g.emit("    LD B, A")
+		g.emit("    LD D, A")
 	} else {
-		g.emit("    LD B, 0")
+		g.emit("    LD D, 0")
 	}
-	g.emit("    PUSH BC")
+	g.emit("    PUSH DE")
 	g.emit("    EXX")
 	g.emitf("    POP %s", dst)
 	g.emit("    EXX")
@@ -517,7 +664,9 @@ func (g *z80cg) genADLWideMulFull(inst *Inst) {
 	if saveDE {
 		g.emit("    POP DE")
 	}
-	g.emit("    POP AF")
+	if saveAF {
+		g.emit("    POP AF")
+	}
 	for _, r := range []string{"A", "F", "BC", "DE", "HL", dst} {
 		g.invalidate(r)
 	}
