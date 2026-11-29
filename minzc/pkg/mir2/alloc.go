@@ -529,6 +529,9 @@ func PhysicalAliasesForTest(loc PhysLoc) []PhysLoc { return physicalAliases(loc)
 //   - LocMem: any width (backend chooses LD r,(nn) vs LD rr,(nn))
 func locCompatible(ty Ty, loc PhysLoc) bool {
 	w := ty.Width()
+	if IsPointer(ty) {
+		w = 16 // one register pair, whatever the pointer ABI (24-bit pairs in ADL)
+	}
 	switch loc.Kind {
 	case LocFlag:
 		return w == 1

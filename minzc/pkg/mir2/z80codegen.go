@@ -289,8 +289,9 @@ func ValidateZ80Symbols(m *Module) error {
 // callers that don't need options can omit it entirely.
 // Invalid symbols return an error and no assembly.
 func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]map[string]bool, opts ...Z80CodegenOptions) (string, error) {
-	if m.PointerType().Width() != 16 {
-		return "", fmt.Errorf("Z80 backend requires a 16-bit pointer ABI (got %d)", m.PointerType().Width())
+	adl := len(opts) > 0 && opts[0].ADL
+	if w := m.PointerType().Width(); w != 16 && !(adl && w == 24) {
+		return "", fmt.Errorf("Z80 backend requires a 16-bit pointer ABI (got %d)", w)
 	}
 	for _, f := range m.Funcs {
 		if err := verifySignedWordOperands(f); err != nil {
@@ -318,12 +319,16 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 	// Absolute-address globals place no bytes in the image, so they cost none
 	// of this budget.
 	globalBytes := 0
+	space := 65536
+	if adl {
+		space = 0x0B0000 - 0x040000 // Agon RAM below the stack region
+	}
 	for _, g := range m.Globals {
 		if g.At != nil {
 			continue
 		}
 		width := ByteWidth(g.Ty)
-		if width < 0 || width > 65536-globalBytes {
+		if width < 0 || width > space-globalBytes {
 			return "", fmt.Errorf("Z80 global %q exceeds 16-bit address space (data before global: %d bytes, global: %d bytes)", g.Name, globalBytes, width)
 		}
 		globalBytes += width
@@ -530,7 +535,7 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 			}
 			sb.WriteString(sanitized + ":\n")
 			if len(g.Relocs) > 0 {
-				emitRelocatedGlobalData(&sb, g)
+				emitRelocatedGlobalData(&sb, g, relocationBytes(m))
 			} else {
 				emitTypedGlobalData(&sb, g.Ty, g.Init)
 			}
@@ -614,6 +619,10 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 		sb.WriteString("    JR NZ, .__mul8_loop\n")
 		sb.WriteString("    LD A, C\n") // result in A
 		sb.WriteString("    RET\n")
+	}
+
+	if cg.needsADLScratch {
+		sb.WriteString("\n; runtime: ADL scratch cell (pointer bits 16-23)\n" + adlScratch + ":\n    DB 0, 0, 0\n")
 	}
 
 	// Emit the shared quarter-square table for in-loop byte multiplies.
@@ -772,7 +781,8 @@ type z80cg struct {
 	// pointer-typed value, or the address of a load/store) is emitted. Only
 	// then does ADL word arithmetic stay 24-bit; otherwise it is 16-bit
 	// (adlShortWordArith).
-	addrMode bool
+	addrMode        bool
+	needsADLScratch bool // emit __adl_scratch (ADL pointer-to-wide conversions)
 	// foreignHomes caches the spill-home widths of every function (ADL).
 	foreignHomes                          map[string]int
 	functionOptions                       Z80FunctionOptions
@@ -1096,8 +1106,14 @@ func (g *z80cg) emitInlineAsm(s string) {
 			}
 		}
 	}
-	if g.adl && !g.addrMode {
-		s = adlShortWordArith(s)
+	if g.adl {
+		if !g.addrMode {
+			s = adlShortWordArith(s)
+		}
+		s = adlDropSelfLoads(s)
+		if strings.TrimSpace(s) == "" {
+			return
+		}
 	}
 	g.sb.WriteString(s)
 	g.sb.WriteByte('\n')

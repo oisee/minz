@@ -18,9 +18,9 @@ func runEZ80Native(t *testing.T, name, src string) {
 		var err error
 		switch filepath.Ext(name) {
 		case ".c":
-			hm, err = c89.CompileWithOpts(src, name, c89.CompileOpts{NoLibc: true})
+			hm, err = c89.CompileWithOpts(src, name, c89.CompileOpts{NoLibc: true, PointerBits: 24})
 		default:
-			hm, err = nanz.Parse(src, name)
+			hm, err = nanz.ParseWithOpts(src, name, nanz.ParseOpts{PointerBits: 24})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -158,4 +158,116 @@ int word_at(unsigned char i) { return wtab[i & 3]; }
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) { runEZ80Native(t, name, src) })
 	}
+}
+
+// Step 1 (24-bit pointers): pointers are 3 bytes in memory, layout and
+// sizeof; data and pointer walks cross a 64 KB boundary (the pad puts arr
+// across $050000 with the assert program at $040000); pointer compares are
+// 24-bit; function-pointer tables hold 3-byte addresses.
+func TestEZ80ADLPointers(t *testing.T) {
+	cases := map[string]string{
+		"boundary.c": `unsigned char pad0[8064]; unsigned char pad1[8064]; unsigned char pad2[8064]; unsigned char pad3[8064];
+unsigned char pad4[8064]; unsigned char pad5[8064]; unsigned char pad6[8064]; unsigned char pad7[7000];
+unsigned char arr[4096];
+int crosses(void) {
+    unsigned long a = (unsigned long)(arr + 0), b = (unsigned long)(arr + 4095);
+    return (a >> 16) != (b >> 16);
+}
+unsigned walk_sum(void) {
+    unsigned i; unsigned s = 0; unsigned char *p = arr;
+    for (i = 0; i < 4096; i++) arr[i] = (unsigned char)(i * 7);
+    while (p < arr + 4096) { s += *p; p++; }
+    return s;
+}
+int ptr_lt(int i, int j) { return &arr[i] < &arr[j]; }
+int ptr_diff(int i, int j) { return &arr[j] - &arr[i]; }
+unsigned char back(int i) { unsigned char *p = &arr[4000]; arr[4000 - i] = 77; return *(p - i); }
+// assert crosses() == 1
+// assert walk_sum() == 63488
+// assert ptr_lt(10, 4000) == 1
+// assert ptr_lt(4000, 10) == 0
+// assert ptr_diff(10, 4000) == 3990
+// assert back(3500) == 77
+`,
+		"fnptr.c": `int add1(int x) { return x + 1; }
+int dbl(int x) { return x * 2; }
+int neg(int x) { return -x; }
+int (*tab[3])(int) = { add1, dbl, neg };
+int call_tab(unsigned char i, int x) { return tab[i](x); }
+int size_fp(void) { return sizeof(tab); }
+// assert call_tab(0, 41) == 42
+// assert call_tab(1, 21) == 42
+// assert call_tab(2, 5) == -5
+// assert size_fp() == 9
+`,
+		"struct_ptr.c": `struct S { unsigned a; unsigned char *p; unsigned b; };
+struct S s;
+unsigned char buf[4] = { 1, 2, 3, 4 };
+unsigned check(void) {
+    s.a = 0x1111; s.b = 0x2222; s.p = &buf[2];
+    return (s.a == 0x1111) + (s.b == 0x2222) + (*s.p == 3) + (sizeof(struct S) == 7);
+}
+unsigned offs(void) { return (unsigned)((char *)&s.b - (char *)&s); }
+// assert check() == 4
+// assert offs() == 5
+`,
+		"mixed_args.c": `unsigned char g8 = 3;
+long mix(unsigned char a, int b, unsigned char *p, unsigned long c, int d, unsigned char e) {
+    return (long)a + b + *p + (long)c + d + e;
+}
+long go(void) { return mix(1, -2, &g8, 100000L, 1000, 7); }
+// assert go() == 101009
+`,
+		"struct_ptr.nanz": `struct Node { a: u16, p: ^u8, b: u16 }
+global n: Node
+global data: [u8; 4] = [9, 8, 7, 6]
+fun check() -> u16 {
+    n.a = 4369
+    n.p = &data[1]
+    n.b = 8738
+    return n.a + n.b + u16(n.p^)
+}
+fun walk() -> u16 {
+    var p: ^u8 = &data[0]
+    var s: u16 = 0
+    var k: u8 = 0
+    while k < 4 { s = s + u16(p^)
+        p = p + 1
+        k = k + 1 }
+    return s
+}
+assert check() == 13115
+assert walk() == 30
+`,
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) { runEZ80Native(t, name, src) })
+	}
+}
+
+// Step 3: compiler runtime helpers under the upper-byte rule: the
+// quarter-square table multiply (speed profile, byte multiply in a loop),
+// CPIR scan, fill/copy (LDIR counts 24 bits of BC), 16/32-bit multiply and
+// divide.
+func TestEZ80ADLRuntimeHelpers(t *testing.T) {
+	runEZ80Native(t, "runtime_helpers.c", `unsigned char a[8] = {1, 2, 3, 200, 5, 6, 7, 255};
+unsigned char b[8] = {9, 8, 7, 100, 5, 4, 3, 255};
+unsigned dot(void) { unsigned s = 0; unsigned char i; for (i = 0; i < 8; i++) s += a[i] * b[i]; return s; }
+char msg[] = "hello, agon";
+unsigned slen(const char *p) { unsigned n = 0; while (*p++) n++; return n; }
+unsigned msglen(void) { return slen(msg); }
+unsigned char dst[40];
+unsigned char fillcopy(unsigned char n) { unsigned char i; for (i = 0; i < n; i++) dst[i] = 0x5A; for (i = 0; i < n; i++) dst[i + 20] = dst[i]; return dst[20 + n - 1]; }
+unsigned long mul32(unsigned long x, unsigned long y) { return x * y; }
+unsigned long div32(unsigned long x, unsigned long y) { return x / y; }
+unsigned div16(unsigned x, unsigned y) { return x / y; }
+int sdiv16(int x, int y) { return x / y; }
+// assert dot() == 19605
+// assert msglen() == 11
+// assert fillcopy(17) == 90
+// assert mul32(70000, 3) == 210000
+// assert div32(1000000, 7) == 142857
+// assert div16(60000, 7) == 8571
+// assert sdiv16(-30000, 7) == -4285
+`)
 }

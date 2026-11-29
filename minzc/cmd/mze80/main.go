@@ -59,6 +59,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	wait := fs.Int("wait", 0, "wait states added to every memory access")
 	trace := fs.Bool("trace", false, "print every instruction and the registers after it to stderr")
 	stats := fs.Bool("stats", false, "print total cycles to stderr at exit")
+	fill := fs.Int("fill", -1, "fill all 16 MB with this byte before loading (default: zero), to expose reads of memory the program never wrote")
+	rom := fs.String("rom", "", "load this file at $000000 first (e.g. an Agon MOS image), so reads of flash see its contents")
+	agonRAM := fs.Bool("agon-ram", false, "Agon Light 2 memory map: writes outside RAM $040000-$0BFFFF are dropped (flash and unmapped space)")
 	poison := fs.Bool("poison", false, "start with distinct non-zero patterns in every register pair (HL DE BC IX IY and the alternate set, all 24 bits) and A, instead of zero")
 	if err := fs.Parse(args); err != nil {
 		return 64
@@ -81,8 +84,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *wait > 0 {
 		bus.Regions = []ez80emu.WaitRegion{{Start: 0, End: 0xFFFFFF, Read: *wait, Write: *wait}}
 	}
+	if *fill >= 0 {
+		for i := range bus.Mem {
+			bus.Mem[i] = byte(*fill)
+		}
+	}
+	if *rom != "" {
+		romData, err := os.ReadFile(*rom)
+		if err != nil {
+			fmt.Fprintln(stderr, "mze80:", err)
+			return 64
+		}
+		bus.Load(0, romData)
+	}
 	bus.Load(org.v, data)
-	cpu := ez80emu.New(bus)
+	var cpuBus ez80emu.Bus = bus
+	if *agonRAM {
+		cpuBus = agonRAMBus{bus}
+	}
+	cpu := ez80emu.New(cpuBus)
 
 	exitCode := -1
 	var mark uint64
@@ -170,4 +190,13 @@ func flagSet(fs *flag.FlagSet, name string) bool {
 		}
 	})
 	return set
+}
+
+// agonRAMBus drops writes outside the Agon's external RAM (-agon-ram).
+type agonRAMBus struct{ *ez80emu.FlatBus }
+
+func (b agonRAMBus) WriteMem(a uint32, v byte) {
+	if a &= 0xFFFFFF; a >= 0x040000 && a < 0x0C0000 {
+		b.FlatBus.WriteMem(a, v)
+	}
 }

@@ -69,7 +69,11 @@ typedef void *__builtin_va_list;
 `
 
 // z80ABI returns the ABI configuration for Z80 (16-bit int, 16-bit pointers).
-func z80ABI() *cc.ABI {
+func z80ABI() *cc.ABI { return cABI(2) }
+
+// cABI is the C ABI with ptrBytes-wide data and function pointers (2 on the
+// Z80, 3 for the eZ80 ADL target). int stays 16-bit either way.
+func cABI(ptrBytes int64) *cc.ABI {
 	mkTy := func(size int64) cc.AbiType {
 		return cc.AbiType{Size: size, Align: 1, FieldAlign: 1}
 	}
@@ -93,8 +97,8 @@ func z80ABI() *cc.ABI {
 			cc.Float:      mkTy(4),
 			cc.Double:     mkTy(4),
 			cc.LongDouble: mkTy(4),
-			cc.Ptr:        mkTy(2),
-			cc.Function:   mkTy(2),
+			cc.Ptr:        mkTy(ptrBytes),
+			cc.Function:   mkTy(ptrBytes),
 			cc.Array:      mkTy(0),
 			cc.Struct:     mkTy(0),
 			cc.Union:      mkTy(0),
@@ -119,6 +123,9 @@ type CompileOpts struct {
 	SysIncludePaths []string
 	// NoLibc disables the built-in minimal libc headers.
 	NoLibc bool
+	// PointerBits selects the pointer ABI: zero/16 (Z80) or 24 (eZ80 ADL:
+	// 3-byte pointers in memory, layout and sizeof).
+	PointerBits int
 }
 
 // Compile parses C source code and produces an HIR module.
@@ -167,6 +174,14 @@ func CompileWithOpts(src, name string, opts CompileOpts) (*hir.Module, error) {
 	}
 	sysIncPaths = append(sysIncPaths, opts.SysIncludePaths...)
 
+	abi, ptrTy := z80ABI(), mir2.Ty(mir2.TyPtr)
+	switch opts.PointerBits {
+	case 0, 16:
+	case 24:
+		abi, ptrTy = cABI(3), mir2.PtrFor(24)
+	default:
+		return nil, fmt.Errorf("c89: unsupported pointer ABI: %d bits", opts.PointerBits)
+	}
 	cfg := &cc.Config{
 		UnsupportedIdentifiers: map[string]string{
 			"_BitInt":   "bit-precise integer semantics are not implemented; use explicit fixed-width types",
@@ -175,7 +190,7 @@ func CompileWithOpts(src, name string, opts CompileOpts) (*hir.Module, error) {
 		},
 		MaxObjectSize:   65535,
 		RejectVLA:       true,
-		ABI:             z80ABI(),
+		ABI:             abi,
 		IncludePaths:    incPaths,
 		SysIncludePaths: sysIncPaths,
 	}
@@ -194,7 +209,8 @@ func CompileWithOpts(src, name string, opts CompileOpts) (*hir.Module, error) {
 	modName = strings.TrimSuffix(modName, ".m")
 	l := &lowerer{
 		ast:           ast,
-		hm:            &hir.Module{Name: modName, NonNullObjects: true},
+		ptrTy:         ptrTy,
+		hm:            &hir.Module{Name: modName, NonNullObjects: true, PointerBits: map[bool]int{true: 24}[opts.PointerBits == 24]},
 		globals:       make(map[string]mir2.Ty),
 		typedefs:      make(map[string]mir2.Ty),
 		structs:       make(map[string]*mir2.StructTy),

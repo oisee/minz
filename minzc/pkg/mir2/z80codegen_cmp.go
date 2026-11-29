@@ -978,8 +978,13 @@ func (g *z80cg) genCmp16(inst *Inst) {
 			lhs, rhs = "HL", "DE"
 		} else if rhs == "HL" {
 			// rhs is HL, lhs is BC or IX/IY.  Swap: save rhs(HL)→DE, load lhs→HL.
-			g.emitf("    LD D, H") // save rhs high into D
-			g.emitf("    LD E, L") // save rhs low  into E
+			if g.adl {
+				g.emit("    PUSH HL") // ADL: all 24 bits of rhs
+				g.emit("    POP DE")
+			} else {
+				g.emitf("    LD D, H") // save rhs high into D
+				g.emitf("    LD E, L") // save rhs low  into E
+			}
 			if isIXY(lhs) {
 				// IX→HL: byte-copy invalid. Use PUSH/POP.
 				g.emitf("    PUSH %s", lhs)
@@ -990,6 +995,9 @@ func (g *z80cg) genCmp16(inst *Inst) {
 				g.emit("    LD H, 0")
 			} else if isSpill(lhs) {
 				g.loadSpill16("HL", lhs)
+			} else if g.adl {
+				g.emitf("    PUSH %s", lhs)
+				g.emit("    POP HL")
 			} else {
 				g.emitf("    LD H, %s", highByte(lhs))
 				g.emitLD8("L", lowByte(lhs))
@@ -1011,6 +1019,11 @@ func (g *z80cg) genCmp16(inst *Inst) {
 		} else if isSpill(lhs) {
 			g.loadSpill16("HL", lhs)
 			g.invalidate("HL")
+		} else if g.adl && isWholePair(lhs) {
+			g.emitf("    PUSH %s", lhs)
+			g.emit("    POP HL")
+			g.invalidate("HL")
+			lhs = "HL"
 		} else {
 			// Neither operand is HL; move lhs into HL byte-by-byte.
 			g.emitf("    LD H, %s", highByte(lhs))

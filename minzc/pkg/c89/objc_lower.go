@@ -101,7 +101,7 @@ func (l *lowerer) lowerObjCInterface(iface *cc.ObjCInterfaceDecl) error {
 			}
 		}
 		if !hasVtable {
-			mst.Fields = append([]mir2.StructField{{Name: "__vtable", Ty: mir2.TyPtr}}, mst.Fields...)
+			mst.Fields = append([]mir2.StructField{{Name: "__vtable", Ty: l.ptrTy}}, mst.Fields...)
 		}
 	}
 
@@ -239,7 +239,7 @@ func (l *lowerer) lowerObjCMethod(className string, info *objcClassInfo, md *cc.
 	// Build params: self first (for instance methods), then declared params.
 	var params []hir.Param
 	if md.Kind == cc.ObjCInstanceMethod {
-		params = append(params, hir.Param{Name: "self", Ty: mir2.TyPtr})
+		params = append(params, hir.Param{Name: "self", Ty: l.ptrTy})
 	}
 	for _, part := range md.Selector {
 		if part.Colon != nil && part.ParamName != nil {
@@ -312,7 +312,7 @@ func (fl *funcLow) lowerObjCMessage(msg *cc.ObjCMessageExpr) (*exprResult, error
 	if v, ok := receiver.(*hir.VarRefExpr); ok && v.Name == "super" {
 		isSuper = true
 		// Replace receiver with self (same object, parent method).
-		receiver = hir.Var("self", mir2.TyPtr)
+		receiver = hir.Var("self", fl.low.ptrTy)
 	}
 
 	// Check for protocol-typed receiver → dynamic dispatch.
@@ -402,20 +402,20 @@ func (fl *funcLow) lowerObjCDynamicMessage(receiver hir.Expr, protoName, sel str
 	}
 
 	// Build: load vtable ptr from object (offset 0).
-	vtablePtr := hir.Load(receiver, mir2.TyPtr)
+	vtablePtr := hir.Load(receiver, fl.low.ptrTy)
 
 	// Build: load function ptr from vtable[slot] = vtablePtr + slot*2.
 	var fnPtr hir.Expr
 	if slot == 0 {
-		fnPtr = hir.Load(vtablePtr, mir2.TyPtr)
+		fnPtr = hir.Load(vtablePtr, fl.low.ptrTy)
 	} else {
 		slotAddr := &hir.BinExpr{
 			Op: "+",
 			L:  vtablePtr,
-			R:  &hir.IntLitExpr{Val: int64(slot * 2), Ty: mir2.TyPtr},
-			Ty: mir2.TyPtr,
+			R:  &hir.IntLitExpr{Val: int64(slot * 2), Ty: fl.low.ptrTy},
+			Ty: fl.low.ptrTy,
 		}
-		fnPtr = hir.Load(slotAddr, mir2.TyPtr)
+		fnPtr = hir.Load(slotAddr, fl.low.ptrTy)
 	}
 
 	// Build args: receiver first, then message arguments.
@@ -490,7 +490,7 @@ func (l *lowerer) generateInheritedTrampoline(className string, info *objcClassI
 
 	// Build params: self + method params.
 	var params []hir.Param
-	params = append(params, hir.Param{Name: "self", Ty: mir2.TyPtr})
+	params = append(params, hir.Param{Name: "self", Ty: l.ptrTy})
 	params = append(params, m.params...)
 
 	// Build call args — forward everything.
@@ -594,13 +594,13 @@ func (l *lowerer) generateVtable(className string, info *objcClassInfo, protoNam
 	initBytes := make([]byte, len(syms)*2)
 	g := mir2.Global{
 		Name:       gname,
-		Ty:         mir2.NewArray(mir2.TyPtr, len(syms)),
+		Ty:         mir2.NewArray(l.ptrTy, len(syms)),
 		Producer:   "c89.generateVtable",
 		Init:       initBytes,
 		VtableSyms: syms, // list of function names — resolved to addresses at link/VM time
 	}
 	l.hm.Globals = append(l.hm.Globals, g)
-	l.globals[gname] = mir2.TyPtr
+	l.globals[gname] = l.ptrTy
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -658,11 +658,11 @@ func (l *lowerer) objcTypeFromTokens(toks []cc.Token) mir2.Ty {
 	default:
 		// Pointer types or struct types.
 		if strings.Contains(s, "*") {
-			return mir2.TyPtr
+			return l.ptrTy
 		}
 		// Check if it's a known struct.
 		if _, ok := l.structs[s]; ok {
-			return mir2.TyPtr
+			return l.ptrTy
 		}
 		return mir2.TyI16 // conservative fallback
 	}
@@ -759,7 +759,7 @@ func (l *lowerer) generateObjCAssertWrappers(src string) {
 		// Declare struct variable (zero-init).
 		body = append(body, &hir.VarDeclStmt{
 			Name: "__obj",
-			Ty:   mir2.TyPtr,
+			Ty:   l.ptrTy,
 			Init: &hir.StructLitExpr{St: st, Fields: nil}, // allocate, zero fields
 		})
 
@@ -775,7 +775,7 @@ func (l *lowerer) generateObjCAssertWrappers(src string) {
 			}
 			body = append(body, hir.Assign(
 				&hir.FieldExpr{
-					X:      hir.Var("__obj", mir2.TyPtr),
+					X:      hir.Var("__obj", l.ptrTy),
 					Field:  fi.name,
 					Offset: fieldOff,
 					Ty:     mir2.TyI16,
@@ -785,7 +785,7 @@ func (l *lowerer) generateObjCAssertWrappers(src string) {
 		}
 
 		// Build call args: &obj (self), then literal args.
-		callArgs := []hir.Expr{hir.Var("__obj", mir2.TyPtr)}
+		callArgs := []hir.Expr{hir.Var("__obj", l.ptrTy)}
 		for _, a := range oa.args {
 			callArgs = append(callArgs, &hir.IntLitExpr{Val: a, Ty: mir2.TyI16})
 		}
@@ -949,7 +949,7 @@ func (l *lowerer) generateObjCDynAssertWrappers(src string) {
 		// 1. Allocate object struct (zero-init).
 		body = append(body, &hir.VarDeclStmt{
 			Name: "__obj",
-			Ty:   mir2.TyPtr,
+			Ty:   l.ptrTy,
 			Init: &hir.StructLitExpr{St: st, Fields: nil},
 		})
 
@@ -957,10 +957,10 @@ func (l *lowerer) generateObjCDynAssertWrappers(src string) {
 		vtName := vtableName(da.className, da.protoName)
 		body = append(body, hir.Assign(
 			&hir.FieldExpr{
-				X:      hir.Var("__obj", mir2.TyPtr),
+				X:      hir.Var("__obj", l.ptrTy),
 				Field:  "__vtable",
 				Offset: 0,
-				Ty:     mir2.TyPtr,
+				Ty:     l.ptrTy,
 			},
 			&hir.AddrOfExpr{Sym: vtName},
 		))
@@ -976,7 +976,7 @@ func (l *lowerer) generateObjCDynAssertWrappers(src string) {
 			}
 			body = append(body, hir.Assign(
 				&hir.FieldExpr{
-					X:      hir.Var("__obj", mir2.TyPtr),
+					X:      hir.Var("__obj", l.ptrTy),
 					Field:  fi.name,
 					Offset: fieldOff,
 					Ty:     mir2.TyI16,
@@ -988,36 +988,36 @@ func (l *lowerer) generateObjCDynAssertWrappers(src string) {
 		// 4. Load vtable ptr from obj (offset 0), then fn ptr from vtable[slot].
 		body = append(body, &hir.VarDeclStmt{
 			Name: "__vt",
-			Ty:   mir2.TyPtr,
-			Init: hir.Load(hir.Var("__obj", mir2.TyPtr), mir2.TyPtr),
+			Ty:   l.ptrTy,
+			Init: hir.Load(hir.Var("__obj", l.ptrTy), l.ptrTy),
 		})
 
 		var fnPtrExpr hir.Expr
 		if slot == 0 {
-			fnPtrExpr = hir.Load(hir.Var("__vt", mir2.TyPtr), mir2.TyPtr)
+			fnPtrExpr = hir.Load(hir.Var("__vt", l.ptrTy), l.ptrTy)
 		} else {
 			fnPtrExpr = hir.Load(&hir.BinExpr{
 				Op: "+",
-				L:  hir.Var("__vt", mir2.TyPtr),
-				R:  &hir.IntLitExpr{Val: int64(slot * 2), Ty: mir2.TyPtr},
-				Ty: mir2.TyPtr,
-			}, mir2.TyPtr)
+				L:  hir.Var("__vt", l.ptrTy),
+				R:  &hir.IntLitExpr{Val: int64(slot * 2), Ty: l.ptrTy},
+				Ty: l.ptrTy,
+			}, l.ptrTy)
 		}
 		body = append(body, &hir.VarDeclStmt{
 			Name: "__fn",
-			Ty:   mir2.TyPtr,
+			Ty:   l.ptrTy,
 			Init: fnPtrExpr,
 		})
 
 		// 5. Call indirect: __fn(__obj, args...)
-		callArgs := []hir.Expr{hir.Var("__obj", mir2.TyPtr)}
+		callArgs := []hir.Expr{hir.Var("__obj", l.ptrTy)}
 		for _, a := range da.args {
 			callArgs = append(callArgs, &hir.IntLitExpr{Val: a, Ty: mir2.TyI16})
 		}
 
 		body = append(body, &hir.ReturnStmt{
 			Val: &hir.CallIndirectExpr{
-				FnPtr: hir.Var("__fn", mir2.TyPtr),
+				FnPtr: hir.Var("__fn", l.ptrTy),
 				Args:  callArgs,
 				Ty:    retTy,
 			},

@@ -182,6 +182,46 @@ func (g *z80cg) emitParallelCopy(copies []parallelCopy) {
 			}
 		}
 	}
+	if partialOverlap && g.adl {
+		// ADL: a pair may hold a 24-bit value, so pair copies must not be
+		// split into bytes. Snapshot their sources on the stack (3 bytes
+		// each), resolve the remaining byte shuffle, then pop the pairs into
+		// their destinations (ADR 0054 §3).
+		var whole, rest []parallelCopy
+		home := func(n string) bool { return isWholePair(n) || isSpill(n) && g.adlHomeWidth(n) == 3 }
+		for _, c := range copies {
+			if !c.isImm && z80ValueWidth(c.ty) > 8 && z80ValueWidth(c.ty) <= 16 && home(c.srcName) && home(c.dstName) && c.srcName != c.dstName {
+				whole = append(whole, c)
+			} else {
+				rest = append(rest, c)
+			}
+		}
+		if len(whole) > 0 {
+			for _, c := range whole {
+				if isSpill(c.srcName) {
+					g.emit("    PUSH HL")
+					g.emitf("    LD HL, (%s)", c.srcName)
+					g.emit("    EX (SP), HL")
+				} else {
+					g.emitf("    PUSH %s", c.srcName)
+				}
+			}
+			g.edgeAccFree = accFree
+			g.emitParallelCopy(rest)
+			for i := len(whole) - 1; i >= 0; i-- {
+				c := whole[i]
+				if isSpill(c.dstName) {
+					g.emit("    EX (SP), HL")
+					g.emitf("    LD (%s), HL", c.dstName)
+					g.emit("    POP HL")
+				} else {
+					g.emitf("    POP %s", c.dstName)
+					g.invalidate(c.dstName)
+				}
+			}
+			return
+		}
+	}
 	if partialOverlap {
 		var bytes []parallelCopy
 		for _, c := range copies {

@@ -877,9 +877,10 @@ func compileViaHIR(sourceFile string) error {
 		}
 	case ".nanz", ".minz":
 		hirMod, err = nanz.ParseWithOpts(string(src), sourceFile, nanz.ParseOpts{
-			BaseDir:   baseDir,
-			StdlibDir: stdlibDir,
-			OptSize:   optSize,
+			BaseDir:     baseDir,
+			StdlibDir:   stdlibDir,
+			OptSize:     optSize,
+			PointerBits: frontendPointerBits(backend),
 		})
 		if err != nil {
 			return fmt.Errorf("Nanz parse: %w", err)
@@ -915,7 +916,7 @@ func compileViaHIR(sourceFile string) error {
 			break
 		}
 		absPath, _ := filepath.Abs(sourceFile)
-		copts := c89.CompileOpts{BaseDir: filepath.Dir(absPath), IncludePaths: []string{filepath.Dir(absPath)}}
+		copts := c89.CompileOpts{BaseDir: filepath.Dir(absPath), IncludePaths: []string{filepath.Dir(absPath)}, PointerBits: frontendPointerBits(backend)}
 		if ext == ".c" {
 			copts.Resolver = nanz.CSourceResolver(absPath, nanz.ParseOpts{StdlibDir: stdlibDir, OptSize: optSize})
 		}
@@ -1794,4 +1795,13 @@ func saveIRModule(module *ir.Module, filename string) error {
 	}
 
 	return nil
+}
+
+// frontendPointerBits is the language pointer ABI a frontend parses with:
+// 24 bits for the eZ80 ADL backend (ADR 0054), the 16-bit default otherwise.
+func frontendPointerBits(backend string) int {
+	if backend == "ez80" {
+		return 24
+	}
+	return 0
 }

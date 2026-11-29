@@ -107,6 +107,27 @@ var adlWordArith = regexp.MustCompile(`(?m)^(\s*)(ADD|ADC|SBC)(\s+)(HL|IX|IY)(\s
 // 16-bit values the Z80 code means, whatever bits 16-23 of the operands
 // hold. Register-only, so .SIL's MBASE rule for memory writes never applies.
 // Address arithmetic (z80cg.addrMode) and ADD rr,SP stay 24-bit.
+// adlSelfLoad matches a byte self-load "LD r, r": a no-op on the Z80, but in
+// eZ80 encoding LD B,B / LD C,C / LD D,D / LD E,E are the .SIS/.LIS/.SIL/.LIL
+// suffix bytes, so ADL output must not contain them (ADR 0054).
+var adlSelfLoad = regexp.MustCompile(`(?m)^\s*LD\s+([ABCDEHL])\s*,\s*([ABCDEHL])\s*(;.*)?$`)
+
+// adlDropSelfLoads removes byte self-loads from emitted text.
+func adlDropSelfLoads(s string) string {
+	if !strings.Contains(s, "LD ") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	out := lines[:0]
+	for _, l := range lines {
+		if m := adlSelfLoad.FindStringSubmatch(l); m != nil && m[1] == m[2] {
+			continue
+		}
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
+}
+
 func adlShortWordArith(s string) string {
 	if !strings.Contains(s, "ADD") && !strings.Contains(s, "ADC") && !strings.Contains(s, "SBC") {
 		return s
@@ -117,12 +138,22 @@ func adlShortWordArith(s string) string {
 // z80AddressInst reports an instruction whose word arithmetic computes an
 // address: a pointer-typed result or operand, or the effective address of a
 // load or store.
-func z80AddressInst(inst *Inst) bool {
+func (g *z80cg) z80AddressInst(inst *Inst) bool {
 	switch inst.Op {
 	case OpLoad, OpStore, OpAddrOf, OpAlloca, OpField, OpPtrAdd, OpPtrBump:
 		return true
 	}
-	return IsPointer(inst.Ty) || inst.SrcTy != nil && IsPointer(inst.SrcTy)
+	if IsPointer(inst.Ty) || inst.SrcTy != nil && IsPointer(inst.SrcTy) {
+		return true
+	}
+	// An operation on pointer operands (a pointer compare, a pointer
+	// difference) is 24-bit too, whatever its result type.
+	for _, r := range inst.Src {
+		if info, ok := g.regInfo[r]; ok && r != NoReg && IsPointer(info.Ty) {
+			return true
+		}
+	}
+	return false
 }
 
 // emitADLExtendPair makes bits 16-23 of pair (BC or DE) the zero or sign

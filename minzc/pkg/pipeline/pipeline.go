@@ -239,6 +239,9 @@ func CompileHIRSteps(hm *hir.Module, opts ...Options) (Steps, error) {
 	if len(opts) == 0 {
 		opts = []Options{DefaultOptions()}
 	}
+	if opts[0].Backend == "ez80" && hm.PointerBits == 24 {
+		hm.NarrowAddressOffsets = true // ADR 0054: 16-bit offsets, widened at the pointer add
+	}
 	if opts[0].AssertMode == "ez80" && opts[0].Backend != "ez80" {
 		return Steps{}, fmt.Errorf("eZ80 assertions (--asserts-force ez80) need the eZ80 backend (-b ez80)")
 	}
@@ -711,6 +714,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		fullABI, err := checkedLocalTableFullABI(m, combined, opt)
 		if err != nil {
 			return s, err
+		}
+		if opt.Backend == "ez80" {
+			mir2.NarrowADLPointerTypes(m)
 		}
 		var codegenErr error
 		var validationLog *[]string

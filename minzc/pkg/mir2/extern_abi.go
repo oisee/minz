@@ -27,7 +27,7 @@ func Z80ExternParamLocations(f *Func) (map[Reg]PhysLoc, error) {
 		if fixed(p) {
 			name := canonicalReturnLoc(p.Class, p.Ty)
 			loc := PhysLoc{Kind: LocReg, Name: name}
-			if p.Ty == nil || p.Ty.Width() > 16 || !locCompatible(p.Ty, loc) || name == "F" || !reserve(name) {
+			if p.Ty == nil || p.Ty.Width() > 16 && !IsPointer(p.Ty) || !locCompatible(p.Ty, loc) || name == "F" || !reserve(name) {
 				return nil, fmt.Errorf("external ABI %s has incompatible/overlapping explicit parameter %s", f.Name, p.Name)
 			}
 			out[p.Reg] = loc
@@ -37,7 +37,7 @@ func Z80ExternParamLocations(f *Func) (map[Reg]PhysLoc, error) {
 		if fixed(p) {
 			continue
 		}
-		if p.Ty == nil || p.Ty.Width() < 1 || p.Ty.Width() > 16 {
+		if p.Ty == nil || p.Ty.Width() < 1 || p.Ty.Width() > 16 && !IsPointer(p.Ty) {
 			return nil, fmt.Errorf("external ABI %s unsupported parameter width", f.Name)
 		}
 		candidates := []string{"A", "C", "B", "D", "E", "H", "L"}

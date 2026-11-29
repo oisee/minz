@@ -12,6 +12,7 @@ import (
 )
 
 type lowerer struct {
+	ptrTy          mir2.Ty // language pointer type: mir2.TyPtr, or 24-bit for the eZ80 ADL ABI
 	privateSymbols map[string]string
 	typeError      error // unsupported mapped types must never produce an executable
 	ast            *cc.AST
@@ -90,11 +91,11 @@ func (l *lowerer) mapType(t cc.Type) mir2.Ty {
 		}
 		return mir2.TyU32 // error returned by lower; never emit narrowed code
 	case cc.Ptr, cc.Function:
-		return mir2.TyPtr
+		return l.ptrTy
 	case cc.Array:
-		return mir2.TyPtr // arrays decay to pointers
+		return l.ptrTy // arrays decay to pointers
 	case cc.Struct, cc.Union:
-		return mir2.TyPtr // structs/unions lowered to pointer (address) on Z80
+		return l.ptrTy // structs/unions lowered to pointer (address) on Z80
 	default:
 		// ObjC message expressions use parser placeholders; selector types
 		// are supplied separately by objc_lower. They are not C scalar types.
@@ -209,7 +210,7 @@ func (l *lowerer) lowerTopDecl(d *cc.Declaration) error {
 					l.lowerStructDecl(tag, st)
 				}
 				l.cStructs[ty] = tag // also register the typedef's cc.Type
-				l.typedefs[name] = mir2.TyPtr
+				l.typedefs[name] = l.ptrTy
 			} else if ty.Kind() == cc.Union {
 				ut := ty.(*cc.UnionType)
 				utTag := ut.Tag()
@@ -220,7 +221,7 @@ func (l *lowerer) lowerTopDecl(d *cc.Declaration) error {
 				if l.structs[tag] == nil {
 					l.lowerUnionDecl(tag, ut)
 				}
-				l.typedefs[name] = mir2.TyPtr
+				l.typedefs[name] = l.ptrTy
 			}
 			continue
 		}
@@ -347,14 +348,14 @@ func (l *lowerer) writeGlobalInitializer(g *mir2.Global, init *cc.Initializer, s
 	// Later designated leaves replace earlier storage, including relocations.
 	kept := g.Relocs[:0]
 	for _, r := range g.Relocs {
-		if r.Offset >= off+width || r.Offset+2 <= off {
+		if r.Offset >= off+width || r.Offset+l.ptrTy.Width()/8 <= off {
 			kept = append(kept, r)
 		}
 	}
 	g.Relocs = kept
 	if init.Type().Kind() == cc.Ptr {
 		if sym, addend, ok := l.globalAddress(init.AssignmentExpression, false, scope); ok {
-			if width != 2 {
+			if width != l.ptrTy.Width()/8 {
 				return fmt.Errorf("unsupported pointer initializer width %d", width)
 			}
 			g.Relocs = append(g.Relocs, mir2.GlobalRelocation{Offset: off, Symbol: sym, Addend: addend})
@@ -597,7 +598,7 @@ func (l *lowerer) lowerFunc(fd *cc.FunctionDefinition) (*hir.Func, error) {
 			// C99 6.9.1: each by-value parameter owns an independent object.
 			// The physical ABI carries its source address, then the callee copies
 			// all bytes into its private frame before executing the body.
-			prologue = append(prologue, &hir.VarDeclStmt{Name: params[i].Name, Ty: l.storageType(p.Type()), Init: hir.Var(params[i].Name, mir2.TyPtr), Volatile: p.Type().Attributes().IsVolatile()})
+			prologue = append(prologue, &hir.VarDeclStmt{Name: params[i].Name, Ty: l.storageType(p.Type()), Init: hir.Var(params[i].Name, l.ptrTy), Volatile: p.Type().Attributes().IsVolatile()})
 			continue
 		}
 		if p.Type() != nil && p.Type().Attributes().IsVolatile() && i < len(params) {
@@ -1560,7 +1561,7 @@ func (fl *funcLow) lowerPrimary(pe *cc.PrimaryExpression) (*exprResult, error) {
 		// to a pointer (C99 6.3.2.1). Casting the storage width to a pointer
 		// otherwise makes native truncation throw away address bits.
 		if _, array := ty.(*mir2.ArrayTy); array {
-			ty = mir2.TyPtr
+			ty = fl.low.ptrTy
 		}
 		if _, local := fl.locals[resolvedName]; !local {
 			resolvedName = fl.low.symbolName(resolvedName)
@@ -1854,11 +1855,11 @@ func (fl *funcLow) lowerCall(pf *cc.PostfixExpression) (*exprResult, error) {
 	// This avoids going through lowerExpr which may convert function names to AddrOfExpr.
 	if name := fl.extractCalleeName(pf.PostfixExpression); name != "" {
 		if ty, isGlobal := fl.low.globals[name]; isGlobal && mir2.IsPointer(ty) {
-			return indirect(hir.Var(fl.low.symbolName(name), mir2.TyPtr)), nil
+			return indirect(hir.Var(fl.low.symbolName(name), fl.low.ptrTy)), nil
 		}
 		if _, isLocal := fl.locals[name]; isLocal {
 			// Local variable or parameter holding a function pointer → indirect call.
-			fnPtr := &hir.VarRefExpr{Name: name, Ty: mir2.TyPtr}
+			fnPtr := &hir.VarRefExpr{Name: name, Ty: fl.low.ptrTy}
 			return indirect(fnPtr), nil
 		}
 		// Function name → direct call.
@@ -2429,7 +2430,7 @@ func (fl *funcLow) lowerAutomaticAggregateInitializer(name string, storage mir2.
 		}
 	}
 	address := func(offset int) hir.Expr {
-		return hir.AddrExpr(&hir.IndexExpr{Base: hir.Var(name, mir2.TyPtr), Idx: hir.U16(int64(offset)), ElemTy: mir2.TyU8, ElemStride: 1})
+		return hir.AddrExpr(&hir.IndexExpr{Base: hir.Var(name, fl.low.ptrTy), Idx: hir.U16(int64(offset)), ElemTy: mir2.TyU8, ElemStride: 1})
 	}
 	var stmts []hir.Stmt
 	for off, explicit := range written {

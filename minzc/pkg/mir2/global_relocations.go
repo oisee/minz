@@ -29,12 +29,19 @@ func VerifyGlobalRelocations(m *Module) error {
 			return fmt.Errorf("invalid relocation storage for global %s", g.Name)
 		}
 		width := ByteWidth(g.Ty)
+		slot := relocationBytes(m)
 		used := map[int]bool{}
 		for _, r := range g.Relocs {
-			if r.Offset < 0 || r.Offset > width-2 || used[r.Offset] || used[r.Offset+1] {
+			overlap := false
+			for k := 0; k < slot; k++ {
+				overlap = overlap || used[r.Offset+k]
+			}
+			if r.Offset < 0 || r.Offset > width-slot || overlap {
 				return fmt.Errorf("invalid or overlapping relocation offset %d in %s", r.Offset, g.Name)
 			}
-			used[r.Offset], used[r.Offset+1] = true, true
+			for k := 0; k < slot; k++ {
+				used[r.Offset+k] = true
+			}
 			valid := symbols[r.Symbol]
 			if strings.HasPrefix(r.Symbol, "@mir2.str.") {
 				i, err := strconv.Atoi(strings.TrimPrefix(r.Symbol, "@mir2.str."))
@@ -48,7 +55,13 @@ func VerifyGlobalRelocations(m *Module) error {
 	return nil
 }
 
-func emitRelocatedGlobalData(sb *strings.Builder, g Global) {
+// relocationBytes is the width of an address in static data: the module's
+// pointer width (2 bytes on the Z80, 3 for the eZ80 ADL pointer ABI).
+func relocationBytes(m *Module) int {
+	return m.PointerType().Width() / 8
+}
+
+func emitRelocatedGlobalData(sb *strings.Builder, g Global, slot int) {
 	data := make([]byte, ByteWidth(g.Ty))
 	copy(data, g.Init)
 	relocs := append([]GlobalRelocation(nil), g.Relocs...)
@@ -58,8 +71,12 @@ func emitRelocatedGlobalData(sb *strings.Builder, g Global) {
 		if r.Offset > start {
 			emitDBLine(sb, data[start:r.Offset])
 		}
-		fmt.Fprintf(sb, "    DW %s%+d\n", sanitizeIdent(r.Symbol), r.Addend)
-		start = r.Offset + 2
+		directive := "DW"
+		if slot == 3 {
+			directive = "DL"
+		}
+		fmt.Fprintf(sb, "    %s %s%+d\n", directive, sanitizeIdent(r.Symbol), r.Addend)
+		start = r.Offset + slot
 	}
 	if start < len(data) {
 		emitDBLine(sb, data[start:])

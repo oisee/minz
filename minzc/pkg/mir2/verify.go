@@ -379,6 +379,11 @@ func verifySignedWordOperands(f *Func) error {
 			default:
 				continue
 			}
+			// eZ80 ADL (ADR 0054): a 16-bit offset in pointer arithmetic is
+			// widened by the backend, signed by its type.
+			if f.mod != nil && f.mod.NarrowAddressOffsets && i.Ty != nil && IsPointer(i.Ty) {
+				continue
+			}
 			width := 0
 			if i.Op == OpCmp {
 				for _, r := range i.Src {

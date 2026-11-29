@@ -197,7 +197,7 @@ func loadableElem(ty mir2.Ty) bool {
 // typedElemTy is declaredElemTy for sources whose type really names the
 // element (arrays and typed pointers); nil for the legacy untyped pointer.
 func typedElemTy(e Expr) mir2.Ty {
-	if e == nil || e.ExprTy() == mir2.TyPtr {
+	if e == nil || isBytePointer(e.ExprTy()) {
 		return nil
 	}
 	return declaredElemTy(e)
