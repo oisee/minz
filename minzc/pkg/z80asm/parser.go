@@ -226,6 +226,9 @@ func parseOperands(operandStr string) []string {
 func ParseSource(source string) ([]*Line, error) {
 	var lines []*Line
 	scanner := bufio.NewScanner(strings.NewReader(source))
+	// A line may be as long as the source (one data line of a large table):
+	// the scanner's default 64 KB token limit refused such sources.
+	scanner.Buffer(make([]byte, 0, 64*1024), len(source)+1)
 	lineNum := 1
 
 	for scanner.Scan() {
