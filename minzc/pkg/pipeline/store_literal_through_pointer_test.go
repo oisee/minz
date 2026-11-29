@@ -18,7 +18,7 @@ fun fill(n: u8) -> i16 {
     var k: u8 = n
     while k != 0 {
         hp^ = 5
-        hp = hp + 2
+        hp = hp.next()
         k = k - 1
     }
     return hz[0] + hz[1]
