@@ -41,6 +41,11 @@ func expandFakeInstructions(lines []*Line) []*Line {
 		if mnemonic == "LD" && len(line.Operands) == 2 {
 			expanded := tryExpandFakeLD(line)
 			if expanded != nil {
+				dst := strings.ToUpper(strings.TrimSpace(line.Operands[0]))
+				src := strings.ToUpper(strings.TrimSpace(line.Operands[1]))
+				if is16BitReg(dst) && is16BitReg(src) {
+					expanded[0].FakePair = "LD " + dst + ", " + src // one refusal per source line
+				}
 				result = append(result, expanded...)
 				continue
 			}

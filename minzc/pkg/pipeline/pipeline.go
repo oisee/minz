@@ -23,7 +23,6 @@ import (
 
 	"github.com/minz/minzc/pkg/asmutil"
 	"github.com/minz/minzc/pkg/emulator"
-	"github.com/minz/minzc/pkg/ez80"
 	"github.com/minz/minzc/pkg/hir"
 	"github.com/minz/minzc/pkg/mir2"
 	"github.com/minz/minzc/pkg/mir2llvm"
@@ -651,12 +650,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	// Run BEFORE LUTGen so that synthetic LUT functions (which have hardcoded
 	// class requirements in their Sub instructions) are not re-optimised and
 	// given a conflicting class (BUG-004).
-	var ct mir2.CostTable
-	if opt.Backend == "ez80" {
-		ct = ez80.EZ80CostTable{}
-	} else {
-		ct = mir2.Z80CostTable{}
-	}
+	// The eZ80 target allocates with the Z80 table (ADR 0054 §8): its
+	// contracts are the Z80 ones until ADL costs are decided by measurement.
+	var ct mir2.CostTable = mir2.Z80CostTable{}
 	if opt.ContractOpt {
 		mir2.PrepareByteLoopContracts(m)
 		cs := optimizePipelineContracts(m, ct, opt.ContractStrategy)
@@ -735,6 +731,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			NoExactClobbers:           opt.NoExactClobbers,
 			DisableLoopRotation:       s.DisableLoopRotation,
 			ValidationLog:             validationLog,
+			ADL:                       opt.Backend == "ez80",
 		})
 		if codegenErr != nil {
 			// The shift-carry home preference can leave a relocated live-out

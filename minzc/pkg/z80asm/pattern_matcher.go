@@ -49,6 +49,9 @@ func (a *Assembler) processInstruction(line *Line) error {
 func (a *Assembler) encodeInstructionTable(line *Line) ([]byte, error) {
 	// eZ80 modes encode from the eZ80 decode table (ez80_encoder.go).
 	if a.IsEZ80() {
+		if line.FakePair != "" {
+			return nil, fmt.Errorf("%s is a Z80 pseudo-instruction that copies 16 bits by halves; eZ80 pairs are 24 bits wide, so it is refused in eZ80 mode (write PUSH/POP, EX DE,HL or the byte moves explicitly)", line.FakePair)
+		}
 		return a.encodeEZ80(line)
 	}
 	// Thread JRS flag so encodeJRRel can reserve 3 bytes in pass 1

@@ -133,3 +133,22 @@ func TestEZ80HighOrigin(t *testing.T) {
 		t.Fatalf("got % X origin %X", r.Binary, r.Origin)
 	}
 }
+
+// The fake pair copy LD rr,rr' expands to two byte moves before the CPU mode
+// is known. In eZ80 mode a pair is 24 bits wide and the expansion would copy
+// bits 0-15 only, so it is refused there; Z80 mode keeps the expansion.
+func TestEZ80RefusesFakePairCopy(t *testing.T) {
+	for _, mode := range []string{"    .ASSUME ADL=1\n", "    .ASSUME ADL=0\n"} {
+		res, err := NewAssembler().AssembleString(mode + "    LD HL, DE\n")
+		if err == nil && (res == nil || len(res.Errors) == 0) {
+			t.Fatalf("%q: LD HL, DE assembled in eZ80 mode", mode)
+		}
+	}
+	res, err := NewAssembler().AssembleString("    LD HL, DE\n    LD BC, HL\n")
+	if err != nil || len(res.Errors) != 0 {
+		t.Fatalf("Z80 mode: %v %v", err, res.Errors)
+	}
+	if string(res.Binary) != "\x62\x6b\x44\x4d" {
+		t.Fatalf("Z80 expansion % X", res.Binary)
+	}
+}
