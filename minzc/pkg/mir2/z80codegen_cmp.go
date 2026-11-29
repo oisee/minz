@@ -646,6 +646,40 @@ func comparisonBranchOnly(f *Func, b *Block, inst *Inst) bool {
 	return uses == 1
 }
 
+// flagOnlyCmp is branchOnlyCmp that also accepts a cond_ret as the single
+// consumer: both read the condition code straight from F (condCode).
+func (g *z80cg) flagOnlyCmp(inst *Inst) bool {
+	b := g.curBlock
+	if g.branchOnlyCmp(inst) {
+		return true
+	}
+	if b == nil || len(b.Insts) == 0 || b.Insts[len(b.Insts)-1] != inst {
+		return false
+	}
+	term, ok := b.Term.(*TermCondRet)
+	if !ok || term.Cond != inst.Dst {
+		return false
+	}
+	uses := 0
+	for _, block := range g.fn.Blocks {
+		for _, i := range block.Insts {
+			for _, r := range i.Uses() {
+				if r == inst.Dst {
+					uses++
+				}
+			}
+		}
+		if block.Term != nil {
+			for _, r := range block.Term.termUses() {
+				if r == inst.Dst {
+					uses++
+				}
+			}
+		}
+	}
+	return uses == 1
+}
+
 func (g *z80cg) setCmpBranchCC(r Reg, cc string) {
 	if g.cmpBranchCC == nil {
 		g.cmpBranchCC = make(map[Reg]string)
@@ -655,7 +689,7 @@ func (g *z80cg) setCmpBranchCC(r Reg, cc string) {
 
 // Native pairs allow a sign test without touching A or the operand.
 func (g *z80cg) tryWordSignZero(inst *Inst) bool {
-	if !isSignedOrdering(inst) || inst.SrcTy.Width() != 16 || !g.branchOnlyCmp(inst) {
+	if !isSignedOrdering(inst) || inst.SrcTy.Width() != 16 || !g.flagOnlyCmp(inst) {
 		return false
 	}
 	cv, ok := g.constVals[inst.Src[1]]
@@ -864,7 +898,7 @@ func (g *z80cg) genCmp16(inst *Inst) {
 	lhs := g.loc(inst.Src[0])
 	rhs := g.loc(inst.Src[1])
 	if cv, ok := g.constVals[inst.Src[1]]; ok && cv == 0 && isSignedOrdering(inst) &&
-		inst.SrcTy.Width() == 16 && g.branchOnlyCmp(inst) && (isPairReg(lhs) || isIXY(lhs)) {
+		inst.SrcTy.Width() == 16 && g.flagOnlyCmp(inst) && (isPairReg(lhs) || isIXY(lhs)) {
 		hi := highByte(lhs)
 		if isIXY(lhs) {
 			g.emitf("    LD A, %s", hi)
@@ -1087,8 +1121,61 @@ func (g *z80cg) genCmp16(inst *Inst) {
 	} else {
 		g.invalidate("HL")
 	}
-	g.normalizeSignedCmp(inst)
+	diff := "H"
+	if swappedDE {
+		diff = "D"
+	}
+	if !g.signedCarryFromDifference(inst, diff) {
+		g.normalizeSignedCmp(inst)
+	}
 	g.pendingFlagReg = inst.Dst
+}
+
+// accumulatorLiveBesides is accumulatorHoldsLiveValue for a comparison: the
+// comparison's own result, which is about to be in F, does not count.
+func (g *z80cg) accumulatorLiveBesides(inst *Inst) bool {
+	if g.fn == nil || g.curBlock == nil || g.liveness == nil || g.pendingAccReg != NoReg || g.pendingFlagReg != NoReg {
+		return true
+	}
+	for r := range g.regsLiveAfterInst(inst) {
+		if loc := g.loc(r); r != inst.Dst && (loc == "A" || loc == "AF" || loc == "F") {
+			return true
+		}
+	}
+	for _, r := range inst.Uses() {
+		if loc := g.loc(r); loc == "A" || loc == "F" {
+			return true
+		}
+	}
+	for _, loc := range g.physOverride {
+		if loc == "A" {
+			return true
+		}
+	}
+	return false
+}
+
+// signedCarryFromDifference turns S xor V of a 16-bit SBC whose difference's
+// high byte is in hi into carry when the consumer needs carry (not a direct
+// branch, which tests S and P/V itself) and A holds nothing live:
+//
+//	LD A, hi / JP PO, +1 / CPL / RLA
+//
+// bit 7 of A is S; on overflow the true sign is its complement; RLA moves it
+// into carry. LD, JP, CPL and RLA leave Z as SBC set it (<= and > need it).
+func (g *z80cg) signedCarryFromDifference(inst *Inst, hi string) bool {
+	if !isSignedOrdering(inst) || inst.SrcTy.Width() != 16 || g.branchOnlyCmp(inst) || g.accumulatorLiveBesides(inst) {
+		return false
+	}
+	idx := g.trampIdx
+	g.trampIdx++
+	g.emitf("    LD A, %s", hi)
+	g.emitf("    JP PO, .scarry_%d", idx)
+	g.emit("    CPL")
+	g.emitf(".scarry_%d:", idx)
+	g.emit("    RLA")
+	g.invalidate("A")
+	return true
 }
 
 // byteComparison reports whether comparison inst compares two 8-bit values,

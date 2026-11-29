@@ -37,6 +37,8 @@ func Z80Codegen(m *Module, ar *AllocResult, opts ...Z80CodegenOptions) (string, 
 	if native {
 		plain := o
 		plain.NativeMemoryAccesses, plain.NativeMemoryAccessOrigins, plain.NativeCallFrames, plain.NativeCallSpills = nil, nil, nil, nil
+		// The annotated emission records every CALL; keep call sites as calls.
+		plain.noAsmInline = true
 		_, cache, err := exactCodegen(m, ar, plain)
 		if err != nil || cache == nil {
 			return z80CodegenEmit(m, ar, nil, o)
@@ -94,6 +96,14 @@ func exactCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions) (string, map[
 // calls all go to proven functions is proven too (exactWritesWith). Only
 // called functions outside FullABI enter the cache. Recursive cycles never
 // reach it: a cycle member's callee is proved after it, or never.
+//
+// When the final product does not hold for some functions (a narrowed body
+// that no longer proves, or a measured argument site that changed), only
+// those functions are dropped, with every function whose proof relied on
+// them, and the module is emitted again; it falls back to the conservative
+// product only when a failure cannot be attributed. An accepted product is
+// re-proved once: sets proved from the first emission can be larger than what
+// the final bodies write, and a narrower set that holds is kept.
 func exactTransitiveCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions, original string) (string, map[string]map[string]bool, error) {
 	called := map[string]bool{}
 	for _, caller := range m.Funcs {
@@ -105,24 +115,189 @@ func exactTransitiveCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions, ori
 			}
 		}
 	}
-	cache := map[string]map[string]bool{}
-	for _, name := range BuildCallGraph(m).Order() {
-		f := m.FuncByName(name)
-		if f == nil || !called[name] || o.FullABI[name] {
-			continue
+	order := BuildCallGraph(m).Order()
+	asmCalls := asmCallsModuleCode(m)
+	prove := func(text string, drop map[string]bool) map[string]map[string]bool {
+		cache := map[string]map[string]bool{}
+		for _, name := range order {
+			f := m.FuncByName(name)
+			if f == nil || !called[name] || o.FullABI[name] || drop[name] {
+				continue
+			}
+			if writes, reason := exactWritesWith(f, text, cache); reason == "" {
+				cache[name] = writes
+			}
 		}
-		if writes, reason := exactWritesWith(f, original, cache); reason == "" {
-			cache[name] = writes
+		// Calls written in inline asm are not in the MIR call graph, so its
+		// order may put such a caller before its callee: retry until nothing
+		// new holds.
+		for again := asmCalls; again; {
+			again = false
+			for _, f := range m.Funcs {
+				if f == nil || !called[f.Name] || o.FullABI[f.Name] || drop[f.Name] || cache[f.Name] != nil {
+					continue
+				}
+				if writes, reason := exactWritesWith(f, text, cache); reason == "" {
+					cache[f.Name] = writes
+					again = true
+				}
+			}
+		}
+		return cache
+	}
+	emit := func(cache map[string]map[string]bool, text string) (string, map[string]bool, error) {
+		eo := o
+		if !o.noAsmInline {
+			eo.inlineAsm = asmInlineBodies(m, text, cache, o.OptimizeForSize)
+		}
+		candidate, err := z80CodegenEmit(m, ar, cache, eo)
+		if err == nil && len(eo.inlineAsm) != 0 && !asmInlineBodiesHold(candidate, eo.inlineAsm) {
+			eo.inlineAsm = nil
+			candidate, err = z80CodegenEmit(m, ar, cache, eo)
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		return candidate, exactProductFailures(m, candidate, cache, cachedExactWrites(cache)), nil
+	}
+	drop := map[string]bool{}
+	cache := prove(original, drop)
+	var candidate string
+	for attempt := 0; ; attempt++ {
+		if len(cache) == 0 {
+			return original, nil, nil
+		}
+		var bad map[string]bool
+		var err error
+		candidate, bad, err = emit(cache, original)
+		if err != nil || bad[""] || attempt == 4 && len(bad) != 0 {
+			return original, nil, nil
+		}
+		if len(bad) == 0 {
+			break
+		}
+		for name := range bad {
+			drop[name] = true
+		}
+		cache = prove(original, drop)
+	}
+	// One refinement from the accepted product's own bodies.
+	refined := prove(candidate, drop)
+	narrower := len(refined) != 0
+	changed := false
+	for name, w := range refined {
+		before, ok := cache[name]
+		if !ok {
+			narrower = false
+			break
+		}
+		for reg := range w {
+			if !before[reg] {
+				narrower = false
+			}
+		}
+		if len(w) < len(before) {
+			changed = true
 		}
 	}
-	if len(cache) == 0 {
-		return original, nil, nil
-	}
-	candidate, err := z80CodegenEmit(m, ar, cache, o)
-	if err != nil || !exactProductHolds(m, candidate, cache, cachedExactWrites(cache)) {
-		return original, nil, nil
+	if narrower && changed && len(refined) == len(cache) {
+		again, bad, err := emit(refined, candidate)
+		if err == nil && len(bad) != 0 && !bad[""] {
+			// Keep the first sets for the functions the narrower ones broke.
+			for name := range bad {
+				refined[name] = cache[name]
+			}
+			again, bad, err = emit(refined, candidate)
+		}
+		if err == nil && len(bad) == 0 {
+			return again, refined, nil
+		}
 	}
 	return candidate, cache, nil
+}
+
+// asmInlineBodies picks the proven callees whose whole function is inline
+// asm and whose emitted body is one or two straight-line instructions and a
+// RET (one under --Osize, where the CALL is the smaller form only for longer
+// bodies). A call site with the exact contract may emit those instructions
+// instead of CALL: the argument copies have already put every parameter in
+// the register the body reads, and the instructions neither read nor move SP,
+// so the missing return address is not observable. The caller's saves are
+// chosen from the same proven set either way.
+func asmInlineBodies(m *Module, asm string, cache map[string]map[string]bool, optSize bool) map[string][]string {
+	out := map[string][]string{}
+	limit := 2
+	if optSize {
+		limit = 1
+	}
+	for name := range cache {
+		f := m.FuncByName(name)
+		if f == nil || len(f.Blocks) != 1 || f.Attrs.IsExtern || f.Attrs.FallibleCY || f.Attrs.IsRecursive {
+			continue
+		}
+		only := true
+		for _, x := range f.Entry().Insts {
+			if x.Op != OpAsm {
+				only = false
+			}
+		}
+		if !only || len(f.Entry().Insts) == 0 {
+			continue
+		}
+		insns, labels, reason := emittedBody(sanitizeIdent(name), asm)
+		if reason != "" || len(insns) < 2 || len(insns)-1 > limit || len(labels) != 1 {
+			continue
+		}
+		if last := insns[len(insns)-1]; last.op != "RET" || last.operands != "" {
+			continue
+		}
+		var lines []string
+		for _, in := range insns[:len(insns)-1] {
+			e := in.effect
+			if !e.Known || e.Flow != z80effects.Fallthrough || in.target != "" || e.StackDelta != 0 || e.ReplacesSP ||
+				(e.Reads|e.Writes)&z80effects.SP != 0 || e.INT != z80effects.INTUnchanged || e.ReadsINT || e.MemoryWrite {
+				lines = nil
+				break
+			}
+			lines = append(lines, "    "+strings.TrimSpace(in.op+" "+in.operands))
+		}
+		if len(lines) != 0 {
+			out[sanitizeIdent(name)] = lines
+		}
+	}
+	return out
+}
+
+// asmInlineBodiesHold re-reads each inlined callee's body in the final
+// product: it must still be exactly the instructions the call sites copied.
+func asmInlineBodiesHold(asm string, bodies map[string][]string) bool {
+	for label, want := range bodies {
+		insns, _, reason := emittedBody(label, asm)
+		if reason != "" || len(insns) != len(want)+1 {
+			return false
+		}
+		for i, line := range want {
+			if "    "+strings.TrimSpace(insns[i].op+" "+insns[i].operands) != line {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// asmCallsModuleCode reports whether some inline asm names a label in a
+// call or jump (an edge BuildCallGraph does not see).
+func asmCallsModuleCode(m *Module) bool {
+	for _, f := range m.Funcs {
+		for _, b := range f.Blocks {
+			for _, x := range b.Insts {
+				if x.Op == OpAsm && x.Asm != nil && len(AnalyzeAsm(x.Asm.Template).Calls) != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // cachedExactWrites re-proves a function against the accepted sets of its
@@ -140,18 +315,40 @@ func cachedExactWrites(cache map[string]map[string]bool) func(*Func, string) (ma
 // still be provable and write nothing new, and each call site's argument
 // copies, measured where they were emitted, are re-measured.
 func exactProductHolds(m *Module, asm string, cache map[string]map[string]bool, proof func(*Func, string) (map[string]bool, bool)) bool {
+	return len(exactProductFailures(m, asm, cache, proof)) == 0
+}
+
+// exactProductFailures names the cached functions for which the product does
+// not hold: a re-proof that fails or grows, or a measured argument site of a
+// call to it that no longer measures within its marker. The empty name means
+// a failure that names no function.
+func exactProductFailures(m *Module, asm string, cache map[string]map[string]bool, proof func(*Func, string) (map[string]bool, bool)) map[string]bool {
+	bad := map[string]bool{}
 	for name, before := range cache {
 		after, ok := proof(m.FuncByName(name), asm)
 		if !ok {
-			return false
+			bad[name] = true
+			continue
 		}
 		for reg := range after {
 			if !before[reg] {
-				return false
+				bad[name] = true
 			}
 		}
 	}
-	return verifyExactArgSites(asm)
+	for _, sym := range exactArgSiteFailures(asm) {
+		name := ""
+		for _, f := range m.Funcs {
+			if sanitizeIdent(f.Name) == sym {
+				name = f.Name
+			}
+		}
+		if cache[name] == nil {
+			name = ""
+		}
+		bad[name] = true
+	}
+	return bad
 }
 
 func nativeSinkLens(o Z80CodegenOptions) [3]int {
@@ -386,8 +583,6 @@ func exactWritesWith(f *Func, asm string, known map[string]map[string]bool) (map
 		return nil, "unknown callee"
 	case f.Attrs.IsExtern || len(f.Blocks) == 0 || f.Attrs.ExternAddr != 0:
 		return nil, "extern"
-	case funcHasAsm(f):
-		return nil, "asm"
 	case f.Attrs.FallibleCY:
 		return nil, "fallible"
 	case f.Attrs.IsRecursive || isRecursive(f):
@@ -411,7 +606,16 @@ func exactWritesWith(f *Func, asm string, known map[string]map[string]bool) (map
 			case x.Op == OpPatch || x.Op == OpPatchSlot || x.Op == OpLoadPatched:
 				return nil, "patch"
 			case x.Op == OpAsm:
-				return nil, "asm"
+				// The template is in the emitted body and the walk below reads
+				// it like compiler code. Text whose effects the tables cannot
+				// give (RST, numeric calls, data, indirect jumps) is refused
+				// there too; this keeps the reason readable.
+				if x.Asm == nil {
+					return nil, "asm"
+				}
+				if facts := AnalyzeAsm(x.Asm.Template); !facts.Known || facts.Opaque || facts.External {
+					return nil, "asm"
+				}
 			case x.Volatile:
 				return nil, "volatile"
 			}
@@ -544,6 +748,14 @@ func fragmentWrites(text string) (z80effects.Registers, string) {
 	return walkWrites(insns, labels, true, nil)
 }
 
+// walkWrites returns the registers some path can leave changed: the union,
+// over the path exits, of what was written on the path and not restored. A
+// POP restores a register when it pops the slot of a PUSH of the same
+// register made while that register still held its entry value. The slot is
+// trusted only while nothing can have written the stack: any read of SP other
+// than PUSH/POP/EX (SP)/RET turns netting off for the whole body (an address
+// derived from SP may later reach a slot), and a CALL marks every slot pushed
+// so far as possibly changed (a callee may write above its return address).
 func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls map[string]z80effects.Registers) (z80effects.Registers, string) {
 	main := exactClobberMask()
 	alt := map[z80effects.Registers]z80effects.Registers{
@@ -554,15 +766,36 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls ma
 	for r := range alt {
 		altAll |= r
 	}
-	depth := make([]int, len(insns))
-	for i := range depth {
-		depth[i] = -1
+	net := true
+	for _, in := range insns {
+		switch in.op {
+		case "PUSH", "POP", "RET", "CALL", "RST", "JP", "JR", "DJNZ":
+			continue
+		}
+		if in.op == "EX" && strings.Contains(in.operands, "(SP)") {
+			continue
+		}
+		if in.effect.Reads&z80effects.SP != 0 {
+			net = false
+		}
 	}
-	depth[0] = 0
+	type slot struct {
+		reg   z80effects.Registers
+		clean bool // holds reg's entry value
+	}
+	type pathState struct {
+		depth int
+		dirty z80effects.Registers
+		slots []slot
+	}
+	states := make([]*pathState, len(insns))
+	states[0] = &pathState{}
 	work := []int{0}
-	visit := func(i, d int) string {
+	var written z80effects.Registers
+	visit := func(i int, s *pathState) string {
 		if i >= len(insns) {
-			if fragment && d == 0 {
+			if fragment && s.depth == 0 {
+				written |= s.dirty
 				return ""
 			}
 			if fragment {
@@ -570,31 +803,52 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls ma
 			}
 			return "falls off the body"
 		}
-		if depth[i] == -1 {
-			depth[i] = d
+		old := states[i]
+		if old == nil {
+			states[i] = &pathState{depth: s.depth, dirty: s.dirty, slots: slices.Clone(s.slots)}
 			work = append(work, i)
-		} else if depth[i] != d {
+			return ""
+		}
+		if old.depth != s.depth {
 			return "unbalanced stack at a join"
+		}
+		changed := old.dirty|s.dirty != old.dirty
+		old.dirty |= s.dirty
+		for k := range old.slots {
+			if old.slots[k].clean && (!s.slots[k].clean || s.slots[k].reg != old.slots[k].reg) {
+				old.slots[k].clean = false
+				changed = true
+			}
+		}
+		if changed {
+			work = append(work, i)
 		}
 		return ""
 	}
-	var written z80effects.Registers
 	for len(work) > 0 {
 		i := work[len(work)-1]
 		work = work[:len(work)-1]
-		in, d := insns[i], depth[i]
+		in := insns[i]
+		s := &pathState{depth: states[i].depth, dirty: states[i].dirty, slots: slices.Clone(states[i].slots)}
+		d := s.depth
 		e := in.effect
 		if cw, ok := calls[in.target]; ok && !fragment && (in.op == "CALL" || in.op == "JP") {
 			if _, local := labels[in.target]; !local {
 				// A proven callee: it returns at this depth having written
 				// cw; a tail JP returns for this body, so it must leave from
 				// the entry depth like RET. Condition tests write nothing.
-				written |= cw
+				s.dirty |= cw
+				for k := range s.slots {
+					s.slots[k].clean = false
+				}
 				if in.op == "JP" && d != 0 {
 					return 0, "tail call with pushed bytes"
 				}
+				if in.op == "JP" {
+					written |= s.dirty
+				}
 				if in.op == "CALL" || strings.Contains(in.operands, ",") { // CALL returns; JP cc falls through
-					if r := visit(i+1, d); r != "" {
+					if r := visit(i+1, s); r != "" {
 						return 0, r
 					}
 				}
@@ -604,8 +858,8 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls ma
 		if n, w := byteShiftThroughStack(insns, labels, i); n != 0 {
 			// The sequence leaves the depth as it found it and writes only
 			// its POP register (and stack bytes below the depth).
-			written |= w & main
-			if r := visit(i+n, d); r != "" {
+			s.dirty |= w & main
+			if r := visit(i+n, s); r != "" {
 				return 0, r
 			}
 			continue
@@ -613,16 +867,11 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls ma
 		switch in.op {
 		case "CALL", "RST":
 			return 0, "calls " + in.target
-		case "IN", "OUT", "INI", "INIR", "IND", "INDR", "OUTI", "OTIR", "OUTD", "OTDR":
-			return 0, "port I/O"
 		case "HALT", "DI", "EI", "IM", "RETI", "RETN":
 			return 0, "interrupt state " + in.op
 		}
 		if !e.Known {
 			return 0, "unknown " + in.op
-		}
-		if e.PortRead || e.PortWrite {
-			return 0, "port I/O"
 		}
 		if e.INT != z80effects.INTUnchanged || e.ReadsINT || e.Flow == z80effects.Wait {
 			return 0, "interrupt state " + in.op
@@ -641,15 +890,30 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls ma
 				}
 			}
 		}
-		next := d
+		w := e.Writes & main
+		for a, m := range alt {
+			if e.Writes&a != 0 {
+				w |= m
+			}
+		}
 		switch {
 		case in.op == "PUSH":
-			next = d + 2
+			r := z80effects.Register(in.operands)
+			s.slots = append(s.slots, slot{reg: r, clean: net && r != 0 && s.dirty&r == 0})
+			s.depth += 2
+			w = 0
 		case in.op == "POP":
 			if d < 2 {
 				return 0, "POP below entry stack"
 			}
-			next = d - 2
+			r := z80effects.Register(in.operands)
+			top := s.slots[len(s.slots)-1]
+			s.slots = s.slots[:len(s.slots)-1]
+			s.depth -= 2
+			if top.clean && top.reg == r && r != 0 {
+				s.dirty &^= r & main // back to its entry value
+				w = 0
+			}
 		case in.op == "RET":
 			if fragment {
 				return 0, "returns"
@@ -658,38 +922,42 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls ma
 			if d < 2 { // would swap the return address or a caller save
 				return 0, "EX (SP) at entry stack"
 			}
+			r := z80effects.Register(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.operands), "(SP),")))
+			top := &s.slots[len(s.slots)-1]
+			back := top.clean && top.reg == r && r != 0
+			*top = slot{reg: r, clean: net && r != 0 && s.dirty&r == 0}
+			if back {
+				s.dirty &^= r & main
+				w = 0
+			}
 		default:
 			// Reading SP (ADD HL, SP) is harmless in a body; any change is not.
 			if e.Writes&z80effects.SP != 0 || e.ReplacesSP || e.StackDelta != 0 || (fragment && e.Reads&z80effects.SP != 0) {
 				return 0, "SP access " + in.op
 			}
 		}
-		written |= e.Writes & main
-		for a, m := range alt {
-			if e.Writes&a != 0 {
-				written |= m
-			}
-		}
+		s.dirty |= w
 		var r string
 		switch e.Flow {
 		case z80effects.Return:
 			if d != 0 {
 				return 0, "RET with pushed bytes"
 			}
+			written |= s.dirty
 			if e.Conditional {
-				r = visit(i+1, d)
+				r = visit(i+1, s)
 			}
 		case z80effects.Jump, z80effects.ConditionalJump:
 			t, ok := labels[in.target]
 			if !ok {
 				return 0, "jumps out to " + in.target
 			}
-			r = visit(t, next)
+			r = visit(t, s)
 			if r == "" && e.Flow == z80effects.ConditionalJump {
-				r = visit(i+1, next)
+				r = visit(i+1, s)
 			}
 		case z80effects.Fallthrough:
-			r = visit(i+1, next)
+			r = visit(i+1, s)
 		default:
 			return 0, "flow " + in.op
 		}

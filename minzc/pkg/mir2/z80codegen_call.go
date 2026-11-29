@@ -276,7 +276,9 @@ func (g *z80cg) genCall(inst *Inst) error {
 	var callerSaveShadowPairs []string
 	var callerSaveHomes []callSpillHome
 	argsEmitted := false
+	exactSite := false
 	if exact, ok := g.exactCallClobbers(inst, callee, indirect); ok {
+		exactSite = true
 		callerSaveHomes = g.callerSaveSpillHomes(inst, callee, indirect)
 		g.pushCallSpillHomes(callerSaveHomes)
 		var argText, marker string
@@ -339,7 +341,18 @@ func (g *z80cg) genCall(inst *Inst) error {
 
 	// Tail call optimisation: if this is the tail call instruction detected by
 	// genBlock, emit JP instead of CALL so the callee's RET returns to our caller.
+	inline, inlineOK := g.inlineAsm[sym]
+	inlineOK = inlineOK && !indirect && callee != nil && callee.Attrs.ExternAddr == 0
 	if inst == g.tailCallInst {
+		if inlineOK {
+			// The callee's instructions, then its RET for this body.
+			g.emit("    ; inline asm: " + sym)
+			for _, line := range inline {
+				g.emit(line)
+			}
+			g.emit("    RET")
+			return nil // genTerm will skip RET
+		}
 		if callee != nil && callee.Attrs.ExternAddr != 0 {
 			g.emitf("    JP 0x%04X", callee.Attrs.ExternAddr)
 		} else {
@@ -364,6 +377,13 @@ func (g *z80cg) genCall(inst *Inst) error {
 			g.emitf("    RST 0x%02X", addr)
 		} else {
 			g.emitNativeSpillCall(inst, fmt.Sprintf("    CALL 0x%04X", addr))
+		}
+	} else if inlineOK && exactSite {
+		// The proven body in place of CALL (asmInlineBodies); the saves
+		// above were chosen for its proven writes.
+		g.emit("    ; inline asm: " + sym)
+		for _, line := range inline {
+			g.emit(line)
 		}
 	} else {
 		g.emitNativeSpillCall(inst, fmt.Sprintf("    CALL %s", sym))

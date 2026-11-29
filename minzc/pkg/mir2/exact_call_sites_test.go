@@ -203,7 +203,13 @@ func TestExactCallSiteSpilledArgument(t *testing.T) {
 func TestExactCallSiteFragmentRules(t *testing.T) {
 	for _, tc := range []struct{ code, want string }{
 		{"    LD C, B\n    LD B, A\n", "B,C"},
-		{"    PUSH HL\n    LD HL, (_spill_x)\n    EX (SP), HL\n    POP DE\n", "D,E,H,L"},
+		// EX (SP), HL hands HL back its pushed entry value: only DE changes.
+		{"    PUSH HL\n    LD HL, (_spill_x)\n    EX (SP), HL\n    POP DE\n", "D,E"},
+		// HL gets its pushed value back; DE pops a slot that held another
+		// register's value (it is DE's entry value, but the model only
+		// tracks a slot's own register), so DE counts as written.
+		{"    PUSH HL\n    LD HL, (_spill_x)\n    EX DE, HL\n    EX (SP), HL\n    POP DE\n", "D,E"},
+		{"    PUSH DE\n    LD DE, 1\n    POP DE\n    PUSH HL\n    INC L\n    POP BC\n", "B,C,F,L"},
 		{"    LD A, B\n    AND A\n    JR Z, .s1\n    LD C, 1\n.s1:\n", "A,C,F"},
 	} {
 		w, reason := fragmentWrites(tc.code)

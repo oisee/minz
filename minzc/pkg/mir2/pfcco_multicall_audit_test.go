@@ -7,6 +7,12 @@ import (
 	"testing"
 )
 
+// opaqueAuditAsm pins twice to a fixed ABI with an opaque body: the data
+// byte keeps the tables from reading the template (a comment-only template
+// is now read as writing nothing, which narrows the callee contract this
+// audit holds fixed), and the jump skips it.
+const opaqueAuditAsm = "JR .audit_marker\n    DB 0\n.audit_marker:"
+
 func multiCallAuditModule(original RegClass, conditional, hardFirst, doubleOffset bool) *Module {
 	m := &Module{}
 	for _, name := range []string{"twice", "offset"} {
@@ -34,7 +40,7 @@ func multiCallAuditModule(original RegClass, conditional, hardFirst, doubleOffse
 	if hardFirst {
 		first := m.FuncByName("twice")
 		first.Attrs.HasAsm = true
-		first.Blocks[0].Insts = append([]*Inst{{Op: OpAsm, Ty: TyVoid, Asm: &AsmExtra{Template: "; fixed C ABI marker"}}}, first.Blocks[0].Insts...)
+		first.Blocks[0].Insts = append([]*Inst{{Op: OpAsm, Ty: TyVoid, Asm: &AsmExtra{Template: opaqueAuditAsm}}}, first.Blocks[0].Insts...)
 		first.Contract.Params[0].Class = ClassRegC
 	}
 	f := m.AddFunc("multi")

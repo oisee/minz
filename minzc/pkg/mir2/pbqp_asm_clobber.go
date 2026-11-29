@@ -48,14 +48,14 @@ func asmClobberAvoid(f *Func, lr *LivenessResult) map[Reg]ClassSet {
 			for _, r := range inst.ExtraRets {
 				live.Remove(r)
 			}
-			if inst.Asm != nil && !inst.Asm.Clobbers.Empty() {
+			if clobbers := inst.Asm.EffectiveClobbers(); inst.Op == OpAsm && !clobbers.Empty() {
 				inOut := inst.Dst == NoReg
 				for _, r := range inst.Asm.Ins {
 					if inOut {
 						live.Remove(r)
 					}
 				}
-				live.Each(func(r Reg) { record(r, inst.Asm.Clobbers) })
+				live.Each(func(r Reg) { record(r, clobbers) })
 				for _, r := range inst.Asm.Ins {
 					if inOut {
 						live.Add(r)

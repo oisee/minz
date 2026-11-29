@@ -166,6 +166,11 @@ type Z80CodegenOptions struct {
 	// Validate is a pure function of the text; most functions emit the same
 	// text in every emission of a module and in most variant-search trials.
 	validation *validationCache
+	// inlineAsm maps the label of a proven asm-only callee to the emitted
+	// instructions of its body (without RET); call sites with an exact
+	// contract emit them in place of the CALL (see asmInlineBodies).
+	inlineAsm   map[string][]string
+	noAsmInline bool
 	// CalledMain emits RET for a void main invoked by a platform wrapper.
 	CalledMain bool
 	// CPMApplicationEntry owns a resident stack and returns to the CP/M caller.
@@ -457,6 +462,7 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 			}
 		}
 		cg.optimizeForSize = opt.OptimizeForSize
+		cg.inlineAsm = opt.inlineAsm
 		cg.functionOptions = opt.FunctionOptions[f.Name]
 		cg.genFunc(f)
 		if cg.err != nil {
@@ -790,13 +796,14 @@ type z80cg struct {
 	// then does ADL word arithmetic stay 24-bit; otherwise it is 16-bit
 	// (adlShortWordArith).
 	addrMode        bool
-	needsADLScratch bool // emit __adl_scratch (ADL pointer-to-wide conversions)
+	needsADLScratch bool           // emit __adl_scratch (ADL pointer-to-wide conversions)
 	adlNoWrap       map[*Inst]bool // ADL: word increments that cannot carry out of bit 15
 	adlCurInst      *Inst          // ADL: the instruction being emitted
 	// foreignHomes caches the spill-home widths of every function (ADL).
 	foreignHomes                          map[string]int
 	functionOptions                       Z80FunctionOptions
 	optimizeForSize                       bool
+	inlineAsm                             map[string][]string
 	cpmGlobalStores                       map[*Inst]*Global
 	calledMain                            bool
 	cpmApplicationEntry                   bool

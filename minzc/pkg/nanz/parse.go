@@ -5503,6 +5503,15 @@ func (p *parser) parseAsm() (hir.Stmt, error) {
 
 	// Extract raw source between the braces.
 	code := strings.TrimSpace(string(p.l.src[startPos:closeTok.pos]))
+	// An explicit clobber list is the contract the allocator trusts: a
+	// register the text writes but the list leaves out holds a live value
+	// that the block destroys. Refuse it (calls and RST are not checked:
+	// their effects are outside the text).
+	if !clobberAuto && !clobberAll && len(clobberRegs) > 0 && (target == "" || target == "z80") {
+		if extra := mir2.UndeclaredAsmWrites(code, clobberRegs, retReg); len(extra) != 0 {
+			return nil, fmt.Errorf("line %d: asm (clob %s): the text writes %s, which the clobber list does not name", lbrace.line, strings.Join(clobberRegs, ", "), strings.Join(extra, ", "))
+		}
+	}
 	return &hir.AsmStmt{
 		Target:      target,
 		Code:        code,

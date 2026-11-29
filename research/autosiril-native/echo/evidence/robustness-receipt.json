@@ -94,9 +94,9 @@
     "research/crystal-hir/export.cr": "a96d3c756cb0798120aad69427b13259f761908ea95c9cf8f6b58317249cc663",
     "research/crystal-hir/typed_export.cr": "d06f1a8e22dec408b7ada5b5482023cb69fbf32d49183bf8d344683b44b3655c"
   },
-  "reused_positive_sha256": "6b37efa2524cb7186de3a3b12c2395515e9e8f44f1439c28ca685e7192b035a1",
-  "reused_musical_sha256": "6a4e6c05c963ad92ffcd819c8549072bdc5048a5caa0873b54c3b77dbf5fc665",
-  "reused_arrangement_sha256": "9e8e8091aebd49add111e8beecc2466c5c294e0fbc74acac09736592aca503aa",
+  "reused_positive_sha256": "5f48692a8efd2f5214a7f8fc4a36a9367b4ae35b14ea560812061a348f108b10",
+  "reused_musical_sha256": "a5e8827f25310eb51d2a34a5fba0d13025e0edc67dd6ae0f0643d7fc52be2362",
+  "reused_arrangement_sha256": "13aa41af9fb52a5ffb153c2bd1d99092b7d175d00308d13f8042ade445f986e0",
   "proofs": {
     "invalid": {
       "protocol": "autosiril-echo-invalid/v1",

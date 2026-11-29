@@ -15,11 +15,11 @@ fun read_command() {
  OUT (C),A }
 }
 fun read_status()->u8 {
- asm z80 (ret A) (clob BC) { LD BC,0x10e2
+ asm z80 (ret A) (clob BC, F) { LD BC,0x10e2
  IN A,(C) }
 }
 fun read_data()->u8 {
- asm z80 (ret A) (clob BC) { LD BC,0x10e3
+ asm z80 (ret A) (clob BC, F) { LD BC,0x10e3
  IN A,(C) }
 }
 fun block_read(sector:u16, dst:^u8)->u8 {

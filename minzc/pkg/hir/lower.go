@@ -5154,28 +5154,7 @@ func z80RegToClassSet(reg string) mir2.ClassSet {
 
 // A write to a byte also invalidates aliases allocated as pairs or hard pins.
 func z80WrittenClasses(writes z80effects.Registers) mir2.ClassSet {
-	var classes mir2.ClassSet
-	add := func(mask z80effects.Registers, values ...mir2.RegClass) {
-		if writes&mask != 0 {
-			for _, class := range values {
-				classes.Add(class)
-			}
-		}
-	}
-	add(z80effects.A, mir2.ClassAcc, mir2.ClassGeneral)
-	add(z80effects.B, mir2.ClassCounter, mir2.ClassGeneral, mir2.ClassPair, mir2.ClassDWord)
-	add(z80effects.C, mir2.ClassRegC, mir2.ClassGeneral, mir2.ClassPair, mir2.ClassDWord)
-	add(z80effects.D, mir2.ClassRegD, mir2.ClassGeneral, mir2.ClassIndex, mir2.ClassPair, mir2.ClassDWord)
-	add(z80effects.E, mir2.ClassRegE, mir2.ClassGeneral, mir2.ClassIndex, mir2.ClassPair, mir2.ClassDWord)
-	add(z80effects.H, mir2.ClassRegH, mir2.ClassGeneral, mir2.ClassPointer, mir2.ClassPair, mir2.ClassDWord)
-	add(z80effects.L, mir2.ClassRegL, mir2.ClassGeneral, mir2.ClassPointer, mir2.ClassPair, mir2.ClassDWord)
-	add(z80effects.IX, mir2.ClassIX, mir2.ClassIXY8, mir2.ClassGeneral, mir2.ClassPair)
-	add(z80effects.IY, mir2.ClassIY, mir2.ClassIXY8, mir2.ClassGeneral, mir2.ClassPair)
-	add(z80effects.F, mir2.ClassFlag)
-	add(z80effects.SP, mir2.ClassStack)
-	add(z80effects.BCAlt|z80effects.DEAlt|z80effects.HLAlt, mir2.ClassShadow, mir2.ClassDWord)
-	add(z80effects.AFAlt, mir2.ClassAccShadow)
-	return classes
+	return mir2.Z80WrittenClasses(writes)
 }
 
 // z80RetRegInfo returns the MIR2 type and class for an asm (ret REG) clause.
