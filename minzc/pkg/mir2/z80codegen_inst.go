@@ -20,11 +20,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// integer is widened in its home first (its 16-bit value is kept).
 		if inst.Op == OpSub && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
 			if _, c := g.constVals[inst.Src[1]]; !c {
-				signed := false
-				if info, ok := g.regInfo[inst.Src[1]]; ok {
-					signed = IsSigned(info.Ty)
-				}
-				g.emitADLExtendTo(g.loc(inst.Src[1]), signed)
+				g.emitADLExtendTo(g.loc(inst.Src[1]), g.adlOffsetSigned(inst, inst.Src[1]))
 			}
 		}
 		// A pointer converted to a 24/32-bit integer keeps bits 16-23: they
@@ -219,7 +215,7 @@ func (g *z80cg) genInst(inst *Inst) {
 						// OpConst does not define A or flags; preserve live inputs
 						// even when orphaned reloads later become ordinary spills.
 						g.emit("    PUSH AF")
-						g.emitf("    LD HL, %d", inst.Imm&0xFFFF)
+						g.emitf("    LD HL, %d", g.wordImm(inst.Ty, inst.Imm))
 						g.emitTSMCSpill(pair, "HL")
 						g.emit("    POP AF")
 						g.invalidate("HL")
@@ -231,7 +227,7 @@ func (g *z80cg) genInst(inst *Inst) {
 						g.emitNativeSpillf(dst, 0, 1, true, "    LD (%s), A", dst)
 						g.invalidate("A")
 					} else {
-						g.emitf("    LD HL, %d", inst.Imm&0xFFFF)
+						g.emitf("    LD HL, %d", g.wordImm(inst.Ty, inst.Imm))
 						g.emitNativeSpillf(dst, 0, 2, true, "    LD (%s), HL", dst)
 						g.invalidate("HL")
 					}
@@ -1515,11 +1511,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// ADL: the base is a 24-bit pointer; the 16-bit offset's bits 16-23
 		// are unspecified and must be made its zero or sign extension.
 		if g.adl && (offPair == "BC" || offPair == "DE") {
-			signed := false
-			if info, ok := g.regInfo[offReg]; ok && info.Ty != nil {
-				signed = IsSigned(info.Ty)
-			}
-			g.emitADLExtendPair(offPair, signed)
+			g.emitADLExtendPair(offPair, g.adlOffsetSigned(inst, offReg))
 		}
 		// ADD HL, offPair — only BC/DE/HL/SP valid.
 		if offPair == "IX" || offPair == "IY" {

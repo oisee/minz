@@ -2872,6 +2872,16 @@ func (l *lowerer) lowerExpr(e Expr) mir2.Reg {
 		case dw < sw:
 			return l.bld.Trunc(src, srcTy, dstTy, classForExpr(dstTy))
 		default:
+			// eZ80 ADL (ADR 0054): the value keeps the cast's type, so that
+			// pointer-ness and signedness are decided from MIR operand types:
+			// ptr(0x070000) is a pointer constant, not a u24 integer (which
+			// has a two-pair home), and u16(int) widens unsigned.
+			if l.m.NarrowAddressOffsets && srcTy != dstTy && (mir2.IsPointer(srcTy) != mir2.IsPointer(dstTy) || mir2.IsSigned(srcTy) != mir2.IsSigned(dstTy)) {
+				if lit, ok := ex.X.(*IntLitExpr); ok {
+					return l.bld.Const(lit.Val, dstTy, classForExpr(dstTy))
+				}
+				return l.bld.Move(src, dstTy, classForExpr(dstTy))
+			}
 			return src // same width → no-op
 		}
 
@@ -3141,6 +3151,54 @@ func (l *lowerer) lowerCondExpr(ex *CondExpr) mir2.Reg {
 }
 
 // lowerBinExpr lowers a binary expression.
+// lowerADLPointerArith lowers pointer + int, int + pointer and pointer - int
+// under the eZ80 ADL pointer ABI (ADR 0054): the integer operand keeps its
+// own type (it is not coerced to the pointer type, as a literal would be),
+// and the instruction records whether that offset is signed, so the backend
+// widens it to 24 bits correctly whatever later passes do to its register.
+func (l *lowerer) lowerADLPointerArith(ex *BinExpr, ty mir2.Ty, cls mir2.RegClass) (mir2.Reg, bool) {
+	lp, rp := mir2.IsPointer(ex.L.ExprTy()), mir2.IsPointer(ex.R.ExprTy())
+	if lp == rp || (ex.Op == "-" && !lp) {
+		return 0, false
+	}
+	ptrExpr, offExpr := ex.L, ex.R
+	if rp {
+		ptrExpr, offExpr = ex.R, ex.L
+	}
+	offTy := offExpr.ExprTy()
+	sign := mir2.OffsetUnsigned
+	if mir2.IsSigned(offTy) {
+		sign = mir2.OffsetSigned
+	}
+	if lit, isLit := offExpr.(*IntLitExpr); isLit {
+		offTy, sign = mir2.TyU16, mir2.OffsetUnsigned
+		if lit.Val < 0 {
+			offTy, sign = mir2.TyI16, mir2.OffsetSigned
+		}
+	} else if offTy.Width() > 16 {
+		offTy = mir2.TyI16 // pointer offsets are 16-bit (NarrowAddressOffsets)
+		if sign == mir2.OffsetUnsigned {
+			offTy = mir2.TyU16
+		}
+	}
+	pReg := l.lowerExprAs(ptrExpr, ptrExpr.ExprTy())
+	oReg := l.lowerExprAs(offExpr, offTy)
+	pty := ty
+	if !mir2.IsPointer(pty) {
+		pty = ptrExpr.ExprTy()
+	}
+	var r mir2.Reg
+	if ex.Op == "+" {
+		r = l.bld.PtrAdd(pReg, oReg, mir2.ClassPointer)
+	} else {
+		r = l.bld.Sub(pReg, oReg, pty, cls)
+	}
+	l.bld.Cur.Insts[len(l.bld.Cur.Insts)-1].OffsetSign = sign
+	// A source that types the sum as an integer (Nanz: "p + u16(n)" is
+	// u16) still produces an address: the result keeps the pointer type.
+	return r, true
+}
+
 func (l *lowerer) lowerBinExpr(ex *BinExpr) mir2.Reg {
 	// Comparison operators → produce a flag (ClassFlag).
 	switch ex.Op {
@@ -3167,6 +3225,11 @@ func (l *lowerer) lowerBinExpr(ex *BinExpr) mir2.Reg {
 	// Type-widen integer literals to match the expression result type.
 	// e.g. "0 - r" where r:u16 parses literal 0 as u8; promote to u16 so
 	// the codegen sees a 16-bit const, not an 8-bit one.
+	if l.m.NarrowAddressOffsets && (ex.Op == "+" || ex.Op == "-") {
+		if r, ok := l.lowerADLPointerArith(ex, ty, cls); ok {
+			return r
+		}
+	}
 	lReg := l.lowerExprAs(ex.L, ty)
 	rReg := l.lowerExprAs(ex.R, ty)
 

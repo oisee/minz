@@ -2215,9 +2215,17 @@ func (fl *funcLow) pointerDifference(left, right hir.Expr, stride int64) hir.Exp
 }
 
 func (fl *funcLow) pointerOffset(offset hir.Expr, stride int64) hir.Expr {
-	offset = cConvert(offset, mir2.TyI16)
+	ty := mir2.Ty(mir2.TyI16)
+	if fl.low.ptrTy.Width() == 24 && !mir2.IsSigned(offset.ExprTy()) {
+		// 24-bit pointers (eZ80 ADL): an unsigned offset (unsigned int,
+		// unsigned short, unsigned char) is zero-extended at the pointer
+		// add; with a 16-bit int, unsigned short promotes to unsigned int.
+		// On the Z80 both wrap modulo 64 KB and the offset stays int.
+		ty = mir2.TyU16
+	}
+	offset = cConvert(offset, ty)
 	if stride > 1 {
-		return hir.Mul(offset, &hir.IntLitExpr{Val: stride, Ty: mir2.TyI16}, mir2.TyI16)
+		return hir.Mul(offset, &hir.IntLitExpr{Val: stride, Ty: ty}, ty)
 	}
 	return offset
 }

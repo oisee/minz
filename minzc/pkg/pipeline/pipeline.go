@@ -648,6 +648,13 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	// Renumber regs to guarantee uniqueness after inlining may have
 	// allocated regs in earlier functions that overlap later functions.
 	m.RenumberRegs()
+	// eZ80 ADL: pointer-typed addresses and typed pointer adds before the
+	// allocator chooses homes (ADR 0054 §2).
+	if opt.Backend == "ez80" {
+		if err := mir2.RepairADLPointerTypes(m); err != nil {
+			return s, err
+		}
+	}
 
 	// Phase 5b: interprocedural contracts (greedy default, opt-in joint PFCCO).
 	// Run BEFORE LUTGen so that synthetic LUT functions (which have hardcoded
@@ -716,6 +723,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			return s, err
 		}
 		if opt.Backend == "ez80" {
+			if err := mir2.VerifyADLPointers(m, combined); err != nil {
+				return s, err
+			}
 			mir2.NarrowADLPointerTypes(m)
 		}
 		var codegenErr error

@@ -66,6 +66,7 @@ type Global struct {
 	InitString bool         // source used a byte-array string literal; preserve it when printing Nanz
 	IsConst    bool         // true = read-only (placed in ROM on Z80)
 	At         *uint16      // if non-nil: variable is placed at this absolute address (EQU / AT)
+	AtBank     uint8        `json:",omitempty"` // bits 16-23 of At (eZ80 ADL addresses above 64 KB)
 	Storage    StorageClass // how the global's data is stored; default StorageNormal
 
 	// VtableSyms holds function names for vtable globals (ObjC dynamic dispatch).

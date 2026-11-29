@@ -291,3 +291,25 @@ func (g *z80cg) adlStorePointerUpper(dst string) {
 	g.emit("    POP AF")
 	g.invalidate(dst)
 }
+
+// wordImm is the immediate of a pair-width constant: its low 16 bits, or in
+// ADL all 24 bits of a pointer constant (an address above 64 KB).
+func (g *z80cg) wordImm(ty Ty, v int64) int64 {
+	if g.adl && ty != nil && IsPointer(ty) {
+		return v & 0xFFFFFF
+	}
+	return v & 0xFFFF
+}
+
+// adlOffsetSigned decides how a pointer-arithmetic offset is widened: from
+// the instruction's recorded source signedness, else the register's type.
+func (g *z80cg) adlOffsetSigned(inst *Inst, off Reg) bool {
+	switch inst.OffsetSign {
+	case OffsetSigned:
+		return true
+	case OffsetUnsigned:
+		return false
+	}
+	info, ok := g.regInfo[off]
+	return ok && info.Ty != nil && IsSigned(info.Ty)
+}

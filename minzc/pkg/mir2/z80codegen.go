@@ -518,7 +518,11 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 			// LD A,(nn), LD HL,nn, indexed (sym + off) and pointers taken
 			// from it — then resolves to the fixed address.
 			if g.At != nil {
-				fmt.Fprintf(&sb, "%s    EQU  0x%04X\n", sanitized, *g.At)
+				if g.AtBank != 0 {
+					fmt.Fprintf(&sb, "%s    EQU  0x%02X%04X\n", sanitized, g.AtBank, *g.At)
+				} else {
+					fmt.Fprintf(&sb, "%s    EQU  0x%04X\n", sanitized, *g.At)
+				}
 				emitGlobalFieldEQUs(&sb, sanitized, g.Ty)
 				continue
 			}
