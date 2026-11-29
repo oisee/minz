@@ -180,7 +180,7 @@ func Z80SpillLabel(funcName string, r Reg) string {
 // spillWidth returns the byte width of a spilled register (1, 2, or 3 for eZ80).
 func (g *z80cg) spillWidth(r Reg) int {
 	if info, ok := collectRegInfo(g.fn)[r]; ok {
-		return z80SpillBytes(info.Ty)
+		return g.spillBytes(info.Ty)
 	}
 	return 1
 }
@@ -334,10 +334,32 @@ func (g *z80cg) spillSlotWidth(label string) int {
 		// Hand-built codegen contexts (tests) set regInfo without the cache.
 		g.spillWidths = make(map[string]int, len(g.regInfo))
 		for r, info := range g.regInfo {
-			g.spillWidths[g.spillLabel(r)] = z80SpillBytes(info.Ty)
+			g.spillWidths[g.spillLabel(r)] = g.spillBytes(info.Ty)
 		}
 	}
 	return g.spillWidths[label]
+}
+
+// adlHomeWidth is spillSlotWidth extended to the spill homes of other
+// functions (a call argument stored into a callee's memory parameter), so an
+// ADL store knows whether its target is a whole 3-byte pair home. Zero for
+// label+offset and unknown labels.
+func (g *z80cg) adlHomeWidth(label string) int {
+	if w := g.spillSlotWidth(label); w != 0 {
+		return w
+	}
+	if g.mod == nil || !strings.HasPrefix(label, "_spill_") || strings.ContainsAny(label, "+-") {
+		return 0
+	}
+	if g.foreignHomes == nil {
+		g.foreignHomes = map[string]int{}
+		for _, f := range g.mod.Funcs {
+			for r, info := range collectRegInfo(f) {
+				g.foreignHomes[Z80SpillLabel(f.Name, r)] = g.spillBytes(info.Ty)
+			}
+		}
+	}
+	return g.foreignHomes[label]
 }
 
 // loadSpill16 loads a spilled value into a register pair for a word-width use.
@@ -371,6 +393,13 @@ func (g *z80cg) storeSpill16(dst, src string) {
 		g.emitTSMCSpill(pair, src)
 	} else {
 		// Z80: only LD (nn),HL is native. DE/BC/SP need ED prefix (supported).
+		if g.adl && g.adlHomeWidth(dst) != 3 {
+			// ADL: a pair-width home is 3 bytes and takes the whole pair;
+			// any other target (label+offset, a word inside a wide home)
+			// gets exactly two bytes.
+			g.emitNativeSpill(dst, 0, 2, true, g.wordStore(dst, src))
+			return
+		}
 		g.emitNativeSpillf(dst, 0, 2, true, "    LD (%s), %s", dst, src)
 	}
 }
@@ -734,9 +763,9 @@ func (g *z80cg) emitMov32(dst, src string) {
 		return
 	}
 	if isSpill(dst) && isPairReg(src) {
-		g.emitf("    LD (%s), %s", dst, src)
+		g.emit(g.wordStore(dst, src))
 		g.emit("    EXX")
-		g.emitf("    LD (%s+2), %s", dst, src)
+		g.emit(g.wordStore(dst+"+2", src))
 		g.emit("    EXX")
 		return
 	}
@@ -851,6 +880,17 @@ func (g *z80cg) emitMov(dst, src string, widthBits int) {
 	// 32-bit DWord move via PUSH/EXX sequence.
 	if widthBits == 32 {
 		g.emitMov32(dst, src)
+		return
+	}
+
+	// ADL: a pair may hold a 24-bit value (pointer); byte moves copy bits
+	// 0-15 only. Every pair-to-pair copy moves all 24 bits (ADR 0054 §3),
+	// which is also correct for narrower values (their bits 16-23 are
+	// unspecified). PUSH/POP keep the flags.
+	if g.adl && isWholePair(dst) && isWholePair(src) {
+		g.emitf("    PUSH %s", src)
+		g.emitf("    POP %s", dst)
+		g.setCopy(dst, src)
 		return
 	}
 
@@ -987,6 +1027,15 @@ func (g *z80cg) emitMov(dst, src string, widthBits int) {
 	}
 	// Track the copy alias so downstream redundant moves can be suppressed.
 	g.setCopy(dst, src)
+}
+
+// isWholePair reports a register pair that PUSH/POP can move as a unit.
+func isWholePair(r string) bool {
+	switch r {
+	case "BC", "DE", "HL", "IX", "IY":
+		return true
+	}
+	return false
 }
 
 // inferTyFromAlloc guesses the type of a virtual register from its allocated

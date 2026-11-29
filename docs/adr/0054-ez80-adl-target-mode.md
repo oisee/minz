@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted; implementation staged. Date: 2026-11-29. Stage 2 of native eZ80
+Accepted; implementation staged. Date: 2026-11-29 (revised the same day:
+`.SIL` stores, see §3). Stage 2 of native eZ80
 support (stage 1: the eZ80 assembler, disassembler, `pkg/ez80emu` and the Agon
 harness). This record lists the rules as implemented and, per rule, how far the
 emitter audit has got; the "Audit" section is the ledger and is updated with
@@ -35,23 +36,43 @@ allocator contracts and every Z80 correctness fix since, and is not used here.
 3. **Upper-byte rule.** A pair holding a value of 16 bits or less has
    unspecified bits 16-23; a pair holding a 24-bit value has all 24 bits
    significant. Consequences:
-   - a 16-bit `ADD/ADC/SBC HL,rr` (and `ADD IX/IY,rr`) whose flags or carry are
-     consumed uses the `.S` suffix (assembled `.SIL` in ADL: 16-bit data, the
-     instruction stream stays 24-bit). `pkg/ez80emu` clears bits 16-23 of a
-     `.S` result, as both reference emulators do; UM0077 p.11 calls them
-     undefined, so the emitter treats them as unspecified;
+   - word `ADD/ADC/SBC HL,rr` and `ADD IX/IY,rr` (rr not SP) use the `.S`
+     suffix (assembled `.SIL`: 16-bit data; register-only, so the MBASE rule
+     of `.SIL` memory writes does not arise), unless the instruction being
+     emitted computes an address (`z80cg.addrMode`: a pointer-typed result
+     or operand, or the address of a load or store, `z80AddressInst`). The
+     rewrite is applied in `z80cg.emit` (`adlShortWordArith`), so every
+     emission site, including compares, carry chains and runtime helpers
+     emitted through `emit`, gets it. Decided: all non-address word
+     arithmetic is 16-bit, not only arithmetic whose flags are consumed —
+     the low 16 bits are the same either way and no flag-liveness proof is
+     needed. `pkg/ez80emu` clears bits 16-23 of a `.S` result, as both
+     reference emulators do; UM0077 p.11 calls them undefined, so the
+     emitter treats them as unspecified. `pkg/z80effects` reads `ADD.S`,
+     `ADC.S`, `SBC.S` as the Z80 instructions;
    - a narrow value that becomes part of a 24-bit one is zero- or
-     sign-extended at that point (`OR A / SBC HL,HL` clears all 24 bits);
-   - a 24-bit value moves between pairs as 24 bits (`PUSH`/`POP`, `EX DE,HL`,
-     `LEA`); a copy by halves (`LD H,D / LD L,E`) moves 16 bits only. The
-     assembler's fake `LD rr,rr'` is refused in eZ80 mode, so no emitter site
-     can produce a silent half copy;
-   - a 16-bit store writes exactly two bytes: `LD.S (nn),rr` (`.SIL`), not
-     `LD (nn),rr`, which writes three in ADL (decided differently from the
-     brief's "store by bytes": `.SIL` is one instruction with one extra prefix
-     byte and the same two-byte effect, checked in `pkg/ez80emu` and UM0077
-     `LD (Mmn),HL` with `.SIL`). A 16-bit load may read three bytes; the upper
-     byte is then unspecified. A 24-bit value is loaded and stored as 3 bytes;
+     sign-extended at that point (`OR A / SBC HL,HL` clears all 24 bits).
+     Implemented so far for the offset of a pointer add
+     (`emitADLExtendPair`, zero or sign by the offset's type; the fused
+     pointer-add forms are off in ADL so only the generic form is used);
+   - a 24-bit value moves between pairs as 24 bits; a copy by halves
+     (`LD H,D / LD L,E`) moves 16 bits only. Decided: in ADL *every*
+     pair-to-pair copy (`emitMov`, parallel copies, call results) is
+     `PUSH src / POP dst`, whatever the value's width. That is correct for
+     narrow values too (their bits 16-23 are unspecified) and needs no type
+     at the copy site; the cost (PUSH+POP vs two `LD r,r'`) is for the next
+     stage to measure. The assembler's fake `LD rr,rr'` is refused in eZ80
+     mode, so no site can produce a silent half copy;
+   - a 16-bit store writes exactly two bytes. `LD (nn),rr` writes three in
+     ADL, and the `.S`-suffixed form is no substitute: `LD.SIL (Mmn),rr`
+     writes to {MBASE, mn[15:0]} (UM0077 "Risks with Using the .SIL Suffix",
+     p.21-22; `pkg/ez80emu` does the same, and a first attempt with it
+     stored into bank 0). So a 16-bit store to a global goes by bytes
+     through A, inside `PUSH AF`/`POP AF` (`z80cg.wordStore`). A 16-bit
+     load may read three bytes; the upper byte is then unspecified. Spill
+     homes of pair-width values are 3 bytes in ADL, so a whole pair is
+     stored and reloaded with `LD (nn),rr` / `LD rr,(nn)`: this keeps a
+     24-bit value without knowing the vreg's type;
    - `PUSH`/`POP`/`CALL`/`RET` move 3 bytes: every SP-relative offset, frame
      size and stack-argument position counts 3 bytes per stack slot.
 
@@ -98,16 +119,21 @@ every site of the class, with a native test), *open* (not yet audited).
 
 | Class | Sites | ADL behaviour | Status |
 |---|---|---|---|
-| SP-relative offsets, frames, stack arguments | see ledger | 3 bytes per slot | open |
-| 16-bit stores `LD (nn),rr` | see ledger | `LD.S (nn),rr` | open |
-| 16-bit flag-consuming `ADD/ADC/SBC HL` | see ledger | `.S` | open |
-| extensions into 24-bit values | see ledger | explicit | open |
-| pair copies of 24-bit values | see ledger | 24-bit moves | open |
+| SP-relative offsets into pushed registers | `z80codegen_inst.go` OpAlloca; `z80codegen_call.go` call-result snapshot (IX image); `z80codegen_cmp.go` genCmp32; `z80codegen_wide_muldiv.go` genWideArithmetic | `stackSlot()` = 3 bytes per slot, layout low/high/upper; pair results copied 3 bytes, reloaded with `LD rr,(IX+d)` | done |
+| local frame release `INC SP` × n | `z80codegen_frame.go` | n is in bytes of the frame, not slots | unchanged, correct |
+| caller-side spill save around calls | `z80codegen_call_spill.go` push/popCallSpillHomes | chunks of one slot (3 bytes) | done |
+| spill homes | `z80codegen_spill.go` `spillBytes`; slot definitions in `z80codegen.go` | pair-width homes 3 bytes, whole-pair `LD (nn),rr` | done |
+| 16-bit stores to globals / inside wide homes | `z80codegen_inst.go` u16 direct store; `z80codegen_move.go` emitMov32, storeSpill16; `z80codegen_spill.go` genWideSpills | `wordStore`: two byte stores through A | done |
+| SMC immediate (`@smc` slot) | `z80codegen_inst.go` OpPatchSlot | `EQU $-3` for a word slot (3-byte immediate) | done |
+| TSMC tunnels | `z80codegen.go` (scanTSMCSpillPairs) | off | done |
+| word ADD/ADC/SBC (compares, carries, arithmetic) | every site, via `z80cg.emit` | `.S` unless addrMode | done |
+| pair copies | `z80codegen_move.go` emitMov; `z80codegen_copy.go` parallel-copy moves | PUSH/POP | done (byte-granular resolution of mixed pair/half shuffles still copies halves: open) |
+| index into pointer add | `z80codegen_inst.go` OpPtrAdd generic form | extend offset (zero/sign) | done |
+| other address arithmetic with a variable narrow operand (fused loop patterns in `z80codegen_patterns.go`, `ptrAddFolds`) | — | — | open |
 | pointer type in frontends (C, Nanz) | — | 24-bit | open |
-| immediates `LD rr,-n` | see ledger | — | open |
-| 32-bit return / wide paths | see ledger | — | open |
-| runtime helpers | see ledger | — | open |
-| TSMC tunnels | `tsmc_spill.go` | off | open |
+| immediates `LD rr,-n` | — | 24-bit immediate is the sign extension: right for addresses, and a narrow value's upper byte is unspecified | no change needed |
+| 32-bit return / wide paths | `z80codegen_wide*.go` | halves are 16-bit values (.S) | partly audited |
+| runtime helpers | `z80codegen.go` tail, `*_runtime*.go` | the ez80 target uses none of the CP/M / Agon-Z80 runtimes; __mul8 is byte-only | open for the rest |
 
 ## Consequences
 

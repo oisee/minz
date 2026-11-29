@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/minz/minzc/pkg/asmutil"
@@ -466,6 +467,9 @@ func EZ80AssertEach(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, body s
 		}
 		if err := machine.call(boot); err != nil {
 			return fmt.Errorf("line %d: assert %q [ez80]: run: %w", a.Line, a.Source, err)
+		}
+		if os.Getenv("EZ80_ASSERT_DEBUG") != "" {
+			fmt.Fprintf(os.Stderr, "[ez80-assert] line %d bootstrap:\n%s[ez80-assert] after call: %s HL'=%06X DE'=%06X BC'=%06X\n", a.Line, boot, machine.cpu, machine.cpu.HL_, machine.cpu.DE_, machine.cpu.BC_)
 		}
 		return checkEZ80AssertResult(machine.cpu, a, mf, hirFuncs)
 	}

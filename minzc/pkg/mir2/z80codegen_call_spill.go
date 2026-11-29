@@ -35,7 +35,7 @@ func (g *z80cg) callerSaveSpillHomes(inst *Inst) []callSpillHome {
 		if !ok || g.loc(r) != g.spillLabel(r) || g.isTSMCSpill(r) {
 			continue
 		}
-		width := z80SpillBytes(info.Ty)
+		width := g.spillBytes(info.Ty)
 		if width != 1 && width != 2 && width != 3 && width != 4 {
 			g.err = fmt.Errorf("caller spill save: unsupported width %d for r%d", width, r)
 			continue
@@ -49,14 +49,19 @@ func (g *z80cg) pushCallSpillHomes(homes []callSpillHome) {
 	for _, h := range homes {
 		g.beginNativeCallSpill(h, "save")
 		// Snapshot each word independently without changing HL or either shadow bank.
-		for offset := 0; offset < h.width; offset += 2 {
+		// A word is one stack slot: 2 bytes, 3 in ADL (LD HL,(nn) reads 3).
+		chunk := g.stackSlot()
+		for offset := 0; offset < h.width; offset += chunk {
 			g.emit("    PUSH HL")
-			width := min(2, h.width-offset)
+			width := min(chunk, h.width-offset)
 			symbol := h.symbol
 			if offset != 0 {
 				symbol += fmt.Sprintf("+%d", offset)
 			}
-			if width == 2 {
+			if width == chunk {
+				g.emitNativeSpill(h.symbol, offset, width, false, fmt.Sprintf("    LD HL, (%s)", symbol))
+			} else if width == 2 {
+				// ADL: a 3-byte load; bits 16-23 are not restored below.
 				g.emitNativeSpill(h.symbol, offset, 2, false, fmt.Sprintf("    LD HL, (%s)", symbol))
 			} else {
 				g.emit("    PUSH AF")
@@ -74,15 +79,19 @@ func (g *z80cg) popCallSpillHomes(homes []callSpillHome) {
 	for i := len(homes) - 1; i >= 0; i-- {
 		h := homes[i]
 		g.beginNativeCallSpill(h, "restore")
-		for offset := ((h.width - 1) / 2) * 2; offset >= 0; offset -= 2 {
+		chunk := g.stackSlot()
+		for offset := ((h.width - 1) / chunk) * chunk; offset >= 0; offset -= chunk {
 			g.emit("    EX (SP), HL")
-			width := min(2, h.width-offset)
+			width := min(chunk, h.width-offset)
 			symbol := h.symbol
 			if offset != 0 {
 				symbol += fmt.Sprintf("+%d", offset)
 			}
-			if width == 2 {
-				g.emitNativeSpill(h.symbol, offset, 2, true, fmt.Sprintf("    LD (%s), HL", symbol))
+			if width == chunk {
+				g.emitNativeSpill(h.symbol, offset, width, true, fmt.Sprintf("    LD (%s), HL", symbol))
+			} else if width == 2 {
+				// ADL: exactly two bytes (LD (nn),HL would write three).
+				g.emitNativeSpill(h.symbol, offset, 2, true, g.wordStore(symbol, "HL"))
 			} else {
 				g.emit("    PUSH AF")
 				g.emit("    LD A, L")

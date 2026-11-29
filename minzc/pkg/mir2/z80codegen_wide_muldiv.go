@@ -9,7 +9,13 @@ import "fmt"
 // scratch pair, and recursive calls can execute the same emitted kernel.
 func (g *z80cg) genWideArithmetic(inst *Inst) {
 	const workBytes = 16
-	saved := map[string][2]int{"HL": {24, 18}, "DE": {26, 20}, "BC": {28, 22}}
+	// workBytes of scratch are reserved by PUSH AF; above them IX, then the
+	// alternate and main pairs pushed below. The k-th push from the top sits
+	// at slot*k, low byte first.
+	slot := g.stackSlot()
+	workPushes := (workBytes + slot - 1) / slot
+	at := func(k int) int { return slot * (workPushes + k) }
+	saved := map[string][2]int{"HL": {at(4), at(1)}, "DE": {at(5), at(2)}, "BC": {at(6), at(3)}}
 	g.comment("wide arithmetic: 16-byte private workspace, 16-byte register save")
 	for _, p := range []string{"AF", "BC", "DE", "HL"} {
 		g.emitf("    PUSH %s", p)
@@ -20,7 +26,7 @@ func (g *z80cg) genWideArithmetic(inst *Inst) {
 	}
 	g.emit("    EXX")
 	g.emit("    PUSH IX")
-	for i := 0; i < workBytes/2; i++ {
+	for i := 0; i < workPushes; i++ {
 		g.emit("    PUSH AF")
 	}
 	g.emit("    LD IX, 0")
@@ -196,7 +202,7 @@ func (g *z80cg) genWideArithmetic(inst *Inst) {
 	} else {
 		panic(fmt.Sprintf("wide arithmetic destination has non-wide location %s", dst))
 	}
-	for i := 0; i < workBytes/2; i++ {
+	for i := 0; i < workPushes; i++ {
 		g.emit("    POP AF")
 	}
 	g.emit("    POP IX")

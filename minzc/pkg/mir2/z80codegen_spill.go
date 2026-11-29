@@ -19,6 +19,18 @@ func z80SpillBytes(ty Ty) int {
 	return 2
 }
 
+// spillBytes is the byte width of a vreg's spill home. In ADL a pair-width
+// home is 3 bytes: a pair is stored and reloaded whole (LD (nn),rr and
+// LD rr,(nn) move 24 bits), so the home keeps a 24-bit value and never
+// lends its third byte to a neighbour (ADR 0054).
+func (g *z80cg) spillBytes(ty Ty) int {
+	n := z80SpillBytes(ty)
+	if g.adl && n == 2 {
+		return 3
+	}
+	return n
+}
+
 // z80ValueWidth describes the register representation, rather than object
 // layout. HIR lowers struct/array values to addresses; even a one-byte object
 // therefore needs a full 16-bit address in copies, calls and spill homes.
@@ -90,12 +102,12 @@ func (g *z80cg) genWideSpills(inst *Inst) bool {
 	g.genInst(inst)
 	if label, ok := labels[inst.Dst]; ok {
 		pair := g.loc(inst.Dst)
-		g.emitf("    LD (%s), %s", label, pair)
+		g.emit(g.wordStore(label, pair))
 		g.emit("    EXX")
 		if info[inst.Dst].Ty.Width() == 24 {
 			g.emitLD8(label+"+2", lowByte(pair))
 		} else {
-			g.emitf("    LD (%s+2), %s", label, pair)
+			g.emit(g.wordStore(label+"+2", pair))
 		}
 		g.emit("    EXX")
 	}

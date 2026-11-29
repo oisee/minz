@@ -256,6 +256,13 @@ func Instruction(line string) Effect {
 	}
 	fields := strings.Fields(line)
 	op := strings.ToUpper(fields[0])
+	// eZ80 ADL code uses 16-bit word arithmetic with the .S suffix (ADR 0054);
+	// between registers its register and flag effects are those of the Z80
+	// instruction.
+	switch op {
+	case "ADD.S", "ADC.S", "SBC.S":
+		op = strings.TrimSuffix(op, ".S")
+	}
 	rest := strings.TrimSpace(line[len(fields[0]):])
 	var args []string
 	if rest != "" {

@@ -476,7 +476,10 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 			funcAsm = relaxed
 			errs = opt.validation.validate(funcAsm)
 		}
-		if len(errs) > 0 && opt.ValidationLog != nil {
+		if opt.ADL {
+			// The Z80 validator does not know eZ80 forms (LD.S, LD rr,(IX+d));
+			// the strict eZ80 assembler validates ADL output instead.
+		} else if len(errs) > 0 && opt.ValidationLog != nil {
 			*opt.ValidationLog = append(*opt.ValidationLog, z80validate.FormatErrors(f.Name, errs))
 		} else if len(errs) > 0 {
 			z80validate.LogErrors(f.Name, errs)
@@ -765,6 +768,13 @@ func (c *validationCache) validate(asm string) []z80validate.Error {
 
 type z80cg struct {
 	adl                                   bool // eZ80 ADL mode (ADR 0054)
+	// addrMode is set while an instruction that computes an address (a
+	// pointer-typed value, or the address of a load/store) is emitted. Only
+	// then does ADL word arithmetic stay 24-bit; otherwise it is 16-bit
+	// (adlShortWordArith).
+	addrMode bool
+	// foreignHomes caches the spill-home widths of every function (ADL).
+	foreignHomes map[string]int
 	functionOptions                       Z80FunctionOptions
 	optimizeForSize                       bool
 	cpmGlobalStores                       map[*Inst]*Global
@@ -1086,6 +1096,9 @@ func (g *z80cg) emitInlineAsm(s string) {
 			}
 		}
 	}
+	if g.adl && !g.addrMode {
+		s = adlShortWordArith(s)
+	}
 	g.sb.WriteString(s)
 	g.sb.WriteByte('\n')
 }
@@ -1350,7 +1363,7 @@ func (g *z80cg) genFunc(f *Func) {
 	g.regInfo = collectRegInfo(f)
 	g.spillWidths = make(map[string]int, len(g.regInfo))
 	for r, info := range g.regInfo {
-		g.spillWidths[g.spillLabel(r)] = z80SpillBytes(info.Ty)
+		g.spillWidths[g.spillLabel(r)] = g.spillBytes(info.Ty)
 	}
 	g.cmpSwapped = make(map[Reg]bool)
 	g.cmpBranchCC = make(map[Reg]string)
@@ -1380,7 +1393,8 @@ func (g *z80cg) genFunc(f *Func) {
 	}
 	// TSMC spill: scan for spill-reload pairs in non-recursive functions.
 	g.tsmcPairs = nil
-	if !isRecursive(f) && g.runtime != Z80RuntimeCPM {
+	// TSMC tunnels are off in ADL (ADR 0054 §4).
+	if !isRecursive(f) && g.runtime != Z80RuntimeCPM && !g.adl {
 		g.tsmcPairs = scanTSMCSpillPairs(f, g.ar)
 	}
 	g.holdsPhys = make(map[string]string)
@@ -1533,7 +1547,7 @@ func (g *z80cg) genFunc(f *Func) {
 			}
 			w := 1
 			if info, ok := regInfo[r]; ok {
-				w = z80SpillBytes(info.Ty)
+				w = g.spillBytes(info.Ty)
 			}
 			slabel := g.spillLabel(r)
 			emittedSpills[slabel] = true
@@ -1582,7 +1596,7 @@ func (g *z80cg) genFunc(f *Func) {
 			var r int
 			if _, err := fmt.Sscanf(slabel[len(prefix):], "%d", &r); err == nil {
 				if info, ok := regInfo[Reg(r)]; ok {
-					w = z80SpillBytes(info.Ty)
+					w = g.spillBytes(info.Ty)
 				}
 			}
 			g.emitf("%s: DB %s", slabel, strings.TrimSuffix(strings.Repeat("0, ", w), ", "))

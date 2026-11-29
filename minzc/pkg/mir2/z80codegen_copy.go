@@ -537,7 +537,7 @@ func (g *z80cg) emitParallelCopy(copies []parallelCopy) {
 			}
 		} else if isSpill(c.dstName) {
 			g.emit("    EX AF, AF'")
-			for i := 0; i < z80SpillBytes(c.ty); i++ {
+			for i := 0; i < g.spillBytes(c.ty); i++ {
 				g.emitf("    LD A, %d", (c.immVal>>(8*i))&0xFF)
 				addr := c.dstName
 				if i > 0 {
@@ -700,7 +700,8 @@ func (g *z80cg) emitSingleCopy(src, dst string, ty Ty) {
 		loS := lowByte(src)
 		// DD/FD prefix conflict: LD H,IXH / LD L,IXL encode as NOPs.
 		// IX↔HL copies must use PUSH/POP or route through A.
-		if (isIXY(src) && dst == "HL") || (isIXY(dst) && src == "HL") {
+		// ADL: every pair copy moves 24 bits (ADR 0054 §3).
+		if g.adl && isWholePair(src) && isWholePair(dst) || (isIXY(src) && dst == "HL") || (isIXY(dst) && src == "HL") {
 			g.emitf("    PUSH %s", src)
 			g.emitf("    POP %s", dst)
 		} else if (isIXYReg(hiS) && (hi == "H" || hi == "L")) ||

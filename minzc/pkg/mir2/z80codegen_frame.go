@@ -2,6 +2,9 @@ package mir2
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
+
 	"github.com/minz/minzc/pkg/z80effects"
 )
 
@@ -70,6 +73,92 @@ func nativeAllocaDepths(f *Func) (map[string]int, bool, error) {
 		}
 	}
 	return depths, true, nil
+}
+
+// stackSlot is the number of bytes one PUSH/POP/CALL/RET moves: 2 on the
+// Z80, 3 in eZ80 ADL mode (ADR 0054). Every SP-relative offset into pushed
+// registers is a multiple of it; within a slot the bytes are low, high and
+// (ADL) upper.
+func (g *z80cg) stackSlot() int {
+	if g.adl {
+		return 3
+	}
+	return 2
+}
+
+// wordStore stores a value of 16 bits or less from pair to addr: exactly two
+// bytes. In ADL a plain LD (nn),rr stores three, and the .S-suffixed form is
+// no substitute: LD.SIL (Mmn),rr writes to {MBASE, mn[15:0]} (UM0077 "Risks
+// with Using the .SIL Suffix"; pkg/ez80emu does the same). So ADL stores by
+// bytes through A, keeping A and the flags.
+func (g *z80cg) wordStore(addr, pair string) string {
+	if g.adl {
+		return fmt.Sprintf("    PUSH AF\n    LD A, %s\n    LD (%s), A\n    LD A, %s\n    LD (%s+1), A\n    POP AF",
+			lowByte(pair), addr, highByte(pair), addr)
+	}
+	return fmt.Sprintf("    LD (%s), %s", addr, pair)
+}
+
+// adlWordArith matches a word ADD/ADC/SBC between pairs (not SP).
+var adlWordArith = regexp.MustCompile(`(?m)^(\s*)(ADD|ADC|SBC)(\s+)(HL|IX|IY)(\s*,\s*)(BC|DE|HL|IX|IY)\b`)
+
+// adlShortWordArith gives every word ADD/ADC/SBC between pairs the .S suffix
+// (ADR 0054 §3): the operation, its carry and its flags are those of the
+// 16-bit values the Z80 code means, whatever bits 16-23 of the operands
+// hold. Register-only, so .SIL's MBASE rule for memory writes never applies.
+// Address arithmetic (z80cg.addrMode) and ADD rr,SP stay 24-bit.
+func adlShortWordArith(s string) string {
+	if !strings.Contains(s, "ADD") && !strings.Contains(s, "ADC") && !strings.Contains(s, "SBC") {
+		return s
+	}
+	return adlWordArith.ReplaceAllString(s, "${1}${2}.S${3}${4}${5}${6}")
+}
+
+// z80AddressInst reports an instruction whose word arithmetic computes an
+// address: a pointer-typed result or operand, or the effective address of a
+// load or store.
+func z80AddressInst(inst *Inst) bool {
+	switch inst.Op {
+	case OpLoad, OpStore, OpAddrOf, OpAlloca, OpField, OpPtrAdd, OpPtrBump:
+		return true
+	}
+	return IsPointer(inst.Ty) || inst.SrcTy != nil && IsPointer(inst.SrcTy)
+}
+
+// emitADLExtendPair makes bits 16-23 of pair (BC or DE) the zero or sign
+// extension of its 16-bit value, keeping every other register (flags are
+// clobbered). ADL only; the pair's 16-bit value is unchanged.
+//
+//	PUSH HL / OR A / SBC HL,HL        HL = 0 (24-bit)
+//	[BIT 7,hi / JR Z,l / DEC HL / l:] HL = 0 or $FFFFFF for a signed value
+//	LD H,hi / LD L,lo                 HL = extended value
+//	EX DE,HL  (or PUSH HL / POP BC) / POP HL
+func (g *z80cg) emitADLExtendPair(pair string, signed bool) {
+	saved := g.addrMode
+	g.addrMode = true // SBC HL,HL must clear all 24 bits
+	defer func() { g.addrMode = saved }()
+	hi, lo := highByte(pair), lowByte(pair)
+	g.emit("    PUSH HL")
+	g.emit("    OR A")
+	g.emit("    SBC HL, HL") // in addrMode: 24-bit
+	if signed {
+		g.trampIdx++
+		l := fmt.Sprintf(".adl_sext_%d", g.trampIdx)
+		g.emitf("    BIT 7, %s", hi)
+		g.emitf("    JR Z, %s", l)
+		g.emit("    DEC HL")
+		g.emit(l + ":")
+	}
+	g.emitf("    LD H, %s", hi)
+	g.emitf("    LD L, %s", lo)
+	if pair == "DE" {
+		g.emit("    EX DE, HL")
+	} else {
+		g.emit("    PUSH HL")
+		g.emitf("    POP %s", pair)
+	}
+	g.emit("    POP HL")
+	g.invalidate(pair)
 }
 
 // INC SP preserves all return registers and comparison flags. Allocation
