@@ -374,6 +374,11 @@ func (a *Assembler) ValidateMemoryLayout() error {
 	// Check if code fits in available memory
 	codeEnd := a.origin + len(a.output)
 	memoryLimit := layout.RAMStart + layout.RAMSize
+	// eZ80 code has a 24-bit address space; the generic flat binary may sit
+	// anywhere in it.
+	if a.usedEZ80 && a.target == targetRegistry[TargetGeneric] {
+		memoryLimit = 1 << 24
+	}
 
 	if codeEnd > memoryLimit {
 		return fmt.Errorf("code exceeds available RAM (ends at $%06X, limit $%06X)",
@@ -675,7 +680,7 @@ func generateAgonBin(result *Result) ([]byte, error) {
 	offset := 0
 	for _, line := range result.Listing {
 		if line.Address != agonCodeOrigin+offset {
-			return nil, fmt.Errorf("cannot package Agon MOS: requires contiguous code at $%06X: line %d assembled at $%06X, expected $%06X", agonCodeOrigin, line.LineNumber, line.Address, agonCodeOrigin+offset)
+			return nil, fmt.Errorf("cannot package Agon MOS: requires contiguous code at $%06X: line %d assembled at $%06X, expected $%06X; a MOS executable is one block loaded at $040000, so keep the data after the code (or reserve the gap with DS), or assemble the separate block with -t generic -f bin at its own ORG and load it there", agonCodeOrigin, line.LineNumber, line.Address, agonCodeOrigin+offset)
 		}
 		offset += len(line.Bytes)
 	}

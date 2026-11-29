@@ -45,7 +45,9 @@ type Assembler struct {
 	CPUMode           CPUMode          // CPU mode: Z80, eZ80 Z80-mode, or eZ80 ADL-mode
 
 	// Internal state
-	instructionSuffix byte // Per-instruction operand-width override; never changes persistent ADL.
+	instructionSuffix byte    // Per-instruction operand-width override; never changes persistent ADL.
+	passStartMode     CPUMode // CPU mode every pass starts in (.ASSUME changes it within a pass)
+	usedEZ80          bool    // some line was assembled in an eZ80 mode
 	pass              int
 	currentAddr       int
 	origin            int
@@ -275,6 +277,7 @@ type Result struct {
 	Listing    []ListingLine
 	Errors     []AssemblerError
 	Warnings   []string
+	EZ80       bool // assembled (at least partly) for the eZ80: addresses are 24-bit
 }
 
 // ListingLine represents a line in the assembly listing
@@ -454,6 +457,8 @@ func (a *Assembler) AssembleFile(filename string) (*Result, error) {
 func (a *Assembler) AssembleString(source string) (*Result, error) {
 	// Reset state
 	a.reset()
+	a.passStartMode = a.CPUMode
+	a.usedEZ80 = a.IsEZ80()
 
 	// Parse source into lines
 	lines, err := ParseSource(source)
@@ -575,6 +580,7 @@ func (a *Assembler) AssembleString(source string) (*Result, error) {
 		Symbols:    make(map[string]int),
 		Listing:    make([]ListingLine, 0),
 		Errors:     a.errors,
+		EZ80:       a.usedEZ80,
 	}
 
 	// Copy symbols
@@ -636,6 +642,9 @@ func (a *Assembler) reset() {
 // (errors of earlier passes are discarded: see AssembleString).
 func (a *Assembler) performPass() {
 	a.currentAddr = a.origin
+	// .ASSUME ADL=n switches the mode for the lines after it; every pass
+	// must start in the mode the first pass started in.
+	a.CPUMode = a.passStartMode
 	a.errors = nil
 	a.firstPassErr = nil
 	a.passDefined = map[string]bool{}
@@ -700,6 +709,14 @@ func (a *Assembler) processLine(line *Line) error {
 	// Handle other directives
 	if line.Directive != "" {
 		return a.processDirective(line)
+	}
+
+	// eZ80 sources (agon-ez80asm, ZDS) also write directives with a dot:
+	// .ORG, .DB, .DW, .DL, .DS, .ALIGN, ...
+	if line.Mnemonic != "" && a.IsEZ80() && strings.HasPrefix(line.Mnemonic, ".") && isDirective(line.Mnemonic[1:]) && strings.ToUpper(line.Mnemonic[1:]) != "EQU" {
+		d := *line
+		d.Directive, d.Mnemonic = strings.ToUpper(line.Mnemonic[1:]), ""
+		return a.processDirective(&d)
 	}
 
 	// Handle instruction

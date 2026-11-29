@@ -197,3 +197,32 @@ minzc program.minz -t agon --asm=ez80asm
 - [eZ80 CPU User Manual](https://www.zilog.com/docs/um0077.pdf) - Official documentation
 - [agon-ez80asm](https://github.com/AgonPlatform/agon-ez80asm) - MIT License reference
 - `minzc/pkg/z80asm/ez80_instructions.md` - Extracted opcode reference
+
+## Accepted eZ80 syntax in MZA (2026-11-28)
+
+Applies in eZ80 modes only (`-t agon`, `-t agon-z80`, or after `.ASSUME ADL=1` / `ADL=0`);
+Z80 targets are unchanged. Implementation: `minzc/pkg/z80asm/ez80_encoder.go`, which encodes
+from the eZ80 core's decode table (`minzc/pkg/ez80emu/testdata/decode_table.txt`); §4/§5 above
+describe the earlier pattern-table design.
+
+- **Mnemonics**: the UM0077 spelling of every decode-table slot, case-insensitive
+  (`LD BC,(IX+d)`, `LD (HL),IY`, `LEA IY,IX+d`, `TST A,(HL)`, `LD MB,A`, `LD I,HL`, `IN B,(BC)`).
+  Also accepted: one-operand ALU/TST forms (`SUB B`, `TST n`), `IN r,(C)` / `OUT (C),r`,
+  `EX AF,AF`, `[...]` for `(...)`, `(IX)` for `(IX+0)`, expressions as displacements.
+- **Suffixes**: `.SIS .LIS .SIL .LIL` and the partial `.S .L .IS .IL`, completed by UM0077
+  Table 11: ADL=0: `.S`→`.SIS`, `.L`→`.LIS`, `.IS`→`.SIS`, `.IL`→`.SIL`; ADL=1: `.S`→`.SIL`,
+  `.L`→`.LIL`, `.IS`→`.LIS`, `.IL`→`.LIL`. `.IS`/`.IL` set the immediate width (2/3 bytes).
+  Allowed per instruction: none on register-only, I/O, `JR`, `DJNZ`, `EX DE,HL`, `MLT rr`,
+  `LD A,I`-style forms; only `.SIS`/`.LIL` on `JP Mmn` / `JP cc,Mmn` (Table 15); only `.LIS`/`.LIL`
+  on `RET`, `RET cc`, `RETI`, `RETN` (Tables 18–20); all four on everything else that uses memory,
+  wide registers, `Mmn`, block transfers, `CALL`, `JP (rr)`, `RST`.
+- **Numbers**: `$FF`, `0xFF`, `#FF`, `0FFh` (leading digit), `%1010`, `0b1010`, decimal, `'c'`.
+- **Directives**: `.ASSUME ADL=0|1` (also `ASSUME`), `ORG`/`.ORG`, `DB`, `DW` (always 16-bit),
+  `DL` / `DW24` (24-bit), `DS`, `ALIGN`, each also with a leading dot.
+- **Refused, with the reason**: opcodes the eZ80 traps on (`SLL`, `IN F,(C)`, `OUT (C),0`, ...),
+  `LD B,B` / `LD C,C` / `LD D,D` / `LD E,E` (bytes 40/49/52/5B are suffixes), a suffix the
+  instruction does not take, values that do not fit (n: −128..255, d: −128..127, Mmn: 16 or 24 bits;
+  negative values sign-extend to the operand width, so `LD DE,-2` is `FE FF FF` in ADL and
+  `FE FF` under `.SIS`), `JR`/`DJNZ` out of range (`JRS` still becomes `JP`), ORG above $FFFFFF.
+- **Addresses**: 24-bit origins are accepted by `-t generic` (flat binary); listing and symbol
+  files print 6 hex digits. The Agon MOS packager still needs one contiguous block from $040045.
