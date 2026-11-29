@@ -277,7 +277,7 @@ func (g *z80cg) genCall(inst *Inst) error {
 	var callerSaveHomes []callSpillHome
 	argsEmitted := false
 	if exact, ok := g.exactCallClobbers(inst, callee, indirect); ok {
-		callerSaveHomes = g.callerSaveSpillHomes(inst)
+		callerSaveHomes = g.callerSaveSpillHomes(inst, callee, indirect)
 		g.pushCallSpillHomes(callerSaveHomes)
 		var argText, marker string
 		callerSavePairs, callerSaveShadowPairs, argText, marker = g.exactCallerSaves(inst, callee, exact)
@@ -299,7 +299,7 @@ func (g *z80cg) genCall(inst *Inst) error {
 		}
 		g.sb.WriteString(argText)
 	} else if inst != g.tailCallInst {
-		callerSaveHomes = g.callerSaveSpillHomes(inst)
+		callerSaveHomes = g.callerSaveSpillHomes(inst, callee, indirect)
 		g.pushCallSpillHomes(callerSaveHomes)
 		callerSavePairs = g.callerSavePairs(inst, callee)
 		liveAfterCall := g.regsLiveAfterInst(inst)
