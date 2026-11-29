@@ -92,7 +92,7 @@ fun w(i: u8) -> u16 {
     var c: u16 = a + 2
     var d: u16 = a + 3
     var p: ^u16 = wbuf
-    p = p + u16(i)
+    p = p.bytes(u16(i))
     wbuf[0] = 0x0101
     p^ = p^ | 0x0200
     a = a + b

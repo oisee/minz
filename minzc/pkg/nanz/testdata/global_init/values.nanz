@@ -27,10 +27,10 @@ global A: [u16; 4] = [10, 20, 30, 40]
 global pg: ^u16 = &G0
 global pg1: ^u16 = &G1
 global pa2: ^u16 = &A[2]
-global pend: ^u8 = &A + 8 - 1
+global pend: ^u8 = (&A).bytes(8 - 1)
 global pf: ^u16 = &pt.y
 global pw: u16 = (&G1) as u16
-global ptrs: [^u16; 3] = [&G0, &A[1], &A + 6]
+global ptrs: [^u16; 3] = [&G0, &A[1], (&A).bytes(6)]
 fun r_w() -> u16 { return w }
 fun r_wrap8() -> u16 { return wrap8 }
 fun same_wrap8() -> bool { let x: u16 = 200 + 100
