@@ -536,6 +536,11 @@ func (a *Assembler) ez80Emit(f *ez80Form, v ez80Values, sfx byte, sfxText string
 	return out, nil
 }
 
+// jrsStickyPass is the first pass whose long JRS decisions are final.
+// Earlier passes decide freely, so layouts that converged before are kept
+// byte for byte.
+const jrsStickyPass = 5
+
 // ez80Relative encodes JR/DJNZ. A JR expanded from the JRS pseudo
 // instruction becomes JP when the target is out of range (or always with
 // --Ospeed), exactly as in Z80 mode; a written JR or DJNZ out of range is an
@@ -548,7 +553,17 @@ func (a *Assembler) ez80Relative(f *ez80Form, target int, out []byte, line *Line
 		if len(f.Ops) == 2 {
 			cond = f.Ops[0] + ","
 		}
-		if a.OptMode == OptSpeed || (a.pass >= 2 && !inRange) {
+		// JR and JP decisions taken from the previous pass's layout can
+		// oscillate (one jump growing brings another into range, which
+		// shrinks and pushes the first out again). From jrsStickyPass on a
+		// jump that was long stays long, so the layout only grows.
+		if a.pass >= jrsStickyPass && !inRange {
+			if a.jrsLong == nil {
+				a.jrsLong = map[*Line]bool{}
+			}
+			a.jrsLong[line] = true
+		}
+		if a.OptMode == OptSpeed || (a.pass >= 2 && !inRange) || a.jrsLong[line] {
 			jp := ez80Forms["JP"]
 			for _, g := range jp {
 				if g.Text == "JP "+cond+"Mmn" {
