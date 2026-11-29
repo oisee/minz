@@ -295,13 +295,32 @@ var p: ^u8              // typed pointer to u8
 var q: ptr              // untyped pointer
 
 let val = p^            // dereference → u8
-let elem = p[3]         // index (equivalent to (p+3)^) → u8
+let elem = p[3]         // index (equivalent to p.step(3)^) → u8
 p[0] = 42               // store through pointer
 
 let addr = &my_global   // address-of
 ```
 
-**Pointer arithmetic** is done at the Z80 level via `LD HL` + `ADD HL,DE`. The programmer does not write offset calculations manually — the compiler emits them from `ptr[i]`.
+**Pointer steps name their unit.** For `p: ^T`, `p[i]` scales `i` by `sizeof(T)`. Moving the pointer itself is written with one of four built-in pointer methods, each compiled inline to the single add it stands for (no call):
+
+| Form | Moves by | Same as |
+|---|---|---|
+| `p.next()` | one element forward | `p.step(1)` |
+| `p.prev()` | one element back | `p.step(-1)` |
+| `p.step(n)` | `n` elements (`n` may be signed) | `&p[n]` |
+| `p.bytes(n)` | `n` bytes; the result keeps the type `^T` | |
+
+They return the new pointer: `p = p.next()`. For a byte pointee (`^u8`, `^i8`, `^bool`, untyped `ptr`) bare `p + n`, `n + p` and `p - n` remain byte steps. For any wider pointee (`^u16`, `^i16`, wider integers, structs, arrays, pointers) bare `p + n` is a compile error, because a C reader expects elements and older Nanz added bytes:
+
+```nanz
+let hp: ^i16 = &table[0]
+let q = hp + 1          // error: pointer arithmetic on ^i16 is ambiguous:
+                        //   write p.step(n) for n elements, p.bytes(n) for n bytes, or index p[n]
+let r = hp.step(1)      // element 1 (2 bytes on)
+let s = hp.bytes(1)     // one byte on, still ^i16
+```
+
+The difference of two pointers, `q - p`, is unchanged and counts bytes. The names `next`, `prev`, `step` and `bytes` are reserved for pointer receivers: a function with one of these names cannot take a pointer as its first parameter. See ADR 0055. C sources keep C pointer arithmetic.
 
 ### 2.7 Structs
 

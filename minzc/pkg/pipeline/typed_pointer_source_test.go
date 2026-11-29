@@ -16,12 +16,12 @@ func TestScalarPointerSourceVMZ80(t *testing.T) {
  return alias[1]
 }`, 0x7856},
 		{"offset", `fun offset(p: ^u16) -> u16 {
- let q = p + u16(2)
+ let q = p.bytes(u16(2))
  return q^
 }`, 0x7856},
 		{"signed", `fun signed(p: ^i16) -> i16 { return p[1] }`, 0x7856},
 		{"relay", `fun identity(p: ^u16) -> ^u16 {
- if p^ == 0 { return p + 2 }
+ if p^ == 0 { return p.next() }
  return p
 }
 fun relay(p: ^u16) -> u16 { return identity(p)[1] }`, 0x7856},

@@ -551,9 +551,17 @@ let val: u8 = p^            // READ: p^ → LD A,(HL) on Z80
 p^ = val xor 0xFF           // WRITE: p^ = ... → LD (HL),A on Z80
 p^ = p^ xor 0xFF            // READ-MODIFY-WRITE: LD A,(HL); XOR 0xFF; LD (HL),A
 
-// Pointer arithmetic
+// Pointer arithmetic: byte pointees (^u8/^i8/^bool/ptr) keep p + n = n bytes
 let next: ^u8 = p + 1       // next byte
 let screen: ^u8 = 0x5800 + y * 32 + x   // ZX attribute address
+
+// Wider pointees (^u16, ^i16, structs, pointers, ...): bare p + n / n + p / p - n
+// is a compile error (ADR 0055). Name the unit instead — inline, zero cost:
+let w: ^u16 = &table[0]
+let w1 = w.next()           // one element on (+2 bytes); w.prev() = one back
+let w3 = w.step(3)          // 3 elements (n may be signed); w.step(i)^ == w[i]
+let wb = w.bytes(1)         // 1 byte on, still ^u16
+// q - p (pointer difference) is unchanged and counts bytes. C keeps C rules.
 
 // IMPORTANT: ^ in expressions = deref, NOT XOR!
 // Use `xor` keyword for bitwise XOR:  a xor b

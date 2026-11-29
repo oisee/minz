@@ -610,12 +610,13 @@ type parser struct {
 	localArrayID int                     // counter for mangled local array globals
 	// Generators (gen/yield, ADR 0048/0049). Declarations are module-local and
 	// must precede their uses; frames are per-consuming-scope.
-	gens        map[string]*nanzGen // gen name → declaration (frame layout + element type)
-	genFrames   map[string]string   // current function scope: frame var name → gen name
-	inGenBody   bool                // parsing a gen body (admits `yield`)
-	curGen      *nanzGen            // the gen whose body is being parsed
-	inPullArgs  int                 // parsing pull_next(...) arguments (admits &frame)
-	addrOfDepth int                 // parsing the operand of `&name` (see mayBeUnresolvedName)
+	gens        map[string]*nanzGen         // gen name → declaration (frame layout + element type)
+	genFrames   map[string]string           // current function scope: frame var name → gen name
+	inGenBody   bool                        // parsing a gen body (admits `yield`)
+	curGen      *nanzGen                    // the gen whose body is being parsed
+	inPullArgs  int                         // parsing pull_next(...) arguments (admits &frame)
+	addrOfDepth int                         // parsing the operand of `&name` (see mayBeUnresolvedName)
+	ptrStructOf map[hir.Expr]*mir2.StructTy // ^Struct pointee of a built-in pointer step result
 }
 
 // nanzGen records one `gen name(params) -> ElemTy` declaration.
@@ -2683,6 +2684,10 @@ func (p *parser) parseImplBlock() ([]*hir.Func, error) {
 		}
 		methodName := methodTok.val
 		funcName := typeName + "_" + methodName
+		if pointerStepMethods[methodName] {
+			// An impl method's receiver self is always a ^Struct pointer.
+			return nil, p.checkPointerMethodName(methodName, []hir.Param{{Name: "self", Ty: p.pointerType()}}, true, methodTok)
+		}
 
 		if _, err := p.l.eat(tokLParen); err != nil {
 			return nil, err
@@ -3021,7 +3026,9 @@ func (p *parser) parseFunDecl(isExtern bool) (*hir.Func, error) {
 	//   fun Vec2.add(...)          → struct method, name = "Vec2_add", registered in methodTable
 	//   fun +(a: Vec2, b: Vec2)    → operator overload, name = "op_add", registered in opTable
 	var funcName string
-	var opSym string // non-empty if this is an operator overload
+	var opSym string    // non-empty if this is an operator overload
+	var declName string // source name, checked against built-in pointer methods
+	var declTok token
 
 	if isOpToken(p.l.peek().kind) {
 		// Operator overload: fun + / fun * / etc.
@@ -3043,6 +3050,7 @@ func (p *parser) parseFunDecl(isExtern bool) (*hir.Func, error) {
 			structName := nameTok.val
 			methodName := methodTok.val
 			funcName = structName + "_" + methodName
+			declName, declTok = methodName, methodTok
 			// Pre-register method name (retTy filled in below after parsing)
 			if p.methodTable[structName] == nil {
 				p.methodTable[structName] = make(map[string]methodInfo)
@@ -3051,6 +3059,7 @@ func (p *parser) parseFunDecl(isExtern bool) (*hir.Func, error) {
 			p.methodTable[structName][methodName] = methodInfo{funcName: funcName, retTy: mir2.TyVoid}
 		} else {
 			funcName = nameTok.val
+			declName, declTok = nameTok.val, nameTok
 		}
 	}
 
@@ -3212,6 +3221,13 @@ func (p *parser) parseFunDecl(isExtern bool) (*hir.Func, error) {
 					p.methodTable[structName][methodName] = methodInfo{funcName: funcName, retTy: retTy}
 				}
 			}
+		}
+	}
+
+	if declName != "" {
+		firstStructPtr := len(paramPtrElems) > 0 && paramPtrElems[0] != nil
+		if err := p.checkPointerMethodName(declName, params, firstStructPtr, declTok); err != nil {
+			return nil, err
 		}
 	}
 
@@ -6107,6 +6123,9 @@ func (p *parser) parseBinaryTail(lhs hir.Expr, minPrec int) (hir.Expr, error) {
 				return nil, err
 			}
 		}
+		if err := p.checkPointerArith(bo.op, lhs, rhs, t); err != nil {
+			return nil, err
+		}
 		ty := binaryResultTy(lhs, rhs, bo.op)
 		lhs = &hir.BinExpr{Op: bo.op, L: lhs, R: rhs, Ty: ty}
 	}
@@ -6439,6 +6458,14 @@ func (p *parser) parsePostfix(base hir.Expr) (hir.Expr, error) {
 				p.lambdaHintTy, p.lambdaHintTys = savedHint, savedHints
 				if _, err := p.l.eat(tokRParen); err != nil {
 					return nil, err
+				}
+				// Built-in pointer methods: a pointer receiver selects them
+				// before any UFCS or struct-method lookup (ADR 0060).
+				if step, isStep, err := p.pointerStep(base, fieldTok.val, args[1:], fieldTok); err != nil {
+					return nil, err
+				} else if isStep {
+					base = step
+					continue
 				}
 				// Type-aware dispatch: if base is a struct (or ^Struct pointer) with
 				// this method registered, use the mangled name and known return type.
