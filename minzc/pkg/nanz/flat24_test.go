@@ -35,14 +35,17 @@ fun base()->^u8{return shared.data}`), 0600); err != nil {
 	}
 }
 
-func TestFlat24UnsupportedFeaturesFailExplicitly(t *testing.T) {
+// The eZ80 ADL backend (ADR 0054) compiles these with the 24-bit pointer
+// ABI; they used to be refused while only the experimental flat24 generator
+// consumed it.
+func TestFlat24FeaturesParse(t *testing.T) {
 	for _, source := range []string{
 		`interface Animal { fun speak()->u8 }`,
 		`gen values()->u8 { yield 1 }`,
 		`fun @make() { }`,
 		`@extern fun native()->u8`,
 	} {
-		if _, err := ParseWithOpts(source, "unsupported.nanz", ParseOpts{PointerBits: 24}); err == nil || !strings.Contains(err.Error(), "24-bit pointer ABI") {
+		if _, err := ParseWithOpts(source, "features.nanz", ParseOpts{PointerBits: 24}); err != nil {
 			t.Fatalf("%s: %v", source, err)
 		}
 	}

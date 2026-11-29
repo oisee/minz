@@ -79,7 +79,7 @@ func LowerModuleWithOptions(hm *Module, opts LowerOptions) *mir2.Module {
 	if err := ResolveErrorABI(hm); err != nil {
 		panic(err)
 	}
-	m := &mir2.Module{Name: hm.Name, PointerBits: hm.PointerBits, Target: hm.Target, NonNullObjects: hm.NonNullObjects}
+	m := &mir2.Module{Name: hm.Name, PointerBits: hm.PointerBits, NarrowAddressOffsets: hm.NarrowAddressOffsets, Target: hm.Target, NonNullObjects: hm.NonNullObjects}
 	for _, f := range hm.Funcs {
 		m.NonNullObjects = m.NonNullObjects || f.CValueABI
 	}
@@ -3005,8 +3005,21 @@ func (l *lowerer) lowerIndexAddr(ex *IndexExpr) mir2.Reg {
 	var offset mir2.Reg
 	idxTy := ex.Idx.ExprTy()
 	addressTy := mir2.Ty(mir2.TyU16)
-	if l.m.PointerBits == 24 {
+	signedOffset := false
+	if l.m.PointerBits == 24 && l.m.NarrowAddressOffsets {
+		// eZ80 ADL: a 16-bit offset, signed for a signed index; the
+		// backend extends it to 24 bits at the pointer add.
+		if mir2.IsSigned(idxTy) {
+			addressTy, signedOffset = mir2.TyI16, true
+		}
+	} else if l.m.PointerBits == 24 {
 		addressTy = mir2.TyU24
+	}
+	widen := func(idx mir2.Reg) mir2.Reg {
+		if signedOffset {
+			return l.bld.Sext(idx, idxTy, addressTy, mir2.ClassIndex)
+		}
+		return l.bld.Ext(idx, idxTy, addressTy, mir2.ClassIndex)
 	}
 	hostGlobal := false
 	if l.target == TargetMZV {
@@ -3022,19 +3035,19 @@ func (l *lowerer) lowerIndexAddr(ex *IndexExpr) mir2.Reg {
 	switch stride {
 	case 1:
 		if idxTy.Width() < addressTy.Width() {
-			offset = l.bld.Ext(idx, idxTy, addressTy, mir2.ClassIndex)
+			offset = widen(idx)
 		} else {
 			offset = idx
 		}
 	case 2:
 		if idxTy.Width() < addressTy.Width() {
-			idx = l.bld.Ext(idx, idxTy, addressTy, mir2.ClassIndex)
+			idx = widen(idx)
 		}
 		one := l.bld.Const(1, addressTy, mir2.ClassGeneral)
 		offset = l.bld.Shl(idx, one, addressTy, mir2.ClassIndex)
 	default:
 		if idxTy.Width() < addressTy.Width() {
-			idx = l.bld.Ext(idx, idxTy, addressTy, mir2.ClassIndex)
+			idx = widen(idx)
 		}
 		strideReg := l.bld.Const(int64(stride), addressTy, mir2.ClassGeneral)
 		offset = l.bld.Mul(idx, strideReg, addressTy, mir2.ClassIndex)

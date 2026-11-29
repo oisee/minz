@@ -14,8 +14,33 @@ import (
 func (g *z80cg) genInst(inst *Inst) {
 	if g.adl {
 		saved := g.addrMode
-		g.addrMode = z80AddressInst(inst)
+		g.addrMode = g.z80AddressInst(inst)
 		defer func() { g.addrMode = saved }()
+		// pointer - integer: the subtraction is 24-bit, so the 16-bit
+		// integer is widened in its home first (its 16-bit value is kept).
+		if inst.Op == OpSub && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
+			if _, c := g.constVals[inst.Src[1]]; !c {
+				signed := false
+				if info, ok := g.regInfo[inst.Src[1]]; ok {
+					signed = IsSigned(info.Ty)
+				}
+				g.emitADLExtendTo(g.loc(inst.Src[1]), signed)
+			}
+		}
+		// A pointer converted to a 24/32-bit integer keeps bits 16-23: they
+		// are captured before the 16-bit conversion and written into the
+		// wide value's third byte after it.
+		if (inst.Op == OpExt || inst.Op == OpSext) && inst.SrcTy != nil && IsPointer(inst.SrcTy) && !IsPointer(inst.Ty) && inst.Ty.Width() > 16 {
+			g.adlCapturePointerUpper(g.loc(inst.Src[0]))
+			defer g.adlStorePointerUpper(g.loc(inst.Dst))
+		}
+		// An integer converted to a pointer becomes a 24-bit address: widen
+		// its home after the 16-bit conversion (ADR 0054 §3).
+		if (inst.Op == OpExt || inst.Op == OpSext) && IsPointer(inst.Ty) && inst.SrcTy != nil && !IsPointer(inst.SrcTy) {
+			defer func() {
+				g.emitADLExtendTo(g.loc(inst.Dst), inst.Op == OpSext)
+			}()
+		}
 	}
 	// A shr suppressed by a fused bit-accumulate step still defines its
 	// destination here; it runs the relocation/eviction prologue below like
@@ -559,6 +584,10 @@ func (g *z80cg) genInst(inst *Inst) {
 		}
 
 	case OpLoad:
+		if g.adlPointerMemory(inst) {
+			g.genADLPointerLoad(inst, dst)
+			break
+		}
 		if isSpill(g.loc(inst.Src[0])) {
 			defer g.saveWrittenScratch(inst)()
 		}
@@ -892,6 +921,16 @@ func (g *z80cg) genInst(inst *Inst) {
 		}
 		if g.runtime == Z80RuntimeCPM {
 			g.genCPMGlobalStoreGuard(inst)
+		}
+		if g.adlPointerMemory(inst) {
+			if g.ptrAddPushHL == inst.Src[0] {
+				defer func() {
+					g.emit("    POP HL         ; restore base ptr after store")
+					g.ptrAddPushHL = NoReg
+				}()
+			}
+			g.genADLPointerStore(inst)
+			break
 		}
 		if isSpill(g.loc(inst.Src[0])) || inst.Ty.Width() == 16 {
 			defer g.saveWrittenScratch(inst)()

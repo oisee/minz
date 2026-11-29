@@ -20,7 +20,7 @@ func promoteCOutParameters(m *Module) bool {
 			continue
 		}
 		pi := len(fn.Params) - 1
-		if fn.Params[pi].Ty != mir2.TyPtr || fn.Params[pi].SMC {
+		if !isBytePointer(fn.Params[pi].Ty) || fn.Params[pi].SMC {
 			continue
 		}
 		calls := map[*CallExpr]*cOutCall{}
@@ -481,4 +481,10 @@ func cOutRewriteCalls(b *Block, calls map[*CallExpr]*cOutCall, pi int, st *mir2.
 		body = append(body, s)
 	}
 	b.Body = body
+}
+
+// isBytePointer reports the untyped (byte-address) pointer of either pointer
+// ABI: mir2.TyPtr, or its 24-bit eZ80 ADL counterpart.
+func isBytePointer(ty mir2.Ty) bool {
+	return ty == mir2.TyPtr || ty == mir2.PtrFor(24)
 }

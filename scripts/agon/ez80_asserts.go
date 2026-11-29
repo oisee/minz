@@ -130,6 +130,10 @@ func stdlibFor(source string) string {
 	return ""
 }
 
+// pointerBits is the language pointer ABI parse uses; the Z80 reference
+// (z80Reference) parses with the 16-bit default.
+var pointerBits = 24
+
 func parse(path string) (*hir.Module, error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -139,9 +143,9 @@ func parse(path string) (*hir.Module, error) {
 	stdlib := stdlibFor(path)
 	switch filepath.Ext(path) {
 	case ".nanz", ".minz":
-		return nanz.ParseWithOpts(string(src), path, nanz.ParseOpts{BaseDir: filepath.Dir(abs), StdlibDir: stdlib})
+		return nanz.ParseWithOpts(string(src), path, nanz.ParseOpts{BaseDir: filepath.Dir(abs), StdlibDir: stdlib, PointerBits: pointerBits})
 	case ".c":
-		copts := c89.CompileOpts{BaseDir: filepath.Dir(abs), IncludePaths: []string{filepath.Dir(abs)}}
+		copts := c89.CompileOpts{BaseDir: filepath.Dir(abs), IncludePaths: []string{filepath.Dir(abs)}, PointerBits: pointerBits}
 		copts.Resolver = nanz.CSourceResolver(abs, nanz.ParseOpts{StdlibDir: stdlib})
 		return c89.CompileWithOpts(string(src), abs, copts)
 	}
@@ -390,7 +394,9 @@ func runInternal(r *fileResult, hm *hir.Module, steps pipeline.Steps, cases []as
 // top-level assert through pipeline.RunZ80Cycles (the production assert
 // bootstrap on a fresh emulator). Sandbox asserts share state and are marked n/a.
 func z80Reference(path string, cases []assertCase, results []caseResult) {
+	pointerBits = 0
 	hm, err := parse(path)
+	pointerBits = 24
 	if err != nil {
 		return
 	}

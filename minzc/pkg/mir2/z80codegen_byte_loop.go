@@ -102,8 +102,15 @@ func (g *z80cg) genFillBytes(x *Inst) {
 		g.emit("    OR C")
 	}
 	g.emitf("    JRS Z, .byte_fill_done_%d", label)
-	g.emit("    LD D, H")
-	g.emit("    LD E, L")
+	if g.adl {
+		// ADL: DE is a 24-bit address and LDIR counts all 24 bits of BC.
+		g.emit("    PUSH HL")
+		g.emit("    POP DE")
+		g.emitADLExtendPair("BC", false)
+	} else {
+		g.emit("    LD D, H")
+		g.emit("    LD E, L")
+	}
 	g.emit("    INC DE")
 	g.emit("    LDIR")
 	g.emitf(".byte_fill_done_%d:", label)
@@ -129,6 +136,9 @@ func (g *z80cg) genCopyBytes(x *Inst) {
 	label := g.trampIdx
 	g.trampIdx++
 	g.emitf("    JRS Z, .byte_copy_done_%d", label)
+	if g.adl {
+		g.emitADLExtendPair("BC", false) // LDIR counts all 24 bits of BC
+	}
 	g.emit("    LDIR")
 	g.emitf(".byte_copy_done_%d:", label)
 	restore()

@@ -943,9 +943,6 @@ func (p *parser) parseModule() (*hir.Module, error) {
 
 	for !p.l.is(tokEOF) {
 		t := p.l.peek()
-		if p.opts.PointerBits == 24 && (t.kind == tokAt || (t.kind == tokIdent && (t.val == "interface" || t.val == "gen"))) {
-			return nil, fmt.Errorf("line %d: %s is not yet supported by the experimental 24-bit pointer ABI", t.line, t.val)
-		}
 		switch {
 		case t.kind == tokIdent && t.val == "struct":
 			st, err := p.parseStructDecl()
@@ -990,9 +987,6 @@ func (p *parser) parseModule() (*hir.Module, error) {
 			saved := p.l.save()
 			p.l.next() // consume "fun"
 			if p.l.is(tokAt) {
-				if p.opts.PointerBits == 24 {
-					return nil, fmt.Errorf("line %d: metafunctions are not yet supported by the experimental 24-bit pointer ABI", t.line)
-				}
 				p.l.next() // consume "@"
 				nameTok, err := p.l.eat(tokIdent)
 				if err != nil {
@@ -1940,12 +1934,12 @@ func (p *parser) parseImport() error {
 	var importedMetaFuncs map[string]string
 	var importedSimpleEnums map[string]map[string]int64
 	ext := filepath.Ext(filePath)
-	if p.opts.PointerBits == 24 && ext != ".nanz" {
+	if p.opts.PointerBits == 24 && ext != ".nanz" && ext != ".minz" && ext != ".c" {
 		return fmt.Errorf("line %d: %s imports do not yet support the 24-bit pointer ABI", line, ext)
 	}
 	switch ext {
 	case ".c":
-		imported, err = c89.CompileWithOpts(string(src), filePath, c89.CompileOpts{DeferAggregateABI: true, BaseDir: filepath.Dir(filePath), IncludePaths: []string{filepath.Dir(filePath)}, Resolver: p.cSourceResolver(filePath)})
+		imported, err = c89.CompileWithOpts(string(src), filePath, c89.CompileOpts{DeferAggregateABI: true, BaseDir: filepath.Dir(filePath), IncludePaths: []string{filepath.Dir(filePath)}, Resolver: p.cSourceResolver(filePath), PointerBits: p.opts.PointerBits})
 	case ".lanz":
 		imported, err = lanz.Compile(string(src), modPath)
 	case ".lizp":

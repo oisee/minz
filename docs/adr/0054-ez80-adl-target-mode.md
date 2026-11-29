@@ -33,6 +33,38 @@ allocator contracts and every Z80 correctness fix since, and is not used here.
    (data and function) are 24 bits in ADL: 3 bytes in memory, struct layout,
    `sizeof`, tables and arithmetic. C `int` stays 16 bits.
 
+   Implementation (stage 2, second slice):
+   - frontends parse with a 24-bit pointer ABI for `-b ez80`
+     (`c89.CompileOpts.PointerBits`: the `cc` ABI gives `Ptr`/`Function`
+     3 bytes, every C pointer type is `mir2.PtrFor(24)`; Nanz
+     `ParseOpts.PointerBits`, whose refusals of `gen`, `interface`, `@`
+     forms, metafunctions and `.minz`/`.c` imports are lifted). Layout,
+     `sizeof` and static-data relocations (`DL`, `relocationBytes`) follow;
+   - array-index offsets stay 16-bit (`hir.Module.NarrowAddressOffsets`,
+     set by the pipeline for `ez80`), `i16` for a signed index, and are
+     widened at the pointer add; `u24/i24` integers are not introduced;
+   - before codegen `mir2.NarrowADLPointerTypes` relabels the types of
+     values (instructions, parameters, returns, block parameters) to 16-bit
+     pointers: the emitter represents a pointer as one pair, and its width
+     tests send anything wider than 16 bits to the main+shadow paths.
+     Storage keeps the 24-bit types. Conversions between the two pointer
+     types become moves; `add(ptr, int)` (Nanz types it as an integer add)
+     becomes `ptr_add`;
+   - pointer loads and stores move 3 bytes (`LD rr,(HL)`, `LD rr,(IX+d)`,
+     `LD (HL),rr`, `LD (IX+d),rr`, `LD rr,(nn)`; `adlPointerMemory`);
+     an operation with a pointer operand is address arithmetic (24-bit); an
+     integer operand of `ptr - int` is widened in its home; an integer
+     converted to a pointer is widened; a pointer converted to a 24/32-bit
+     integer keeps bits 16-23 (through a 3-byte static cell, not a stack
+     trick, because the Agon runs with interrupts enabled);
+   - `u24/i24` integers keep the Z80 representation (low word in a main
+     pair, third byte in the alternate pair); the assert runner reads them
+     so. Only pointers are one 24-bit pair. (Deviation from the brief's
+     "u24/i24 in one pair": no corpus program needs it.)
+   - `sizeof(void *)` is 3: the corpus asserts `sizeof(ptr) == 2` in
+     sizeof_test.c, c99_enum_typedef.c and c99_pointers.c are Z80-only
+     facts and fail on ez80 by design.
+
 3. **Upper-byte rule.** A pair holding a value of 16 bits or less has
    unspecified bits 16-23; a pair holding a 24-bit value has all 24 bits
    significant. Consequences:

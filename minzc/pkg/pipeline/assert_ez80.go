@@ -215,7 +215,11 @@ func buildEZ80AssertBoot(k int, a hir.Assert, mf *mir2.Func, ar *mir2.AllocResul
 		if loc.Kind == mir2.LocMem || loc.Name == "" {
 			continue
 		}
-		b.WriteString(EZ80ArgLoad(k, loc.Name, param.Ty, arg))
+		ty := param.Ty
+		if mir2.IsPointer(ty) {
+			ty = mir2.TyU24 // ADL pointers are 24 bits significant
+		}
+		b.WriteString(EZ80ArgLoad(k, loc.Name, ty, arg))
 	}
 	fmt.Fprintf(&b, "    CALL %s\n", fn)
 	b.WriteString("    OUT ($00), A\n    HALT\n")
@@ -313,6 +317,9 @@ func (m *ez80Machine) call(boot string) error {
 func readEZ80Return(c *ez80emu.CPU, ret mir2.Return) (int64, error) {
 	location := mir2.ReturnLocation(ret.Class, ret.Ty)
 	width := ret.Ty.Width()
+	if mir2.IsPointer(ret.Ty) {
+		width = 24 // ADL pointers are 24 bits significant
+	}
 	pair := func(name string, alt bool) (uint32, bool) {
 		switch name {
 		case "HL":

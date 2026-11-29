@@ -12,6 +12,8 @@ import "fmt"
 // single AllocResult to cover all functions without key collisions.
 type Module struct {
 	PointerBits int `json:",omitempty"` // zero preserves the legacy 16-bit language ABI
+	// NarrowAddressOffsets: see hir.Module.NarrowAddressOffsets.
+	NarrowAddressOffsets bool `json:",omitempty"`
 	// NonNullObjects reserves VM address zero for null when C object semantics
 	// are present. Raw-address MIR modules retain their original memory layout.
 	NonNullObjects bool `json:",omitempty"`

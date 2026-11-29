@@ -238,7 +238,7 @@ func findEligibleFunctions(m *Module, idx structIndex, onlyC bool) map[string]*p
 		}
 		// Only consider functions currently returning TyPtr (struct pointer).
 		_, typedAggregate := mir2.BaseOf(fn.RetTy).(*mir2.StructTy)
-		if fn.RetTy != mir2.TyPtr && !typedAggregate {
+		if !isBytePointer(fn.RetTy) && !typedAggregate {
 			continue
 		}
 		// Check if all returns are struct literals of the same SSS type.
@@ -887,7 +887,7 @@ func findOutParamFunctions(m *Module, idx structIndex, onlyC bool) map[string]*o
 
 		// Find the last TyPtr parameter — candidate for out-param.
 		lastIdx := len(fn.Params) - 1
-		if fn.Params[lastIdx].Ty != mir2.TyPtr {
+		if !isBytePointer(fn.Params[lastIdx].Ty) {
 			continue
 		}
 		paramName := fn.Params[lastIdx].Name

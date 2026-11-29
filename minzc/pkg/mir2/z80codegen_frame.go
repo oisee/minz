@@ -117,12 +117,22 @@ func adlShortWordArith(s string) string {
 // z80AddressInst reports an instruction whose word arithmetic computes an
 // address: a pointer-typed result or operand, or the effective address of a
 // load or store.
-func z80AddressInst(inst *Inst) bool {
+func (g *z80cg) z80AddressInst(inst *Inst) bool {
 	switch inst.Op {
 	case OpLoad, OpStore, OpAddrOf, OpAlloca, OpField, OpPtrAdd, OpPtrBump:
 		return true
 	}
-	return IsPointer(inst.Ty) || inst.SrcTy != nil && IsPointer(inst.SrcTy)
+	if IsPointer(inst.Ty) || inst.SrcTy != nil && IsPointer(inst.SrcTy) {
+		return true
+	}
+	// An operation on pointer operands (a pointer compare, a pointer
+	// difference) is 24-bit too, whatever its result type.
+	for _, r := range inst.Src {
+		if info, ok := g.regInfo[r]; ok && r != NoReg && IsPointer(info.Ty) {
+			return true
+		}
+	}
+	return false
 }
 
 // emitADLExtendPair makes bits 16-23 of pair (BC or DE) the zero or sign
