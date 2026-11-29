@@ -532,13 +532,18 @@ func TestZXNarrowTextTiming(t *testing.T) {
 	// Remeasured after the acc-pressure allocation recipe (loop counters out
 	// of A): goto/putch/row/scroll got 1-7% cheaper; REPORT.md keeps the
 	// figures it was written with.
+	// Remeasured again when asm-only helpers got the contract of their text
+	// (stdlib/zx/text.nanz: callers no longer save every register around
+	// them): scroll 308018 -> 262188 (width 5/6) and 263956 -> 218126 (8),
+	// font build 1595698/1584165 -> 1241322/1229789, set_width
+	// 1857070/1845490/304948 -> 1488776/1477196/290990.
 	want := map[string]int64{
 		"blit5": 835, "blit6": 1099, "goto": 546, "putch0": 1928, "putch1": 2780,
 		"row5c0": 92227, "row5c1": 176959, "row6c0": 76293, "row6c1": 141853,
 		"row8c0": 54102, "row8c1": 81366,
-		"scroll5c0": 308018, "scroll6c0": 308018, "scroll8c0": 263956,
-		"build5": 1595698, "build6": 1584165, "build8": 43621,
-		"setw5": 1857070, "setw6": 1845490, "setw8": 304948,
+		"scroll5c0": 262188, "scroll6c0": 262188, "scroll8c0": 218126,
+		"build5": 1241322, "build6": 1229789, "build8": 43621,
+		"setw5": 1488776, "setw6": 1477196, "setw8": 290990,
 	}
 	near := func(what string, got, want int64) {
 		tol := want / 33

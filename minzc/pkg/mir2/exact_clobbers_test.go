@@ -114,8 +114,6 @@ func TestExactWritesRejectUnprovenBodies(t *testing.T) {
 		{"runtime call", "    CALL __mul8\n    RET\n", "calls"},
 		{"RST", "    RST 0x10\n    RET\n", "calls"},
 		{"indirect jump", "    JP (HL)\n", "jumps out"},
-		{"port output", "    OUT (0xFE), A\n    RET\n", "port"},
-		{"port input", "    IN A, (0xFE)\n    RET\n", "port"},
 		{"HALT", "    HALT\n    RET\n", "interrupt"},
 		{"DI", "    DI\n    RET\n", "interrupt"},
 		{"SP replacement", "    LD SP, HL\n    RET\n", "SP"},
@@ -133,6 +131,19 @@ func TestExactWritesRejectUnprovenBodies(t *testing.T) {
 		w, reason := exactWritesReason(f, "\nleaf:\n"+tc.body+"\nnext:\n    RET\n")
 		if reason == "" || !strings.Contains(reason, tc.reason) {
 			t.Errorf("%s: writes %q reason %q, want rejection %q", tc.name, writeList(w), reason, tc.reason)
+		}
+	}
+	// Port I/O changes no register beyond what the instruction names (an OUT
+	// that switches memory banks is the platform's business, not the register
+	// contract's).
+	for _, tc := range []struct{ body, writes string }{
+		{"    OUT (0xFE), A\n    RET\n", ""},
+		{"    IN A, (0xFE)\n    RET\n", "A"},
+		{"    LD BC, 0x10e2\n    OUT (C), A\n    RET\n", "B,C"},
+	} {
+		w, reason := exactWritesReason(f, "\nleaf:\n"+tc.body+"\nnext:\n    RET\n")
+		if reason != "" || writeList(w) != tc.writes {
+			t.Errorf("%q: writes %q reason %q, want %q", tc.body, writeList(w), reason, tc.writes)
 		}
 	}
 	body := "\nleaf:\n    LD A, 1\n    RET\n"

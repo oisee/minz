@@ -37,6 +37,8 @@ func Z80Codegen(m *Module, ar *AllocResult, opts ...Z80CodegenOptions) (string, 
 	if native {
 		plain := o
 		plain.NativeMemoryAccesses, plain.NativeMemoryAccessOrigins, plain.NativeCallFrames, plain.NativeCallSpills = nil, nil, nil, nil
+		// The annotated emission records every CALL; keep call sites as calls.
+		plain.noAsmInline = true
 		_, cache, err := exactCodegen(m, ar, plain)
 		if err != nil || cache == nil {
 			return z80CodegenEmit(m, ar, nil, o)
@@ -115,14 +117,119 @@ func exactTransitiveCodegen(m *Module, ar *AllocResult, o Z80CodegenOptions, ori
 			cache[name] = writes
 		}
 	}
+	// Calls written in inline asm are not in the MIR call graph, so its order
+	// may put such a caller before its callee: retry until nothing new holds.
+	for again := asmCallsModuleCode(m); again; {
+		again = false
+		for _, f := range m.Funcs {
+			if f == nil || !called[f.Name] || o.FullABI[f.Name] || cache[f.Name] != nil {
+				continue
+			}
+			if writes, reason := exactWritesWith(f, original, cache); reason == "" {
+				cache[f.Name] = writes
+				again = true
+			}
+		}
+	}
 	if len(cache) == 0 {
 		return original, nil, nil
 	}
+	if !o.noAsmInline {
+		o.inlineAsm = asmInlineBodies(m, original, cache, o.OptimizeForSize)
+	}
 	candidate, err := z80CodegenEmit(m, ar, cache, o)
+	if err == nil && len(o.inlineAsm) != 0 && !asmInlineBodiesHold(candidate, o.inlineAsm) {
+		o.inlineAsm = nil
+		candidate, err = z80CodegenEmit(m, ar, cache, o)
+	}
 	if err != nil || !exactProductHolds(m, candidate, cache, cachedExactWrites(cache)) {
 		return original, nil, nil
 	}
 	return candidate, cache, nil
+}
+
+// asmInlineBodies picks the proven callees whose whole function is inline
+// asm and whose emitted body is one or two straight-line instructions and a
+// RET (one under --Osize, where the CALL is the smaller form only for longer
+// bodies). A call site with the exact contract may emit those instructions
+// instead of CALL: the argument copies have already put every parameter in
+// the register the body reads, and the instructions neither read nor move SP,
+// so the missing return address is not observable. The caller's saves are
+// chosen from the same proven set either way.
+func asmInlineBodies(m *Module, asm string, cache map[string]map[string]bool, optSize bool) map[string][]string {
+	out := map[string][]string{}
+	limit := 2
+	if optSize {
+		limit = 1
+	}
+	for name := range cache {
+		f := m.FuncByName(name)
+		if f == nil || len(f.Blocks) != 1 || f.Attrs.IsExtern || f.Attrs.FallibleCY || f.Attrs.IsRecursive {
+			continue
+		}
+		only := true
+		for _, x := range f.Entry().Insts {
+			if x.Op != OpAsm {
+				only = false
+			}
+		}
+		if !only || len(f.Entry().Insts) == 0 {
+			continue
+		}
+		insns, labels, reason := emittedBody(sanitizeIdent(name), asm)
+		if reason != "" || len(insns) < 2 || len(insns)-1 > limit || len(labels) != 1 {
+			continue
+		}
+		if last := insns[len(insns)-1]; last.op != "RET" || last.operands != "" {
+			continue
+		}
+		var lines []string
+		for _, in := range insns[:len(insns)-1] {
+			e := in.effect
+			if !e.Known || e.Flow != z80effects.Fallthrough || in.target != "" || e.StackDelta != 0 || e.ReplacesSP ||
+				(e.Reads|e.Writes)&z80effects.SP != 0 || e.INT != z80effects.INTUnchanged || e.ReadsINT || e.MemoryWrite {
+				lines = nil
+				break
+			}
+			lines = append(lines, "    "+strings.TrimSpace(in.op+" "+in.operands))
+		}
+		if len(lines) != 0 {
+			out[sanitizeIdent(name)] = lines
+		}
+	}
+	return out
+}
+
+// asmInlineBodiesHold re-reads each inlined callee's body in the final
+// product: it must still be exactly the instructions the call sites copied.
+func asmInlineBodiesHold(asm string, bodies map[string][]string) bool {
+	for label, want := range bodies {
+		insns, _, reason := emittedBody(label, asm)
+		if reason != "" || len(insns) != len(want)+1 {
+			return false
+		}
+		for i, line := range want {
+			if "    "+strings.TrimSpace(insns[i].op+" "+insns[i].operands) != line {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// asmCallsModuleCode reports whether some inline asm names a label in a
+// call or jump (an edge BuildCallGraph does not see).
+func asmCallsModuleCode(m *Module) bool {
+	for _, f := range m.Funcs {
+		for _, b := range f.Blocks {
+			for _, x := range b.Insts {
+				if x.Op == OpAsm && x.Asm != nil && len(AnalyzeAsm(x.Asm.Template).Calls) != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // cachedExactWrites re-proves a function against the accepted sets of its
@@ -386,8 +493,6 @@ func exactWritesWith(f *Func, asm string, known map[string]map[string]bool) (map
 		return nil, "unknown callee"
 	case f.Attrs.IsExtern || len(f.Blocks) == 0 || f.Attrs.ExternAddr != 0:
 		return nil, "extern"
-	case funcHasAsm(f):
-		return nil, "asm"
 	case f.Attrs.FallibleCY:
 		return nil, "fallible"
 	case f.Attrs.IsRecursive || isRecursive(f):
@@ -411,7 +516,16 @@ func exactWritesWith(f *Func, asm string, known map[string]map[string]bool) (map
 			case x.Op == OpPatch || x.Op == OpPatchSlot || x.Op == OpLoadPatched:
 				return nil, "patch"
 			case x.Op == OpAsm:
-				return nil, "asm"
+				// The template is in the emitted body and the walk below reads
+				// it like compiler code. Text whose effects the tables cannot
+				// give (RST, numeric calls, data, indirect jumps) is refused
+				// there too; this keeps the reason readable.
+				if x.Asm == nil {
+					return nil, "asm"
+				}
+				if facts := AnalyzeAsm(x.Asm.Template); !facts.Known || facts.Opaque || facts.External {
+					return nil, "asm"
+				}
 			case x.Volatile:
 				return nil, "volatile"
 			}
@@ -613,16 +727,11 @@ func walkWrites(insns []bodyInsn, labels map[string]int, fragment bool, calls ma
 		switch in.op {
 		case "CALL", "RST":
 			return 0, "calls " + in.target
-		case "IN", "OUT", "INI", "INIR", "IND", "INDR", "OUTI", "OTIR", "OUTD", "OTDR":
-			return 0, "port I/O"
 		case "HALT", "DI", "EI", "IM", "RETI", "RETN":
 			return 0, "interrupt state " + in.op
 		}
 		if !e.Known {
 			return 0, "unknown " + in.op
-		}
-		if e.PortRead || e.PortWrite {
-			return 0, "port I/O"
 		}
 		if e.INT != z80effects.INTUnchanged || e.ReadsINT || e.Flow == z80effects.Wait {
 			return 0, "interrupt state " + in.op

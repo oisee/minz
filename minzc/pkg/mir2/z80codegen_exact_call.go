@@ -102,6 +102,10 @@ func verifyExactArgSites(asm string) bool {
 		}
 		end := -1
 		for j := i + 1; j < len(lines); j++ {
+			if lines[j] == "    ; inline asm: "+sym {
+				end = j // the callee's proven body follows in place of CALL
+				break
+			}
 			code := strings.Fields(strings.SplitN(lines[j], ";", 2)[0])
 			if len(code) == 2 && code[0] == "CALL" && code[1] == sym {
 				end = j

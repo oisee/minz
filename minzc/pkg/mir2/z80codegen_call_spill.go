@@ -153,8 +153,30 @@ func moduleReentry(m *Module) map[*Func]*reentryInfo {
 		for _, b := range f.Blocks {
 			for _, x := range b.Insts {
 				switch x.Op {
-				case OpCallIndirect, OpAsm:
+				case OpCallIndirect:
 					opaque[f] = true
+				case OpAsm:
+					// The template's own calls are edges; RST and numeric
+					// addresses are code outside the module (ROM/MOS, which
+					// takes no callbacks into it); anything indirect, data or
+					// unknown may reach any label.
+					if x.Asm == nil {
+						opaque[f] = true
+						continue
+					}
+					facts := AnalyzeAsm(x.Asm.Template)
+					if facts.Opaque || !facts.Known {
+						opaque[f] = true
+						continue
+					}
+					for _, target := range facts.Calls {
+						fs := bySym[target]
+						if len(fs) != 1 {
+							opaque[f] = true // an unknown label: maybe module code
+							break
+						}
+						direct[f] = append(direct[f], fs[0])
+					}
 				case OpCall, OpCallCond:
 					if x.Sym == "" {
 						opaque[f] = true
