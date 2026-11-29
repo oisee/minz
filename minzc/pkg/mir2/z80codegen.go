@@ -1106,8 +1106,14 @@ func (g *z80cg) emitInlineAsm(s string) {
 			}
 		}
 	}
-	if g.adl && !g.addrMode {
-		s = adlShortWordArith(s)
+	if g.adl {
+		if !g.addrMode {
+			s = adlShortWordArith(s)
+		}
+		s = adlDropSelfLoads(s)
+		if strings.TrimSpace(s) == "" {
+			return
+		}
 	}
 	g.sb.WriteString(s)
 	g.sb.WriteByte('\n')

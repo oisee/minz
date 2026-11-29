@@ -166,7 +166,24 @@ every site of the class, with a native test), *open* (not yet audited).
 | pointer type in frontends (C, Nanz) | — | 24-bit | open |
 | immediates `LD rr,-n` | — | 24-bit immediate is the sign extension: right for addresses, and a narrow value's upper byte is unspecified | no change needed |
 | 32-bit return / wide paths | `z80codegen_wide*.go` | halves are 16-bit values (.S) | partly audited |
-| runtime helpers | `z80codegen.go` tail, `*_runtime*.go` | the ez80 target uses none of the CP/M / Agon-Z80 runtimes; __mul8 is byte-only | open for the rest |
+| runtime helpers | see the table below | — | done |
+
+### Runtime helpers the ez80 target can emit
+
+| Helper | Where | Verdict | Change |
+|---|---|---|---|
+| `__call_ix` (`JP (IX)`) | `z80codegen.go` tail | 24-bit jump through IX | none |
+| `__call_stack` (swap continuation and target on the stack) | `z80codegen.go` tail | POP/PUSH of whole slots, width-agnostic | none |
+| `__mul8` (A×B→A) | `z80codegen.go` tail | byte-only | none |
+| `__rotate_N` RLCA sled | `z80codegen.go` tail | A only | none |
+| `__qsq` quarter-square multiply (speed profile, byte product in a loop) | `z80codegen_muldiv.go` | was wrong: table address formed in a 16-bit pair (`.S`), bits 16-23 lost | `genMul16QuarterSquareADL`: HL cleared with `LD HL,0`, address arithmetic 24-bit |
+| inline 16-bit multiply / divide / modulo loops | `z80codegen_muldiv.go` | 16-bit values; carries from `ADD/ADC/SBC` with `.S` | none (the `.S` rule) |
+| wide (24/32-bit) arithmetic and compare on an IX stack image | `z80codegen_wide_muldiv.go`, `z80codegen_cmp.go` | offsets assumed 2-byte slots | `stackSlot()` (first slice) |
+| byte scan (`CPIR`) | `z80codegen_byte_loop.go` | BC counts 24 bits from 0, the scan repeats until a match; result taken from the low 16 bits | none |
+| byte fill / copy (`LDIR`) | `z80codegen_byte_loop.go` | BC upper byte unspecified, DE copied by halves | BC zero-extended, DE from HL by PUSH/POP |
+| compact (scalar) byte loops | `z80codegen_byte_loop_size.go` | pointer walk with `INC HL`; count results 16-bit | none |
+| `__adl_scratch` (new) | `z80codegen_adl_pointer.go` | 3-byte cell to read bits 16-23 of a pair | new |
+| CP/M, Agon-Z80, ZX runtimes | `*_runtime*.go` | not reachable from `-b ez80` (no runtime option is set for it) | none |
 
 ## Consequences
 

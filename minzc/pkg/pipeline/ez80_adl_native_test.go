@@ -244,3 +244,30 @@ assert walk() == 30
 		t.Run(name, func(t *testing.T) { runEZ80Native(t, name, src) })
 	}
 }
+
+// Step 3: compiler runtime helpers under the upper-byte rule: the
+// quarter-square table multiply (speed profile, byte multiply in a loop),
+// CPIR scan, fill/copy (LDIR counts 24 bits of BC), 16/32-bit multiply and
+// divide.
+func TestEZ80ADLRuntimeHelpers(t *testing.T) {
+	runEZ80Native(t, "runtime_helpers.c", `unsigned char a[8] = {1, 2, 3, 200, 5, 6, 7, 255};
+unsigned char b[8] = {9, 8, 7, 100, 5, 4, 3, 255};
+unsigned dot(void) { unsigned s = 0; unsigned char i; for (i = 0; i < 8; i++) s += a[i] * b[i]; return s; }
+char msg[] = "hello, agon";
+unsigned slen(const char *p) { unsigned n = 0; while (*p++) n++; return n; }
+unsigned msglen(void) { return slen(msg); }
+unsigned char dst[40];
+unsigned char fillcopy(unsigned char n) { unsigned char i; for (i = 0; i < n; i++) dst[i] = 0x5A; for (i = 0; i < n; i++) dst[i + 20] = dst[i]; return dst[20 + n - 1]; }
+unsigned long mul32(unsigned long x, unsigned long y) { return x * y; }
+unsigned long div32(unsigned long x, unsigned long y) { return x / y; }
+unsigned div16(unsigned x, unsigned y) { return x / y; }
+int sdiv16(int x, int y) { return x / y; }
+// assert dot() == 19605
+// assert msglen() == 11
+// assert fillcopy(17) == 90
+// assert mul32(70000, 3) == 210000
+// assert div32(1000000, 7) == 142857
+// assert div16(60000, 7) == 8571
+// assert sdiv16(-30000, 7) == -4285
+`)
+}

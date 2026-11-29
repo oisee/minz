@@ -700,6 +700,10 @@ func (g *z80cg) genMul16QuarterSquare(inst *Inst, pairLive func(string) bool) {
 		g.stageMulBytes(inst.Src[0], inst.Src[1], "C")
 
 		posLbl := fmt.Sprintf(".%s_qsq_%d_pos", sanitizeIdent(g.fn.Name), int(inst.Dst))
+		if g.adl {
+			g.genMul16QuarterSquareADL(posLbl)
+			return
+		}
 		g.emit("    LD B, A") // B = a
 		g.emit("    ADD A, C")
 		g.emit("    LD L, A")
@@ -729,6 +733,45 @@ func (g *z80cg) genMul16QuarterSquare(inst *Inst, pairLive func(string) bool) {
 		g.emit("    SBC HL, BC") // HL = a*b
 		g.needsQuarterSquare = true
 	})
+}
+
+// genMul16QuarterSquareADL is the quarter-square body for ADL (ADR 0054):
+// the table index is formed in a pair whose bits 16-23 are cleared first
+// (LD HL,0 keeps the flags), and the index-to-address arithmetic is 24-bit,
+// so the table address keeps its bank.
+func (g *z80cg) genMul16QuarterSquareADL(posLbl string) {
+	saved := g.addrMode
+	defer func() { g.addrMode = saved }()
+	g.addrMode = true
+	g.emit("    LD B, A") // B = a
+	g.emit("    ADD A, C")
+	g.emit("    LD HL, 0") // flags kept: CF = bit 8 of a+b
+	g.emit("    LD L, A")
+	g.emit("    RL H")
+	g.emit("    ADD HL, HL")
+	g.emitf("    LD DE, %s", quarterSquareTableLabel)
+	g.emit("    ADD HL, DE") // HL = &sq[a+b], 24-bit
+	g.emit("    LD E, (HL)")
+	g.emit("    INC HL")
+	g.emit("    LD D, (HL)") // DE = sq[a+b]
+	g.emit("    LD A, B")
+	g.emit("    SUB C")
+	g.emitf("    JRS NC, %s", posLbl)
+	g.emit("    NEG")
+	g.emitf("%s:", posLbl)
+	g.emit("    LD HL, 0")
+	g.emit("    LD L, A")
+	g.emit("    ADD HL, HL")
+	g.emitf("    LD BC, %s", quarterSquareTableLabel)
+	g.emit("    ADD HL, BC") // HL = &sq[|a-b|], 24-bit
+	g.emit("    LD C, (HL)")
+	g.emit("    INC HL")
+	g.emit("    LD B, (HL)")
+	g.emit("    EX DE, HL")
+	g.addrMode = saved // the product is a 16-bit value
+	g.emit("    OR A")
+	g.emit("    SBC HL, BC")
+	g.needsQuarterSquare = true
 }
 
 // mulAccumulate returns the add that consumes inst's product as
