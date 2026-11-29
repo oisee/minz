@@ -183,10 +183,17 @@ func (g *z80cg) genMul(inst *Inst) {
 			{srcName: g.loc(inst.Src[1]), dstName: "B", ty: TyU8},
 		})
 	}
-	g.emit("    CALL __mul8")
+	if g.adl {
+		// eZ80: B*C in hardware; the low byte of the product is a*b mod 256.
+		g.emit("    LD C, A")
+		g.emit("    MLT BC")
+		g.emit("    LD A, C")
+	} else {
+		g.emit("    CALL __mul8")
+		g.needsMul8 = true
+	}
 	g.emit("    POP DE")
 	g.emit("    POP BC")
-	g.needsMul8 = true
 	g.invalidate("A")
 	g.invalidate("F")
 	if dst != "A" {
@@ -238,6 +245,10 @@ func (g *z80cg) genMul16(inst *Inst) {
 			}
 		}
 		return false
+	}
+	// eZ80 ADL: hardware MLT (z80codegen_mlt.go).
+	if g.adl && g.genMul16MLT(inst, pairLive) {
+		return
 	}
 	// Two unsigned byte operands (NarrowWideningByteMul) need no widening.
 	if g.genMul16Bytes(inst, pairLive) {
