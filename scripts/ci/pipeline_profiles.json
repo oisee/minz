@@ -488,6 +488,7 @@
     "TestShowcasePascalSieveNativeFullMemoryModel",
     "TestShowcasePopcountAllBytesNativeModel",
     "TestShowcaseStateMachineNativeTransitionModel",
+    "TestSignedBytewiseCmp16Native",
     "TestSignedMixedComparisonMatchesSourceWidth",
     "TestSignedSubCmpBoundaryVMZ80",
     "TestSignedWideExtensionSourceNative",
