@@ -362,12 +362,26 @@ func (g *z80cg) genADLPointerCmp(inst *Inst) {
 			}
 		}
 	}
+	// An immediate rhs (a constant or an address symbol) is loaded into DE
+	// directly instead of through the stack (F09).
+	imm := ""
+	if c, ok := g.constVals[inst.Src[1]]; ok {
+		imm = fmt.Sprintf("%d", c&0xFFFFFF)
+	} else if g.deadConsts[inst.Src[1]] {
+		imm = g.ptrAddBaseSymbol(inst.Src[1])
+	}
 	g.emit("    PUSH HL")
 	g.emit("    PUSH DE")
-	push(inst.Src[1])
-	push(inst.Src[0])
-	g.emit("    POP HL")
-	g.emit("    POP DE")
+	if imm != "" {
+		push(inst.Src[0])
+		g.emit("    POP HL")
+		g.emitf("    LD DE, %s", imm)
+	} else {
+		push(inst.Src[1])
+		push(inst.Src[0])
+		g.emit("    POP HL")
+		g.emit("    POP DE")
+	}
 	g.emit("    OR A")
 	g.emit("    SBC HL, DE")
 	g.emit("    POP DE")

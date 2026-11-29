@@ -251,6 +251,47 @@ The classes behind the findings, and where each is now enforced:
 - `scripts/fuzz_ptr.py` is the pointer-aware differential generator (C and
   Nanz targets, host C oracle with sanitizers).
 
+### Upper-byte facts and cost (W27, stage 3)
+
+The conservative rules of §3 stay the contract; a pass on the final text
+(`pkg/mir2/adl_upper.go`, `adlUpperPass`, run after the peephole pass with
+`Options.ADL`) removes their cost where it can prove it unnecessary:
+
+- **Facts.** Forward dataflow per pair (BC DE HL IX IY and the alternate
+  set): bits 16-23 ZERO and/or SIGN extension of bit 15. Sources: `LD rr,nn`
+  with a constant (0..65535 zero, -32768..32767 sign; the assembler emits the
+  24-bit immediate), `OR A / SBC HL,HL`, `MLT`, a widening, `INC rr` marked
+  `@adlnw` (a loop induction proven <= 65534 by its test,
+  `adl_nowrap.go`). Pushed slots carry facts (modelled stack). Kills: any
+  whole-pair write, `.S` arithmetic (UM0077: bits 16-23 undefined), POP of
+  an unknown slot, calls (decided: no convention about upper bytes across
+  calls or returns), anything not modelled.
+- **Liveness** of every byte register, carry / other flags and each upper
+  byte. RET reads the non-clobbered registers, the return registers and the
+  upper byte of a pointer return, from the function header the emitter
+  writes.
+- **Rewrites**, each checked by recomputing the facts (`@adluse`
+  requirements): a widening is deleted where its fact holds, hoisted before
+  a loop header where the pair's old upper byte is dead and the fact then
+  survives the back edge, or replaced by `LD pair,0` at the last point where
+  the whole pair is dead with only byte writes after it; `.S` is dropped
+  where the flags are dead; `PUSH X ... POP X` is deleted where what is
+  written in between is dead; `PUSH X / POP Y` becomes two byte loads where
+  Y's upper byte is dead; dead register loads go; `LD X,Y / LD Z,X` with X
+  dead becomes `LD Z,Y`.
+- **Pointer walks** (`counted_pointer_walk.go`, `affine_pointer_walk.go`)
+  accept 24-bit pointers where the 16-bit index provably does not wrap.
+- **Fused pointer-add forms** run in ADL, widening the offset first; the
+  byte-wise form (a 16-bit sum) does not.
+- **MLT** (`z80codegen_mlt.go`): u8xu8, u16xu8, u16xu16 (three MLT) and
+  byte multiplies.
+- Pointer compare with an immediate rhs loads it into DE directly.
+
+Measured on pkg/ez80emu: `PUSH rr / POP rr'` 2 bytes 8 cycles, `LD D,H /
+LD E,L` 2 bytes 2 cycles, the widening 8 bytes 14 cycles, `MLT` 6 cycles.
+A 16-bit store to a global stays byte-wise (`LD (nn),rr` writes three
+bytes); only its `PUSH AF / POP AF` goes when A is dead.
+
 ## Consequences
 
 The ADL path shares every allocator and emitter fix with Z80. The cost is an

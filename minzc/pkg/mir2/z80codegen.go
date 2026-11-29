@@ -641,6 +641,10 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 	if opt.RuntimeStackBytes == 0 {
 		result = asmPeepholePassWithSize(result, opt.OptimizeForSize)
 	}
+	if opt.ADL {
+		// Upper-byte facts on the final text (ADR 0054 §3, adl_upper.go).
+		result = adlUpperPass(result)
+	}
 
 	// Emit __rotate runtime: multi-entry RLCA sled (barrel shifter).
 	// CALL __rotate_N rotates A left by N bits. 8 bytes shared; each CALL adds 27 T-states.
@@ -787,6 +791,8 @@ type z80cg struct {
 	// (adlShortWordArith).
 	addrMode        bool
 	needsADLScratch bool // emit __adl_scratch (ADL pointer-to-wide conversions)
+	adlNoWrap       map[*Inst]bool // ADL: word increments that cannot carry out of bit 15
+	adlCurInst      *Inst          // ADL: the instruction being emitted
 	// foreignHomes caches the spill-home widths of every function (ADL).
 	foreignHomes                          map[string]int
 	functionOptions                       Z80FunctionOptions
@@ -1118,6 +1124,7 @@ func (g *z80cg) emitInlineAsm(s string) {
 		if strings.TrimSpace(s) == "" {
 			return
 		}
+		s = g.adlMarkNoWrap(s)
 	}
 	g.sb.WriteString(s)
 	g.sb.WriteByte('\n')
@@ -1405,6 +1412,9 @@ func (g *z80cg) genFunc(f *Func) {
 		}
 	}
 	g.deadConsts = computeDeadConsts(f, g.ar)
+	if g.adl {
+		g.adlNoWrap = adlNoWrapIncrements(f)
+	}
 	g.callAddrArgs = callArgumentAddressConstants(f, g.ar)
 	g.ptrAddFolds = ptrAddConstantFolds(f, functionConstants(f))
 	g.ptrAddFoldedAdd = make(map[*Inst]bool, len(g.ptrAddFolds))

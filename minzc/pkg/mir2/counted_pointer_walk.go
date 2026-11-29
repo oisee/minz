@@ -134,7 +134,7 @@ func strengthReduceByteCountedPointers(f *Func) int {
 		}
 		var candidates []candidate
 		for _, x := range body.Insts {
-			if x.Op != OpPtrAdd || x.Ty != TyPtr || !plainCountedPointerInst(x) {
+			if x.Op != OpPtrAdd || !walkPointerTy(x.Ty) || !plainCountedPointerInst(x) || x.OffsetSign == OffsetSigned {
 				continue
 			}
 			offset := x.Src[1]
@@ -142,7 +142,7 @@ func strengthReduceByteCountedPointers(f *Func) int {
 				offset = ext.Src[0]
 			}
 			base := root(x.Src[0])
-			if offset == idx && base != NoReg && types[base] == TyPtr {
+			if offset == idx && base != NoReg && types[base] == x.Ty {
 				candidates = append(candidates, candidate{x, base})
 			}
 		}
@@ -177,9 +177,9 @@ func strengthReduceByteCountedPointers(f *Func) int {
 			if !ok {
 				walk = f.AllocReg()
 				bump := f.AllocReg()
-				head.Params = append(head.Params, BlockParam{Dst: walk, Ty: TyPtr, Class: ClassPointer})
+				head.Params = append(head.Params, BlockParam{Dst: walk, Ty: c.x.Ty, Class: ClassPointer})
 				incoming.Args = append(incoming.Args, c.base)
-				body.Insts = append(body.Insts, &Inst{Op: OpPtrBump, Dst: bump, Src: [2]Reg{walk}, Imm: 1, Ty: TyPtr, Cls: ClassPointer, SrcLine: next.SrcLine, SrcFile: next.SrcFile})
+				body.Insts = append(body.Insts, &Inst{Op: OpPtrBump, Dst: bump, Src: [2]Reg{walk}, Imm: 1, Ty: c.x.Ty, Cls: ClassPointer, SrcLine: next.SrcLine, SrcFile: next.SrcFile})
 				back.Args = append(back.Args, bump)
 				walks[c.base] = walk
 			}
@@ -204,5 +204,12 @@ func plainCountedPointerInst(x *Inst) bool {
 	y.Op, y.Dst, y.Src, y.Ty, y.Cls = 0, 0, [2]Reg{}, nil, 0
 	y.SrcLine, y.SrcFile = 0, ""
 	y.InBounds = false // a proof annotation, not an effect
+	y.OffsetSign = 0   // checked by the callers (ADL only)
 	return reflect.DeepEqual(y, Inst{})
 }
+
+// walkPointerTy accepts the untyped byte pointer of the Z80 (16 bits) and of
+// eZ80 ADL (24 bits). A walk p+k of a 24-bit pointer equals base + ext(i)
+// only while the 16-bit index i does not wrap; the walkers check that range
+// before admitting an ADL candidate.
+func walkPointerTy(t Ty) bool { return t == TyPtr || t == PtrFor(24) }

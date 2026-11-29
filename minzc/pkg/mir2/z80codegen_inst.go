@@ -13,9 +13,10 @@ import (
 
 func (g *z80cg) genInst(inst *Inst) {
 	if g.adl {
-		saved := g.addrMode
+		saved, savedInst := g.addrMode, g.adlCurInst
 		g.addrMode = g.z80AddressInst(inst)
-		defer func() { g.addrMode = saved }()
+		g.adlCurInst = inst
+		defer func() { g.addrMode, g.adlCurInst = saved, savedInst }()
 		// A pointer converted to a 24/32-bit integer keeps bits 16-23: they
 		// are captured before the 16-bit conversion and written into the
 		// wide value's third byte after it.
@@ -1425,8 +1426,9 @@ func (g *z80cg) genInst(inst *Inst) {
 		// the base; the subsequent OpLoad emits POP HL to restore it.
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
-		// ADL: only the generic form below widens the offset (ADR 0054 §3).
-		if !g.adl && g.tryPtrAddForms(inst) {
+		// ADL: the fused forms widen the offset first (adlPtrAddWiden); the
+		// byte-wise form, a 16-bit sum, is not used (ADR 0054 §3).
+		if g.tryPtrAddForms(inst) {
 			return
 		}
 		// A dead address constant has no materialised home: it is named as
