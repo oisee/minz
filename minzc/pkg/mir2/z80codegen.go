@@ -10,23 +10,11 @@ import (
 	"sync"
 )
 
-// Data directives longer than dataLineWrap values are written as lines of
-// dataLineChunk values (R03): one line per table made multi-kilobyte lines
-// that line-oriented tools could not read. Shorter tables keep one line.
-const (
-	dataLineWrap  = 1024
-	dataLineChunk = 64
-)
-
 func emitDBLine(sb *strings.Builder, data []byte) {
 	sb.WriteString("    DB ")
 	for i, b := range data {
 		if i > 0 {
-			if len(data) > dataLineWrap && i%dataLineChunk == 0 {
-				sb.WriteString("\n    DB ")
-			} else {
-				sb.WriteString(", ")
-			}
+			sb.WriteString(", ")
 		}
 		fmt.Fprintf(sb, "%d", b)
 	}
@@ -35,14 +23,9 @@ func emitDBLine(sb *strings.Builder, data []byte) {
 
 func emitDWLine(sb *strings.Builder, data []byte) {
 	sb.WriteString("    DW ")
-	n := len(data) / 2
 	for i := 0; i+1 < len(data); i += 2 {
 		if i > 0 {
-			if n > dataLineWrap && (i/2)%dataLineChunk == 0 {
-				sb.WriteString("\n    DW ")
-			} else {
-				sb.WriteString(", ")
-			}
+			sb.WriteString(", ")
 		}
 		w := uint16(data[i]) | (uint16(data[i+1]) << 8)
 		fmt.Fprintf(sb, "%d", w)

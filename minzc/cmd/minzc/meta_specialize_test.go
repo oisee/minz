@@ -144,10 +144,10 @@ func TestMetaSpecializeSpectrumSpeedAndBudget(t *testing.T) {
 		selected int
 		success  bool
 	}{
-		// The 25700-T budget must sit between the two candidates' measured max
-		// full busy T (25466 unrolled, 26001 compact after the ptr_add forms
-		// without the HL funnel) so only the faster candidate fits.
-		{"size", 0, 1, true}, {"speed", 0, 0, true}, {"budget", 32000, 1, true}, {"budget", 25700, 0, true}, {"budget", 1, -1, false},
+		// The 24900-T budget must sit between the two candidates' measured max
+		// full busy T (24652 unrolled, 25183 compact after re-entry-aware spill
+		// saves and precise scratch saves) so only the faster candidate fits.
+		{"size", 0, 1, true}, {"speed", 0, 0, true}, {"budget", 32000, 1, true}, {"budget", 24900, 0, true}, {"budget", 1, -1, false},
 	} {
 		t.Run(fmt.Sprintf("%s-%d", tc.goal, tc.budget), func(t *testing.T) {
 			dir := t.TempDir()
