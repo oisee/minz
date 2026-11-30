@@ -393,7 +393,7 @@ func (g *z80cg) storeSpill16(dst, src string) {
 		g.emitTSMCSpill(pair, src)
 	} else {
 		// Z80: only LD (nn),HL is native. DE/BC/SP need ED prefix (supported).
-		if g.adl && g.adlHomeWidth(dst) != 3 {
+		if g.wide24() && g.adlHomeWidth(dst) != 3 {
 			// ADL: a pair-width home is 3 bytes and takes the whole pair;
 			// any other target (label+offset, a word inside a wide home)
 			// gets exactly two bytes.
@@ -887,7 +887,7 @@ func (g *z80cg) emitMov(dst, src string, widthBits int) {
 	// 0-15 only. Every pair-to-pair copy moves all 24 bits (ADR 0054 §3),
 	// which is also correct for narrower values (their bits 16-23 are
 	// unspecified). PUSH/POP keep the flags.
-	if g.adl && isWholePair(dst) && isWholePair(src) {
+	if g.wide24() && isWholePair(dst) && isWholePair(src) {
 		g.emitf("    PUSH %s", src)
 		g.emitf("    POP %s", dst)
 		g.setCopy(dst, src)
