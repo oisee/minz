@@ -259,3 +259,27 @@ func TestADLUpperExchangeCopies(t *testing.T) {
 		t.Errorf("widening brackets left:\n%s", out)
 	}
 }
+
+func TestADLUpperShortForms(t *testing.T) {
+	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	out := adlUpperPass(hdr + "    LD A, L\n    SUB 0\n    LD A, H\n    SBC A, 4\n    JP M, .f_x\n    LD (x), A\n.f_x:\n    RET\n")
+	if strings.Contains(out, "SUB 0") || strings.Contains(out, "SBC A, 4") || !strings.Contains(out, "SUB 4") {
+		t.Errorf("compare with a zero low byte not shortened:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    LD A, L\n    SUB 1\n    LD A, H\n    SBC A, 4\n    JP M, .f_x\n    LD (x), A\n.f_x:\n    RET\n")
+	if !strings.Contains(out, "SBC A, 4") {
+		t.Errorf("compare with a non-zero low byte rewritten:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    LD A, IXH\n    PUSH AF\n    LD A, 0\n    LD H, A\n    POP AF\n    LD L, A\n    LD (y), HL\n    RET\n")
+	if strings.Contains(out, "PUSH AF") || !strings.Contains(out, "LD H, 0") {
+		t.Errorf("byte constant through A not shortened:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    LD DE, rw_Dmel\n    LD A, (DE)\n    LD (x), A\n    RET\n")
+	if strings.Contains(out, "LD DE") || !strings.Contains(out, "LD A, (rw_Dmel)") {
+		t.Errorf("byte load through a dead pair not shortened:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    LD DE, rw_dmel\n    LD A, (DE)\n    LD (DE), A\n    RET\n")
+	if !strings.Contains(out, "LD DE, rw_dmel") {
+		t.Errorf("byte load through a live pair rewritten:\n%s", out)
+	}
+}

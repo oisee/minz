@@ -2003,6 +2003,71 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 					}
 				}
 			}
+			// Short forms of emitter sequences (exact: same registers, same
+			// flags, nothing live is lost):
+			//   LD A,x / SUB 0 / LD A,y / SBC A,k  ->  LD A,y / SUB k
+			//     (SUB 0 clears the carry; SBC A,k with carry clear is SUB k
+			//     in A and in every flag)
+			//   PUSH AF / LD A,n / LD r,A / POP AF  ->  LD r,n
+			//   LD rr,sym / LD A,(rr) (or LD (rr),A), rr dead after -> LD A,(sym)
+			if n.label == "" {
+				j1 := adlNextInsn(nodes, i)
+				j2, j3 := -1, -1
+				if j1 > 0 {
+					j2 = adlNextInsn(nodes, j1)
+				}
+				if j2 > 0 {
+					j3 = adlNextInsn(nodes, j2)
+				}
+				free := func(js ...int) bool {
+					for _, j := range js {
+						if j <= 0 || touched[j] {
+							return false
+						}
+					}
+					return true
+				}
+				reg8 := func(o string) bool { _, ok := adlReg8[o]; return ok }
+				if free(j1, j2, j3) && in.mn == "LD" && len(in.ops) == 2 && in.ops[0] == "A" && reg8(in.ops[1]) {
+					a, b, c := nodes[j1].insn, nodes[j2].insn, nodes[j3].insn
+					if a.mn == "SUB" && len(a.ops) == 1 && a.ops[0] == "0" && b.mn == "LD" && len(b.ops) == 2 && b.ops[0] == "A" && reg8(b.ops[1]) &&
+						c.mn == "SBC" && len(c.ops) == 2 && c.ops[0] == "A" {
+						if _, imm := adlIsInt(c.ops[1]); imm || reg8(c.ops[1]) {
+							del[i], del[j1] = true, true
+							repl[j3] = []string{"    SUB " + c.ops[1]}
+							touched[i], touched[j1], touched[j2], touched[j3] = true, true, true, true
+							continue
+						}
+					}
+				}
+				if free(j1, j2, j3) && in.mn == "PUSH" && len(in.ops) == 1 && in.ops[0] == "AF" {
+					a, b, c := nodes[j1].insn, nodes[j2].insn, nodes[j3].insn
+					if a.mn == "LD" && len(a.ops) == 2 && a.ops[0] == "A" && b.mn == "LD" && len(b.ops) == 2 && b.ops[1] == "A" &&
+						b.ops[0] != "A" && reg8(b.ops[0]) && c.mn == "POP" && len(c.ops) == 1 && c.ops[0] == "AF" {
+						if _, imm := adlIsInt(a.ops[0+1]); imm {
+							del[i], del[j1], del[j3] = true, true, true
+							repl[j2] = []string{"    LD " + b.ops[0] + ", " + a.ops[1]}
+							touched[i], touched[j1], touched[j2], touched[j3] = true, true, true, true
+							continue
+						}
+					}
+				}
+				if free(j1) && in.mn == "LD" && len(in.ops) == 2 && (in.ops[0] == "BC" || in.ops[0] == "DE" || in.ops[0] == "HL") && adlIsGlobalLabelRef(in.ops[1]) {
+					a := nodes[j1].insn
+					ind := "(" + in.ops[0] + ")"
+					if a.mn == "LD" && len(a.ops) == 2 && (a.ops[0] == "A" && a.ops[1] == ind || a.ops[0] == ind && a.ops[1] == "A") &&
+						liveOut(j1)&adlPairAll(adlPairIndex[in.ops[0]]) == 0 {
+						del[i] = true
+						if a.ops[0] == "A" {
+							repl[j1] = []string{"    LD A, (" + nodes[i].rawOperand(1) + ")"}
+						} else {
+							repl[j1] = []string{"    LD (" + nodes[i].rawOperand(1) + "), A"}
+						}
+						touched[i], touched[j1] = true, true
+						continue
+					}
+				}
+			}
 			// EX DE,HL / EX DE,HL is the identity.
 			if in.mn == "EX" && len(in.ops) == 2 && in.ops[0] == "DE" && in.ops[1] == "HL" && n.label == "" {
 				if j := adlNextInsn(nodes, i); j > 0 && !touched[j] {
@@ -2168,4 +2233,23 @@ func adlByteCopy(x, y string) ([]string, bool) {
 		return nil, false
 	}
 	return []string{"    LD " + hi[py] + ", " + hi[px], "    LD " + lo[py] + ", " + lo[px]}, true
+}
+
+// rawOperand returns operand k of the node's instruction as written in the
+// source text (labels keep their case; adlInsn.ops is upper-cased).
+func (n *adlNode) rawOperand(k int) string {
+	code, _ := adlStripComment(n.raw)
+	t := strings.TrimSpace(code)
+	if j := strings.Index(t, ":"); j > 0 && !strings.ContainsAny(t[:j], " \t,()'\"") {
+		t = strings.TrimSpace(t[j+1:])
+	}
+	f := strings.Fields(t)
+	if len(f) == 0 {
+		return ""
+	}
+	ops := adlSplitOperands(strings.TrimSpace(t[len(f[0]):]))
+	if k >= len(ops) {
+		return ""
+	}
+	return strings.TrimSpace(ops[k])
 }
