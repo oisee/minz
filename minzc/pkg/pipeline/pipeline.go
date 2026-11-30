@@ -213,6 +213,13 @@ type Options struct {
 	// Spectrum Next: Z80 plus the Z80N instructions, ADR 0056), "ez80".
 	// When "ez80", the pipeline generates eZ80 ADL assembly instead of Z80.
 	Backend string
+	// TargetAllocCosts makes the speed-profile allocator price memory homes,
+	// pair copies, call-site saves and multiply staging in the target's own
+	// cycles (only the eZ80 has them). By default only multiply staging is
+	// (Target.AllocCostParts): the other parts made the large eZ80
+	// benchmark program slower in ADR 0056 stage B (MZ_W51_TCOST=15 is the
+	// same switch).
+	TargetAllocCosts bool
 	// EZ80Bare selects the bare eZ80 output shape (flat image at EZ80Origin,
 	// main called once, exit through OUT ($00),A) instead of an Agon MOS
 	// executable. Only meaningful with Backend "ez80".
@@ -1066,6 +1073,23 @@ func allocationTable(opt Options, ct mir2.CostTable, name string) mir2.CostTable
 	if z, ok := mir2.AllocKnobs(allocationCost); ok && !opt.OptSize && !opt.disableShiftCarryPreference && !z.OptimizeForSize {
 		z.ShiftCarryPreference = true
 		allocationCost = z
+	}
+	// The target's own allocator prices (ADR 0056 decision 3), speed profile
+	// only: the parts the target was measured to gain from by default, all
+	// parts under TargetAllocCosts; MZ_W51_TCOST=N selects the parts for
+	// measurement (a mir2.TargetCostParts mask).
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && !opt.OptSize && !z.OptimizeForSize {
+		parts := opt.target().AllocCostParts
+		if opt.TargetAllocCosts {
+			parts = mir2.CostAllParts
+		}
+		if v := w39Int("MZ_W51_TCOST", -1); v >= 0 {
+			parts = mir2.TargetCostParts(v)
+		}
+		if parts != 0 {
+			z.TargetCosts = parts
+			allocationCost = z
+		}
 	}
 	return allocationCost
 }

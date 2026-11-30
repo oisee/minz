@@ -275,6 +275,14 @@ func rematDecision(f *Func, lr *LivenessResult, ct CostTable) (map[Reg]bool, *Al
 	return remat, candidate
 }
 
+// affEdges returns the affinity edges (none without affinity).
+func affEdges(aff copyAffinity) map[Reg]map[Reg]int {
+	if aff == nil {
+		return nil
+	}
+	return aff.e
+}
+
 // pbqpSolve is PBQPAllocate's solver core.  remat names vregs that hold no
 // physical location: they are excluded from the interference graph so they
 // constrain nothing, and get LocRemat in the result.
@@ -315,6 +323,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 	applyDJNZCounterAffinityNudge(f, states, allLocs) // DJNZ counter → B (skip LD B,r, 4T)
 
 	if z, z80 := AllocKnobs(ct); z80 {
+		prices, own := z.prices()
 		if z.ShiftCarryPreference && !z.OptimizeForSize {
 			applyShiftCarryAffinityNudge(f, states, allLocs) // carry shl → A (ADD A,A, 4T)
 		}
@@ -323,7 +332,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 			applyAccumulatorPressureCosts(f, lr, states, allLocs, ct)
 		}
 		if z.Calls != nil {
-			applyCallCrossingCosts(f, lr, states, allLocs, loopWeightsFor(f, ct), z.Calls)
+			applyCallCrossingCosts(f, lr, states, allLocs, loopWeightsFor(f, ct), z.Calls, prices)
 		}
 		if w := loopWeightsFor(f, ct); w != nil && indexShapeCosts {
 			applyIndexShapeCosts(f, states, allLocs, w)
@@ -331,7 +340,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		// Asm.Clobbers is a Z80 register-class set, so excluding homes by it is
 		// only meaningful for a table that understands those classes.
 		applyAsmClobberCosts(f, lr, states, allLocs, ct)
-		applyADLWideMulClobberCosts(f, lr, states, allLocs, wideMulWeights(f, ct))
+		applyADLWideMulClobberCosts(f, lr, states, allLocs, wideMulWeights(f, ct), prices.MulStage, own && z.TargetCosts&CostMulStage != 0)
 	}
 
 	if z, ok := AllocKnobs(ct); ok && z.Pins != nil {
@@ -340,6 +349,9 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 	var aff copyAffinity
 	if z, ok := AllocKnobs(ct); ok && z.CopyAffinity {
 		aff = buildCopyAffinity(f, ig, states, loopWeightsFor(f, ct))
+		if p, own := z.prices(); own {
+			aff.pairCopy = p.PairCopy
+		}
 	}
 
 	result := &AllocResult{Locs: make(map[Reg]PhysLoc)}
@@ -350,7 +362,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 			initial[r] = &regState{info: st.info, costs: slices.Clone(st.costs)}
 		}
 		defer pbqpDebugDump(f, initial, allLocs, result)
-		for r, ns := range aff {
+		for r, ns := range affEdges(aff) {
 			for n, w := range ns {
 				if r < n {
 					fmt.Fprintf(os.Stderr, "  aff r%d-r%d w=%d\n", r, n, w)

@@ -42,6 +42,9 @@ type Target struct {
 	// Policies are the speed-profile passes measured to pay on this target
 	// (each was introduced and measured for one target; see TargetPolicy).
 	Policies TargetPolicy
+	// AllocCostParts are the allocator terms the speed profile prices in
+	// this target's own cycles by default (measured; see TargetCostParts).
+	AllocCostParts TargetCostParts
 	// costs holds the cost of the instruction forms that exist on this
 	// target beyond the Z80 base (from pkg/z80n for Z80N).
 	costs map[Form]InstrCost
@@ -218,7 +221,8 @@ type FormCount struct {
 // with, bound to the target (AllocTarget). Z80 and Z80N have the same
 // register file and the same per-location costs: the Z80 T-state numbers the
 // allocator used before targets existed. The eZ80 allocates with the same
-// numbers unless TargetCosts is set (ADR 0056 decision 3, stage B step 4).
+// numbers except for the parts the pipeline sets in TargetCosts
+// (Target.AllocCostParts; ADR 0056 decision 3, stage B step 4).
 func (t *Target) AllocCostTable() CostTable { return Z80CostTable{Target: t} }
 
 // AllocTarget returns the Z80-family target an allocation cost table feeds
@@ -273,7 +277,10 @@ var (
 		DataBytes: 0x0B0000 - 0x040000, // Agon RAM below the stack region
 		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
 		costs:     ez80Costs,
-		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams}
+		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams,
+		// No allocator term in eZ80 cycles by default yet (TargetAllocCosts
+		// turns them on for measurement).
+		AllocCostParts: 0}
 )
 
 // TargetByName returns the target for a backend name ("" is the Z80).

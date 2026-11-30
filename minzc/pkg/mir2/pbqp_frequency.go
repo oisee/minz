@@ -165,7 +165,7 @@ var allCallWrites = func() map[string]bool {
 
 // applyCallCrossingCosts adds, for every value live across a call, the cost
 // of saving each location the callee writes (see CallCostModel).
-func applyCallCrossingCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc, weights map[string]int, model *CallCostModel) {
+func applyCallCrossingCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc, weights map[string]int, model *CallCostModel, p allocPrices) {
 	if lr == nil || model == nil {
 		return
 	}
@@ -200,7 +200,7 @@ func applyCallCrossingCosts(f *Func, lr *LivenessResult, states map[Reg]*regStat
 						if state.costs[i] >= InfCost {
 							continue
 						}
-						if c := callCrossingCost(loc, writes, reenter); c > 0 {
+						if c := callCrossingCostWith(p, loc, writes, reenter); c > 0 {
 							state.costs[i] = min(state.costs[i]+c*weight, InfCost-1)
 						}
 					}
@@ -235,10 +235,15 @@ func callSiteWrites(inst *Inst, model *CallCostModel) (bool, map[string]bool) {
 }
 
 func callCrossingCost(loc PhysLoc, writes map[string]bool, reenter bool) int {
+	return callCrossingCostWith(z80AllocPrices, loc, writes, reenter)
+}
+
+// callCrossingCostWith is callCrossingCost with the given prices.
+func callCrossingCostWith(p allocPrices, loc PhysLoc, writes map[string]bool, reenter bool) int {
 	switch loc.Kind {
 	case LocMem:
 		if reenter {
-			return callSnapshotCost
+			return p.CallSnapshot
 		}
 		return 0
 	case LocReg, LocIXY, LocIXY8, LocDWord:
@@ -257,10 +262,10 @@ func callCrossingCost(loc PhysLoc, writes map[string]bool, reenter bool) int {
 	}
 	if loc.Kind == LocDWord && !hit {
 		// The high half lives in the shadow bank, which calls may swap.
-		return callSavePairCost
+		return p.CallSavePair
 	}
 	if loc.Kind == LocIXY || loc.Kind == LocIXY8 {
-		return callSaveIndexCost
+		return p.CallSaveIndex
 	}
-	return callSavePairCost
+	return p.CallSavePair
 }
