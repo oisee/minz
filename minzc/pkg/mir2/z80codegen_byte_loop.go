@@ -27,7 +27,7 @@ func (g *z80cg) genScanZero(x *Inst) {
 	g.emit("    XOR A")
 	label := g.trampIdx
 	g.trampIdx++
-	if g.adl && x.Ty == TyU16 {
+	if g.wide24() && x.Ty == TyU16 {
 		// ADL, base+i scan with a 16-bit index: HL and BC count 24 bits, the
 		// index wraps at 65536. Scan 65536 bytes per round (BC = $010000);
 		// after a miss, HL steps back 65536 bytes to base+0 again.
@@ -122,7 +122,7 @@ func (g *z80cg) genFillBytes(x *Inst) {
 		g.emit("    OR C")
 	}
 	g.emitf("    JRS Z, .byte_fill_done_%d", label)
-	if g.adl {
+	if g.wide24() {
 		// ADL: DE is a 24-bit address and LDIR counts all 24 bits of BC.
 		g.emit("    PUSH HL")
 		g.emit("    POP DE")
@@ -156,7 +156,7 @@ func (g *z80cg) genCopyBytes(x *Inst) {
 	label := g.trampIdx
 	g.trampIdx++
 	g.emitf("    JRS Z, .byte_copy_done_%d", label)
-	if g.adl {
+	if g.wide24() {
 		g.emitADLExtendPair("BC", false) // LDIR counts all 24 bits of BC
 	}
 	g.emit("    LDIR")
