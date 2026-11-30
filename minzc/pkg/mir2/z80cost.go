@@ -87,7 +87,7 @@ type Z80CostTable struct {
 	// AccPressurePerUse is the accumulator-pressure charge per A-working
 	// instruction when LoopWeightCap is set (8 when 0).
 	AccPressurePerUse int
-	Calls          *CallCostModel
+	Calls             *CallCostModel
 	// CopyAffinity adds copy-affinity edges to the solve (pbqp_copy_edges.go).
 	CopyAffinity bool
 	// Pins, when set, holds the values RewriteSpills left in memory (they get
