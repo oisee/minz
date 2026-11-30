@@ -707,10 +707,10 @@ func (g *z80cg) pickupCallResults(results []parallelCopy, saved []string, flagRe
 		} else {
 			src := snapshot[regToPairMap[r.srcName]]
 			switch {
-			case g.adl && p != "":
+			case g.wide24() && p != "":
 				// eZ80 LD rr,(IX+d) loads all 24 bits of the pushed pair.
 				g.emitf("    LD %s, (IX+%d)", p, src)
-			case g.adl:
+			case g.wide24():
 				g.emit("    PUSH HL")
 				g.emitf("    LD HL, (IX+%d)", src)
 				g.emitMov(r.dstName, "HL", z80ValueWidth(r.ty))
