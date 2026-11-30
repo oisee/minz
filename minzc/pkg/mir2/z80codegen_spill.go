@@ -25,8 +25,8 @@ func z80SpillBytes(ty Ty) int {
 // lends its third byte to a neighbour (ADR 0054).
 func (g *z80cg) spillBytes(ty Ty) int {
 	n := z80SpillBytes(ty)
-	if g.adl && n == 2 {
-		return 3
+	if n == 2 {
+		return g.pairBytes()
 	}
 	return n
 }
