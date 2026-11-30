@@ -717,6 +717,29 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			mir2.NarrowWideningByteMul(f)
 		}
 	}
+	// eZ80 speed: loop invariants passed around a loop as header
+	// parameters become plain values (invariant_block_params.go), so a
+	// spilled invariant is stored once, not on every iteration.
+	// MZ_W46_Z80=1 applies it to the Z80 speed profile too, to measure
+	// whether it pays there (it is not enabled for Z80).
+	if (opt.Backend == "ez80" || (opt.Backend == "" || opt.Backend == "z80") && w39Int("MZ_W46_Z80", 0) != 0) && !opt.OptSize && w39Int("MZ_W46_INV", 1) != 0 {
+		for _, f := range m.Funcs {
+			mir2.EliminateInvariantBlockParams(f)
+		}
+		if err := mir2.Verify(m); err != nil {
+			return s, fmt.Errorf("MIR2 verify after invariant block parameters: %w", err)
+		}
+	}
+	// eZ80 ADL speed: share index arithmetic across blocks and address
+	// adjacent elements from one scaled index (adl_index_share.go).
+	if opt.Backend == "ez80" && !opt.OptSize && w39Int("MZ_W46_IDX", 1) != 0 {
+		for _, f := range m.Funcs {
+			mir2.ShareADLIndexArithmetic(f, w39Int("MZ_W46_IDX", 1) == 1)
+		}
+		if err := mir2.Verify(m); err != nil {
+			return s, fmt.Errorf("MIR2 verify after ADL index sharing: %w", err)
+		}
+	}
 	// eZ80 ADL: widening multiplies whose product is shifted and truncated
 	// become MLT forms (adl_wide_mul.go). The last MIR rewrite before
 	// allocation: no other pass sees the marked instructions.

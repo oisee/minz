@@ -43,13 +43,24 @@ type SpillRewriteResult struct {
 	Temps  map[Reg]bool // the reload/definition temporaries
 	Origin map[Reg]Reg  // temporary -> the pinned value it stores or reloads
 	Remat  int          // constants rematerialised per block
+	// Hoisted are reloads placed in a loop's preheader for the whole loop
+	// (W46). They are not pinned out of memory: if one finds no register,
+	// foldSpilledTemps folds it back into the pinned value.
+	Hoisted map[Reg]bool
 }
 
 // RewriteSpills rewrites the given memory-homed values of f (see above) and
 // returns which values it pinned to memory. m supplies fresh register
 // numbers unique in the module.
 func RewriteSpills(m *Module, f *Func, spilled []Reg) SpillRewriteResult {
-	res := SpillRewriteResult{Pinned: map[Reg]bool{}, Temps: map[Reg]bool{}, Origin: map[Reg]Reg{}}
+	return rewriteSpills(m, f, spilled, nil)
+}
+
+// rewriteSpills is RewriteSpills; memory lists the values already pinned to
+// memory by earlier rounds (they hold no register), which the loop-reload
+// hoisting needs for its register-pressure estimate.
+func rewriteSpills(m *Module, f *Func, spilled []Reg, memory map[Reg]bool) SpillRewriteResult {
+	res := SpillRewriteResult{Pinned: map[Reg]bool{}, Temps: map[Reg]bool{}, Origin: map[Reg]Reg{}, Hoisted: map[Reg]bool{}}
 	if f.Attrs.HasAsm || f.Attrs.IsExtern || len(f.Blocks) == 0 {
 		return res
 	}
@@ -88,6 +99,7 @@ func RewriteSpills(m *Module, f *Func, spilled []Reg) SpillRewriteResult {
 			}
 		}
 	}
+	var hoistPressure map[string]int
 	excluded := map[Reg]bool{}
 	for _, b := range f.Blocks {
 		if t, ok := b.Term.(*TermDJNZ); ok {
@@ -174,8 +186,36 @@ func RewriteSpills(m *Module, f *Func, spilled []Reg) SpillRewriteResult {
 			}
 			return t
 		}
+		// A value neither stored nor redefined in a call-free loop and read
+		// in it is reloaded once in the loop's preheader (W46, live-range
+		// splitting at loop boundaries).
+		hoist := map[string]Reg{}
+		if hoistLoopReloads {
+			if hoistPressure == nil {
+				hoistPressure = loopHeaderPressure(f, spilled, memory)
+			}
+			for _, l := range hoistLoops(f, ds, ps, r) {
+				need := 2
+				if ri.Ty.Width() <= 8 {
+					need = 1
+				}
+				if hoistPressure[l.Header.Label]+need > hoistLimit {
+					continue
+				}
+				hoistPressure[l.Header.Label] += need
+				t := fresh()
+				res.Origin[t] = r
+				res.Hoisted[t] = true
+				ld := &Inst{Op: OpMove, Dst: t, Ty: ri.Ty, Cls: ri.Cls}
+				ld.Src[0] = r
+				l.Preheader.Insts = append(l.Preheader.Insts, ld)
+				for label := range l.Blocks {
+					hoist[label] = t
+				}
+			}
+		}
 		for _, b := range f.Blocks {
-			var reload Reg
+			reload := hoist[b.Label]
 			for k := 0; k < len(b.Insts); k++ {
 				x := b.Insts[k]
 				if stores[x] {
@@ -307,6 +347,7 @@ func AllocateWithSpillRewrite(m *Module, f *Func, ct Z80CostTable, rounds int) (
 	var stats SpillRewriteStats
 	pins := &SpillPins{Mem: map[Reg]bool{}, NoMem: map[Reg]bool{}}
 	origin := map[Reg]Reg{}
+	hoisted := map[Reg]bool{}
 	// Stage 3: values live through a loop that needs all registers, unused
 	// in it, are spilled before the first solve.
 	if limit := loopSplitLimit; limit > 0 {
@@ -326,6 +367,9 @@ func AllocateWithSpillRewrite(m *Module, f *Func, ct Z80CostTable, rounds int) (
 			for t, r := range res.Origin {
 				origin[t] = r
 			}
+			for t := range res.Hoisted {
+				hoisted[t] = true
+			}
 			ct.Pins = pins
 		}
 	}
@@ -336,7 +380,7 @@ func AllocateWithSpillRewrite(m *Module, f *Func, ct Z80CostTable, rounds int) (
 		var ig *InterferenceGraph
 		var weight map[Reg]int
 		for _, r := range ar.Spilled {
-			if pins.Mem[r] {
+			if pins.Mem[r] || hoisted[r] {
 				continue
 			}
 			if !pins.NoMem[r] {
@@ -369,7 +413,7 @@ func AllocateWithSpillRewrite(m *Module, f *Func, ct Z80CostTable, rounds int) (
 		if len(todo) == 0 {
 			break
 		}
-		res := RewriteSpills(m, f, todo)
+		res := rewriteSpills(m, f, todo, pins.Mem)
 		if len(res.Pinned) == 0 && res.Remat == 0 {
 			break
 		}
@@ -388,6 +432,9 @@ func AllocateWithSpillRewrite(m *Module, f *Func, ct Z80CostTable, rounds int) (
 		}
 		for t, r := range res.Origin {
 			origin[t] = r
+		}
+		for t := range res.Hoisted {
+			hoisted[t] = true
 		}
 		DeadStoreElim(f)
 		ct.Pins = pins
@@ -477,6 +524,9 @@ func VerifySpillRewrite(f *Func, res SpillRewriteResult) error {
 		check[r] = true
 	}
 	for r := range res.Temps {
+		check[r] = true
+	}
+	for r := range res.Hoisted {
 		check[r] = true
 	}
 	type site struct {
@@ -688,6 +738,103 @@ func loopBodies(f *Func) []map[string]bool {
 	out := make([]map[string]bool, 0, len(order))
 	for _, h := range order {
 		out = append(out, bodies[h])
+	}
+	return out
+}
+
+// hoistLoopReloads: reloads of spilled loop invariants move to the loop's
+// preheader (MZ_W46_HOIST=0: off, for measurement).
+var hoistLoopReloads = os.Getenv("MZ_W46_HOIST") != "0"
+
+// hoistLimit is the register budget in byte halves (BC, DE, HL, IX, IY: 10)
+// that live values at a loop header plus hoisted reloads may use
+// (MZ_W46_HOISTLIM). Measured on a large eZ80 benchmark program (avg cycles/picture):
+// 4: 2,774,475; 5: 2,773,771; 6: 2,757,936; 7, 8, none: 2,771,646.
+var hoistLimit = func() int {
+	if v, err := strconv.Atoi(os.Getenv("MZ_W46_HOISTLIM")); err == nil {
+		return v
+	}
+	return 6
+}()
+
+// loopHeaderPressure estimates, per block, the byte halves held by values
+// live into it that keep a register: not already in memory and not being
+// spilled now.
+func loopHeaderPressure(f *Func, spilled []Reg, memory map[Reg]bool) map[string]int {
+	info := collectRegInfo(f)
+	lr := ComputeLiveness(f)
+	gone := map[Reg]bool{}
+	for _, r := range spilled {
+		gone[r] = true
+	}
+	out := map[string]int{}
+	for i, b := range f.Blocks {
+		n := 0
+		lr.LiveIn[i].Each(func(r Reg) {
+			if gone[r] || memory[r] {
+				return
+			}
+			if ri, ok := info[r]; ok && ri.Ty != nil && ri.Ty.Width() <= 8 {
+				n++
+			} else {
+				n += 2
+			}
+		})
+		out[b.Label] = n
+	}
+	return out
+}
+
+// hoistLoops returns the outermost natural loops of f in which pinned value
+// r (definitions ds, block-parameter definitions ps) is read but neither
+// defined nor stored, that contain no call, inline asm or other opaque
+// instruction, and whose preheader enters only the loop (an unconditional
+// jump), so a reload at the preheader's end runs once per loop execution.
+func hoistLoops(f *Func, ds []*Inst, ps []*Block, r Reg) []*NaturalLoop {
+	var cands []*NaturalLoop
+	for _, l := range AnalyzeNaturalLoops(f) {
+		if l.Opaque || l.Entry == nil {
+			continue
+		}
+		bad, used := false, false
+		for _, b := range ps {
+			if l.Blocks[b.Label] {
+				bad = true
+			}
+		}
+		for _, b := range f.Blocks {
+			if !l.Blocks[b.Label] {
+				continue
+			}
+			for _, x := range b.Insts {
+				if slices.Contains(ds, x) || x.Dst == r {
+					bad = true
+				}
+				if instUsesReg(x, r) {
+					used = true
+				}
+			}
+			if b.Term != nil && slices.Contains(b.Term.termUses(), r) {
+				used = true
+			}
+		}
+		if !bad && used {
+			cands = append(cands, l)
+		}
+	}
+	// Outermost first (innermost measured identical on a large eZ80 benchmark program).
+	slices.SortFunc(cands, func(a, b *NaturalLoop) int { return len(b.Blocks) - len(a.Blocks) })
+	var out []*NaturalLoop
+	for _, l := range cands {
+		overlap := false
+		for _, o := range out {
+			if o.Blocks[l.Header.Label] || l.Blocks[o.Header.Label] {
+				overlap = true
+			}
+		}
+		if !overlap {
+			out = append(out, l)
+		}
 	}
 	return out
 }
