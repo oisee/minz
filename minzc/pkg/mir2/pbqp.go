@@ -195,7 +195,7 @@ func nodeCosts(f *Func, info map[Reg]RegInfo, ct CostTable, locs []PhysLoc) map[
 // therefore the result — stays deterministic.
 func PBQPAllocate(f *Func, lr *LivenessResult, ct CostTable) *AllocResult {
 	if f.Attrs.IsExtern {
-		if _, isZ80 := ct.(Z80CostTable); isZ80 {
+		if AllocTarget(ct) != nil {
 			if locs, e := Z80ExternParamLocations(f); e == nil {
 				ar := &AllocResult{Locs: locs}
 				for _, p := range f.Contract.Params {
@@ -314,12 +314,12 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 	applyMul16DEAffinityNudge(f, states, allLocs)     // mul16 rhs → DE (skip LD D/E setup, 8T)
 	applyDJNZCounterAffinityNudge(f, states, allLocs) // DJNZ counter → B (skip LD B,r, 4T)
 
-	if z, z80 := ct.(Z80CostTable); z80 {
+	if z, z80 := AllocKnobs(ct); z80 {
 		if z.ShiftCarryPreference && !z.OptimizeForSize {
 			applyShiftCarryAffinityNudge(f, states, allLocs) // carry shl → A (ADD A,A, 4T)
 		}
 		applyByteMemoryCosts(f, lr, states, allLocs)
-		if ct.(Z80CostTable).AccumulatorPressure {
+		if z.AccumulatorPressure {
 			applyAccumulatorPressureCosts(f, lr, states, allLocs, ct)
 		}
 		if z.Calls != nil {
@@ -334,11 +334,11 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		applyADLWideMulClobberCosts(f, lr, states, allLocs, wideMulWeights(f, ct))
 	}
 
-	if z, ok := ct.(Z80CostTable); ok && z.Pins != nil {
+	if z, ok := AllocKnobs(ct); ok && z.Pins != nil {
 		applySpillPins(states, allLocs, z.Pins)
 	}
 	var aff copyAffinity
-	if z, ok := ct.(Z80CostTable); ok && z.CopyAffinity {
+	if z, ok := AllocKnobs(ct); ok && z.CopyAffinity {
 		aff = buildCopyAffinity(f, ig, states, loopWeightsFor(f, ct))
 	}
 
@@ -631,7 +631,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 	if aff != nil && coalesceCostAware {
 		oracle = aff.oracle(f, raw, states, allLocs, result)
 	}
-	if z, ok := ct.(Z80CostTable); ok && z.Pins != nil {
+	if z, ok := AllocKnobs(ct); ok && z.Pins != nil {
 		oracle = z.Pins.guard(oracle)
 	}
 	coalesceAllocResultWith(f, result, lr, oracle, ct)

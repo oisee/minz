@@ -43,7 +43,7 @@ func coalesceAllocResultWith(f *Func, result *AllocResult, lr *LivenessResult, o
 	if len(result.Locs) == 0 {
 		return
 	}
-	if z, ok := tableOrDefault(tables).(Z80CostTable); ok && z.CopyAffinity && coalesceAllOff {
+	if z, ok := AllocKnobs(tableOrDefault(tables)); ok && z.CopyAffinity && coalesceAllOff {
 		return
 	}
 	// Byte-lane homes for pack_bytes, after every coalescing step below.
@@ -91,7 +91,7 @@ func coalesceAllocResultWith(f *Func, result *AllocResult, lr *LivenessResult, o
 	// Only loop counters under accumulator pressure are kept out of A here; an
 	// accumulator such as a running CRC still follows its A-form affinities.
 	accPressure := map[Reg]int{}
-	if z80ct, z80 := tableOrDefault(tables).(Z80CostTable); z80 && z80ct.AccumulatorPressure {
+	if z80ct, z80 := AllocKnobs(tableOrDefault(tables)); z80 && z80ct.AccumulatorPressure {
 		counters := loopCounters(f)
 		for r, p := range accumulatorPressure(f, lr) {
 			if counters[r] {
@@ -175,7 +175,7 @@ func coalesceAllocResultWith(f *Func, result *AllocResult, lr *LivenessResult, o
 	info := collectRegInfo(f)
 	// Asm.Clobbers is a Z80 register-class set; only a table that understands
 	// those classes can exclude homes by it.
-	_, z80Table := ct.(Z80CostTable)
+	z80Table := AllocTarget(ct) != nil
 	asmAvoid := asmClobberAvoid(f, lr)
 	nonFlag := nonFlagDefs(f)
 	canRecolor := func(r Reg, loc PhysLoc) bool {
@@ -238,7 +238,7 @@ func coalesceAllocResultWith(f *Func, result *AllocResult, lr *LivenessResult, o
 	// against the copies (pbqp_copy_edges.go); forcing results into A here
 	// would split a chain it kept in one register.
 	skipISA := false
-	if z, ok := ct.(Z80CostTable); ok && z.CopyAffinity && coalesceISAOff {
+	if z, ok := AllocKnobs(ct); ok && z.CopyAffinity && coalesceISAOff {
 		skipISA = true
 	}
 	for _, b := range f.Blocks {

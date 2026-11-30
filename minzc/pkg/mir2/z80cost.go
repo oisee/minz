@@ -93,6 +93,9 @@ type Z80CostTable struct {
 	// Pins, when set, holds the values RewriteSpills left in memory (they get
 	// only a memory home) and its temporaries (never a memory home).
 	Pins *SpillPins
+	// Target is the processor whose emitter the allocation feeds (ADR 0056);
+	// nil is the Z80. The allocator asks AllocTarget, not the table type.
+	Target *Target
 }
 
 // SpillPins is what the solver must respect after RewriteSpills.

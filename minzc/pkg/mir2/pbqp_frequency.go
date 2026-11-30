@@ -135,7 +135,7 @@ func loopDepths(f *Func) map[string]int {
 // loopWeightsFor returns the block weights the cost table asks for, or nil
 // when the table does not weight by frequency.
 func loopWeightsFor(f *Func, ct CostTable) map[string]int {
-	z, ok := ct.(Z80CostTable)
+	z, ok := AllocKnobs(ct)
 	if !ok || z.LoopWeightCap <= 0 {
 		return nil
 	}

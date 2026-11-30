@@ -89,7 +89,7 @@ func pfccoWordLiteralClass(cls RegClass) bool {
 // costs. Callers must invoke it before allocation, with the selected contracts.
 // Greedy compilation does not use this transformation.
 func PlacePFCCOCallWordLiterals(m *Module, cs ContractSet, ct CostTable) int {
-	if _, ok := ct.(Z80CostTable); !ok {
+	if AllocTarget(ct) == nil {
 		return 0
 	}
 	changed := 0

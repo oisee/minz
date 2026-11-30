@@ -766,12 +766,12 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		for _, f := range funcs {
 			lr := mir2.ComputeLiveness(f)
 			allocationCost := allocationTable(opt, ct, f.Name)
-			if z, ok := allocationCost.(mir2.Z80CostTable); ok && calls != nil {
+			if z, ok := mir2.AllocKnobs(allocationCost); ok && calls != nil {
 				z.Calls = calls
 				allocationCost = z
 			}
 			var ar *mir2.AllocResult
-			if z, ok := allocationCost.(mir2.Z80CostTable); ok && final && spillRewriteEnabled(opt) {
+			if z, ok := mir2.AllocKnobs(allocationCost); ok && final && spillRewriteEnabled(opt) {
 				var st mir2.SpillRewriteStats
 				ar, st = mir2.AllocateWithSpillRewrite(m, f, z, w39Int("MZ_W39_SPILLROUNDS", 8))
 				if st.Err != nil && spillErr == nil {
@@ -1046,24 +1046,24 @@ func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Ste
 func allocationTable(opt Options, ct mir2.CostTable, name string) mir2.CostTable {
 	allocationCost := ct
 	if variantFor(opt, name).SizeAllocation {
-		allocationCost = mir2.Z80CostTable{OptimizeForSize: true}
+		allocationCost = mir2.Z80CostTable{OptimizeForSize: true, Target: mir2.AllocTarget(ct)}
 	}
 	// eZ80 has no variant search (it is Z80-measured), so the accumulator
 	// pressure term that the search picks per function on Z80 is on for
 	// every eZ80 function in the speed profile.
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && (variantFor(opt, name).AccPressure || opt.target().Applies(mir2.PolicyAccPressure) && !opt.OptSize && !opt.disableEZ80AccPressure && w39Int("MZ_W39_NOACC", 0) == 0) {
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && (variantFor(opt, name).AccPressure || opt.target().Applies(mir2.PolicyAccPressure) && !opt.OptSize && !opt.disableEZ80AccPressure && w39Int("MZ_W39_NOACC", 0) == 0) {
 		z.AccumulatorPressure = true
 		allocationCost = z
 	}
 	// Execution-frequency weights (W39 stage 1, pbqp_frequency.go).
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && w39Target(opt) {
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && w39Target(opt) {
 		z.LoopWeightCap = w39Int("MZ_W39_LOOPCAP", 3)
 		z.LoopWeightBase = w39Int("MZ_W39_LOOPBASE", 8)
 		z.AccPressurePerUse = w39Int("MZ_W39_ACCUSE", 8)
 		z.CopyAffinity = w39Int("MZ_W39_AFF", 1) != 0
 		allocationCost = z
 	}
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && !opt.OptSize && !opt.disableShiftCarryPreference && !z.OptimizeForSize {
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && !opt.OptSize && !opt.disableShiftCarryPreference && !z.OptimizeForSize {
 		z.ShiftCarryPreference = true
 		allocationCost = z
 	}
@@ -1217,7 +1217,7 @@ func CompileHIRWithOptions(hm *hir.Module, opts Options) (string, error) {
 		return "", fmt.Errorf("MIR2 verify: %w", err)
 	}
 
-	ct := mir2.Z80CostTable{}
+	ct := opts.target().AllocCostTable()
 
 	// Phase 6f: inline trivial functions (≤4 instructions, single block, leaf).
 	if mir2.InlineTrivial(m, 4) {

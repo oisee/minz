@@ -65,7 +65,7 @@ func recolorPackLanes(f *Func, result *AllocResult, lr *LivenessResult, ct CostT
 		return
 	}
 	info := collectRegInfo(f)
-	_, z80Table := ct.(Z80CostTable)
+	z80Table := AllocTarget(ct) != nil
 	asmAvoid := asmClobberAvoid(f, lr)
 	ig := BuildInterferenceGraph(f, lr)
 	// A byte held across a call took a home the callee preserves; the lane

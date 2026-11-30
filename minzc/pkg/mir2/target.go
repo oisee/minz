@@ -215,11 +215,33 @@ type FormCount struct {
 }
 
 // AllocCostTable returns the per-location cost table the allocator solves
-// with. Z80 and Z80N have the same register file and the same per-location
-// costs, so both get Z80CostTable — the numbers the allocator used before
-// targets existed. The eZ80 also allocates with it until stage B (ADR 0054
-// §8, ADR 0056 decision 3).
-func (t *Target) AllocCostTable() Z80CostTable { return Z80CostTable{} }
+// with, bound to the target (AllocTarget). Z80 and Z80N have the same
+// register file and the same per-location costs: the Z80 T-state numbers the
+// allocator used before targets existed. The eZ80 allocates with the same
+// numbers unless TargetCosts is set (ADR 0056 decision 3, stage B step 4).
+func (t *Target) AllocCostTable() CostTable { return Z80CostTable{Target: t} }
+
+// AllocTarget returns the Z80-family target an allocation cost table feeds
+// (nil Target is the Z80), or nil for another backend's table. The
+// allocator's emitter-specific terms (Z80 register classes, contracts,
+// extern locations, inline-asm clobbers) ask this, not the table's type.
+func AllocTarget(ct CostTable) *Target {
+	z, ok := ct.(Z80CostTable)
+	if !ok {
+		return nil
+	}
+	if z.Target == nil {
+		return TargetZ80
+	}
+	return z.Target
+}
+
+// AllocKnobs returns the allocation knobs (accumulator pressure, frequency
+// weights, copy affinity, spill pins, call model) of a Z80-family table.
+func AllocKnobs(ct CostTable) (Z80CostTable, bool) {
+	z, ok := ct.(Z80CostTable)
+	return z, ok
+}
 
 // z80nCost prices a Z80N instruction from the pkg/z80n table.
 func z80nCost(op byte) InstrCost {

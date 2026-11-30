@@ -201,7 +201,7 @@ func candidateParamOnlyChoices(f *Func, ct CostTable) []*ContractChoice {
 // hard ABI pins. At most three ordinary word parameters can occupy HL/DE/BC;
 // equal zero-cost preferences are not a physical infeasibility proof.
 func candidatePFCCOWordChoices(f *Func, ct CostTable) []*ContractChoice {
-	if _, z80 := ct.(Z80CostTable); !z80 || len(f.Contract.Params) > 3 {
+	if AllocTarget(ct) == nil || len(f.Contract.Params) > 3 {
 		return candidateParamOnlyChoices(f, ct)
 	}
 	for _, p := range f.Contract.Params {
@@ -282,7 +282,7 @@ func pfccoEdgeCost(caller *Func, callerCh *ContractChoice, calleeName string, ca
 					argClass = ClassGeneral
 				}
 				wantClass := calleeCh.ParamClasses[ai]
-				if _, z80 := ct.(Z80CostTable); z80 && caller.mod != nil && pfccoWordLiteralClass(wantClass) {
+				if AllocTarget(ct) != nil && caller.mod != nil && pfccoWordLiteralClass(wantClass) {
 					callee := caller.mod.FuncByName(calleeName)
 					if callee != nil && !callee.Attrs.IsExtern && !callee.Attrs.FixedIndirectABI && !funcHasAsm(callee) && ai < len(callee.Contract.Params) && !callee.Contract.Params[ai].ClassHard {
 						if d := pfccoCallWordLiteral(caller, inst, ai); d != nil && d.Ty == callee.Contract.Params[ai].Ty {
@@ -573,7 +573,7 @@ func pfccoBodyUnaryCost(f *Func, choice *ContractChoice, ct CostTable) int {
 			continue
 		}
 		natural := inferNaturalClass(&body, p.Reg, nil)
-		if _, z80 := ct.(Z80CostTable); z80 && pfccoLiteralAccumulatorDemand(&body, p.Reg) {
+		if AllocTarget(ct) != nil && pfccoLiteralAccumulatorDemand(&body, p.Reg) {
 			natural = ClassAcc
 		}
 		total += pfccoAdapterCost(choice.ParamClasses[i], natural, ct)
@@ -620,7 +620,7 @@ func pfccoHasBodyUse(f *Func, r Reg, seen map[Reg]bool) bool {
 // flags and index constraints must not be relaxed by this byte-only repair.
 func pfccoAdapterCost(from, to RegClass, ct CostTable) int {
 	cost := classMoveCost(from, to, ct)
-	if _, ok := ct.(Z80CostTable); !ok {
+	if AllocTarget(ct) == nil {
 		return cost
 	}
 	src, dst := bestLocForClass(from, ct), bestLocForClass(to, ct)
