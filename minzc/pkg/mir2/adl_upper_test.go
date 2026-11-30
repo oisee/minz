@@ -283,3 +283,14 @@ func TestADLUpperShortForms(t *testing.T) {
 		t.Errorf("byte load through a live pair rewritten:\n%s", out)
 	}
 }
+
+// Found by fuzz_ptr: PUSH DE / POP HL (DE dead only because a later POP DE
+// reloads it) must not become EX DE,HL in the same round in which the
+// PUSH DE / POP DE around it is deleted as redundant.
+func TestADLUpperExchangeAloneInRound(t *testing.T) {
+	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	out := adlUpperPass(hdr + "    PUSH HL\n    PUSH DE\n    PUSH DE\n    PUSH DE\n    POP HL\n    POP DE\n    OR A\n    SBC HL, DE\n    POP DE\n    POP HL\n    JR Z, .f_x\n    LD (HL), A\n.f_x:\n    LD (DE), A\n    RET\n")
+	if strings.Contains(out, "EX DE, HL\n    OR A\n    SBC HL, DE") {
+		t.Errorf("exchange broke the compare of DE with itself:\n%s", out)
+	}
+}

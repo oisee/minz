@@ -1963,7 +1963,7 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 		}
 		nodes = kept
 	}
-	for round := 0; round < 8; round++ {
+	for round := 0; round < 256; round++ {
 		r := adlBuildRegion(nodes, ret)
 		if r.opaque {
 			return nodes, changed
@@ -1973,6 +1973,7 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 		del := map[int]bool{}
 		repl := map[int][]string{}
 		touched := map[int]bool{}
+	nodeLoop:
 		for i, n := range nodes {
 			in := n.insn
 			if in == nil || touched[i] {
@@ -2113,10 +2114,18 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 				}
 				// PUSH HL / POP DE (or the reverse) with the source dead
 				// afterwards: EX DE,HL moves all 24 bits (1 cycle, not 8).
+				// Unlike every other rewrite here it changes a register the
+				// original code left alone (the source), so its liveness
+				// premise can be broken by another rewrite of the same round
+				// (deleting a later POP of the source makes the source live):
+				// it is applied alone, and ends the round.
 				if (in.ops[0] == "HL" && y == "DE" || in.ops[0] == "DE" && y == "HL") && liveOut(j)&adlPairAll(adlPairIndex[in.ops[0]]) == 0 {
-					del[i] = true
-					repl[j] = []string{"    EX DE, HL"}
-					touched[i], touched[j] = true, true
+					if len(del) == 0 && len(repl) == 0 {
+						del[i] = true
+						repl[j] = []string{"    EX DE, HL"}
+						touched[i], touched[j] = true, true
+						break nodeLoop
+					}
 					continue
 				}
 				if code, ok := adlByteCopy(in.ops[0], y); ok {
