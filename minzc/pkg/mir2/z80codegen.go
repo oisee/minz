@@ -822,6 +822,23 @@ func (c *validationCache) validate(asm string, z80n bool) []z80validate.Error {
 // pointers (eZ80 ADL, ADR 0054).
 func (g *z80cg) wide24() bool { return g.target.Has(FeatWide24) }
 
+// pointerBits is the target's pointer width (16 when no target is set).
+func (g *z80cg) pointerBits() int {
+	if g.target == nil {
+		return 16
+	}
+	return g.target.PointerBits
+}
+
+// pairBytes is the width of a register pair, and so of a pair-width home or
+// a LD rr,nn immediate (2 when no target is set).
+func (g *z80cg) pairBytes() int {
+	if g.target == nil {
+		return 2
+	}
+	return g.target.PairBits / 8
+}
+
 type z80cg struct {
 	// target is the processor description (ADR 0056); never nil.
 	target *Target

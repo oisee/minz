@@ -12,7 +12,7 @@ import (
 
 // adlPointerMemory reports a load or store of a 24-bit pointer in ADL.
 func (g *z80cg) adlPointerMemory(inst *Inst) bool {
-	return g.adl && g.mod != nil && g.mod.PointerBits == 24 && IsPointer(inst.Ty)
+	return g.wide24() && g.mod != nil && g.mod.PointerBits == g.pointerBits() && IsPointer(inst.Ty)
 }
 
 // adlAddress places the address operand of inst in HL, IX or IY (or names a
@@ -305,8 +305,8 @@ func (g *z80cg) adlStorePointerUpper(dst string) {
 // wordImm is the immediate of a pair-width constant: its low 16 bits, or in
 // ADL all 24 bits of a pointer constant (an address above 64 KB).
 func (g *z80cg) wordImm(ty Ty, v int64) int64 {
-	if g.adl && ty != nil && IsPointer(ty) {
-		return v & 0xFFFFFF
+	if ty != nil && IsPointer(ty) {
+		return v & (1<<g.pointerBits() - 1)
 	}
 	return v & 0xFFFF
 }
