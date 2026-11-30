@@ -18,8 +18,9 @@ import (
 //
 // Stage A of ADR 0056: TargetZ80 is exactly today's Z80 (the allocator still
 // gets Z80CostTable's numbers, through AllocCostTable), TargetZ80N is the Z80
-// plus the Z80N features and their costs. TargetEZ80 is described for stage
-// B; the eZ80 emitter mode still runs on its ADL flag.
+// plus the Z80N features and their costs. Stage B: the emitter's eZ80 (ADL)
+// decisions ask TargetEZ80 (FeatWide24, FeatMLT, widths), whose forms are
+// priced in eZ80 cycles.
 type Target struct {
 	// Name is the CLI spelling (-b z80, -b z80n, -b ez80).
 	Name string
@@ -109,8 +110,9 @@ type InstrCost struct{ T, Bytes int }
 func (c InstrCost) Add(d InstrCost) InstrCost { return InstrCost{c.T + d.T, c.Bytes + d.Bytes} }
 
 // Form names an instruction form the emitter may choose. The Z80 forms are
-// priced from pkg/z80timing on every Z80-family target; the extension forms
-// exist only on a target with the matching feature.
+// priced from pkg/z80timing unless the target prices them itself (the eZ80
+// does, in its own cycles); the extension forms exist only on a target with
+// the matching feature.
 type Form int
 
 const (
@@ -132,6 +134,23 @@ const (
 	FormBarrelDE             // BSLA/BSRA/BSRL/BSRF/BRLC DE,B
 	FormTESTn                // TEST n
 	FormPUSHnn               // PUSH nn
+	FormLDrHL                // LD r,(HL)
+	FormLDAnn                // LD A,(nn)
+	FormLDnnA                // LD (nn),A
+	FormLDHLnn               // LD HL,(nn)
+	FormLDnnHL               // LD (nn),HL
+	FormLDrrnnM              // LD BC/DE,(nn) (ED form)
+	FormLDnnrrM              // LD (nn),BC/DE (ED form)
+	FormPUSHIX               // PUSH IX/IY
+	FormPOPIX                // POP IX/IY
+	FormLDrIXd               // LD r,(IX+d)
+	FormLDIXdr               // LD (IX+d),r
+	FormLDrrIXd              // LD rr,(IX+d) (eZ80)
+	FormLDIXdrr              // LD (IX+d),rr (eZ80)
+	FormMLT                  // MLT rr (eZ80)
+	FormLEA                  // LEA rr,IX/IY+d (eZ80)
+	FormPEA                  // PEA IX/IY+d (eZ80)
+	FormTSTn                 // TST A,n (eZ80)
 	formCount
 )
 
@@ -148,18 +167,29 @@ var z80BaseCosts = map[Form]InstrCost{
 	FormPUSHrr:  {z80timing.PUSH_rr, 1},
 	FormPOPrr:   {z80timing.POP_rr, 1},
 	FormCALL:    {z80timing.CALL_nn, 3},
+	FormLDrHL:   {z80timing.LD_r_HL, 1},
+	FormLDAnn:   {z80timing.LD_A_nn, 3},
+	FormLDnnA:   {z80timing.LD_nn_A, 3},
+	FormLDHLnn:  {z80timing.LD_HL_nn_mem, 3},
+	FormLDnnHL:  {z80timing.LD_nn_HL, 3},
+	FormLDrrnnM: {20, 4}, // ED 4B/5B nn
+	FormLDnnrrM: {20, 4}, // ED 43/53 nn
+	FormPUSHIX:  {z80timing.PUSH_IX, 2},
+	FormPOPIX:   {z80timing.POP_IX, 2},
+	FormLDrIXd:  {19, 3}, // DD 46+8r d
+	FormLDIXdr:  {19, 3}, // DD 70+r d
 }
 
 // Cost returns the cost of an instruction form and whether the target has
-// it.
+// it. A target's own table overrides the Z80 price of a base form (the eZ80
+// prices every form in its own cycles).
 func (t *Target) Cost(f Form) (InstrCost, bool) {
-	if c, ok := z80BaseCosts[f]; ok {
-		return c, true
+	if t != nil {
+		if c, ok := t.costs[f]; ok {
+			return c, true
+		}
 	}
-	if t == nil {
-		return InstrCost{}, false
-	}
-	c, ok := t.costs[f]
+	c, ok := z80BaseCosts[f]
 	return c, ok
 }
 
@@ -214,11 +244,13 @@ var (
 			FormPUSHnn:   z80nCost(0x8A),
 		},
 	}
-	// TargetEZ80 is the eZ80 in ADL mode (ADR 0054), described for stage B.
-	// Its costs are still the Z80's: the emitter's ADL mode decides eZ80 code.
+	// TargetEZ80 is the eZ80 in ADL mode (ADR 0054). Its forms are priced in
+	// eZ80 cycles (ez80Costs); the allocator still solves with the Z80 table
+	// (AllocCostTable).
 	TargetEZ80 = &Target{Name: "ez80", CPU: "ez80", PointerBits: 24, PairBits: 24, Locs: Z80PhysLocs, StackSlotBytes: 3,
 		DataBytes: 0x0B0000 - 0x040000, // Agon RAM below the stack region
 		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
+		costs:     ez80Costs,
 		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams}
 )
 
@@ -243,4 +275,43 @@ func z80nAssembler(z80n bool) *z80asm.Assembler {
 		a.SetCPUMode(z80asm.CPUModeZ80N)
 	}
 	return a
+}
+
+// ez80Costs prices every form the eZ80 emitter produces in eZ80 ADL-mode
+// cycles at zero wait states, the bus-cycle model of UM0077 that pkg/ez80emu
+// implements cycle-exactly (one cycle per opcode/operand byte fetched, per
+// data byte read or written, plus the instruction's internal cycles; see
+// pkg/ez80emu/decode.go, TestUM0077Cycles and DISAGREEMENTS.md). Bytes are
+// the ADL encodings (24-bit immediates and addresses).
+// TestTargetEZ80CostsMatchEmulator runs each form on ez80emu.
+var ez80Costs = map[Form]InstrCost{
+	FormLDrr:    {1, 1}, // 1 fetch
+	FormLDrn:    {2, 2}, // 2 fetches
+	FormLDrrnn:  {4, 4}, // 4 fetches (24-bit immediate)
+	FormEXDEHL:  {1, 1},
+	FormADDHLrr: {1, 1},
+	FormADDAA:   {1, 1},
+	FormINCrr:   {1, 1},
+	FormSRLr:    {2, 2}, // CB prefix + opcode
+	FormANDn:    {2, 2},
+	FormPUSHrr:  {4, 1}, // 1 fetch + 3 writes
+	FormPOPrr:   {4, 1}, // 1 fetch + 3 reads
+	FormCALL:    {7, 4}, // 4 fetches + 3 writes
+	FormLDrHL:   {2, 1}, // 1 fetch + 1 read
+	FormLDAnn:   {5, 4}, // 4 fetches + 1 read
+	FormLDnnA:   {5, 4},
+	FormLDHLnn:  {7, 4}, // 4 fetches + 3 reads
+	FormLDnnHL:  {7, 4},
+	FormLDrrnnM: {8, 5}, // ED + opcode + 3 address bytes + 3 reads
+	FormLDnnrrM: {8, 5},
+	FormPUSHIX:  {5, 2}, // DD prefix + opcode + 3 writes
+	FormPOPIX:   {5, 2},
+	FormLDrIXd:  {4, 3}, // DD + opcode + d + 1 read
+	FormLDIXdr:  {4, 3},
+	FormLDrrIXd: {6, 3}, // ED + opcode + d + 3 reads
+	FormLDIXdrr: {6, 3},
+	FormMLT:     {6, 2}, // 2 fetches + 4 internal
+	FormLEA:     {3, 3}, // 3 fetches
+	FormPEA:     {6, 3}, // 3 fetches + 3 writes
+	FormTSTn:    {3, 3}, // ED + opcode + n
 }
