@@ -1805,6 +1805,12 @@ func (g *z80cg) genInst(inst *Inst) {
 			// arithmetic gets (addrMode suppresses adlShortWordArith).
 			savedAddr := g.addrMode
 			g.addrMode = true
+			// ADL: the module-wide text passes must not see the template
+			// (maskInlineAsm); markers delimit it.
+			if g.adl {
+				g.sb.WriteString(inlineAsmBegin + "\n")
+				defer g.sb.WriteString(inlineAsmEnd + "\n")
+			}
 			if g.runtime == Z80RuntimeCPM {
 				for _, line := range strings.Split(inst.Asm.Template, "\n") {
 					g.emitInlineAsm("    " + strings.TrimSpace(line))
