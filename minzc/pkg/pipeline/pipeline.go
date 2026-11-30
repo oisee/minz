@@ -706,6 +706,16 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			mir2.NarrowWideningByteMul(f)
 		}
 	}
+	// eZ80 ADL speed: share index arithmetic across blocks and address
+	// adjacent elements from one scaled index (adl_index_share.go).
+	if opt.Backend == "ez80" && !opt.OptSize && w39Int("MZ_W46_IDX", 1) != 0 {
+		for _, f := range m.Funcs {
+			mir2.ShareADLIndexArithmetic(f, w39Int("MZ_W46_IDX", 1) == 1)
+		}
+		if err := mir2.Verify(m); err != nil {
+			return s, fmt.Errorf("MIR2 verify after ADL index sharing: %w", err)
+		}
+	}
 	// eZ80 ADL: widening multiplies whose product is shifted and truncated
 	// become MLT forms (adl_wide_mul.go). The last MIR rewrite before
 	// allocation: no other pass sees the marked instructions.
