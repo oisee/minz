@@ -34,6 +34,7 @@ We use a lightweight format inspired by Michael Nygard's template:
 | [ADR-0051](0051-region-handles-and-banked-arenas.md) | Region handles and banked arenas | Accepted direction / experimental | 2026-10-26 |
 | [ADR-0052](0052-autosiril-demand-driven-pipeline.md) | Autosiril demand driven bounded pipeline | Accepted direction / experimental | 2026-10-26 |
 | [ADR-0055](0055-nanz-typed-pointer-steps.md) | Nanz typed pointers name the unit of a step | Accepted | 2026-11-29 |
+| [ADR-0056](0056-target-descriptions-z80-z80n-ez80.md) | Target descriptions: Z80, Z80N and eZ80 as three targets of one pipeline | Proposed | 2026-11-30 |
 
 ## Creating a New ADR
 
