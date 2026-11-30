@@ -36,8 +36,9 @@ func (a *Assembler) processInstruction(line *Line) error {
 		return nil
 	}
 
-	// The eZ80 encoder's errors name the reason; keep them.
-	if a.IsEZ80() {
+	// The eZ80 encoder's errors name the reason; keep them. So does the
+	// refusal of a Z80N instruction outside the z80n target.
+	if a.IsEZ80() || isZ80NRefusal(err) {
 		return err
 	}
 
@@ -77,6 +78,11 @@ func (a *Assembler) encodeInstructionTable(line *Line) ([]byte, error) {
 	// Get all patterns for the base mnemonic (without suffix)
 	patterns := GetInstructionPatterns(baseMnemonic)
 	if len(patterns) == 0 {
+		if adlSuffix == ADLSuffixNone {
+			if out, matched, err := a.encodeZ80N(line, baseMnemonic); matched {
+				return out, err
+			}
+		}
 		return nil, fmt.Errorf("unknown instruction: %s", line.Mnemonic)
 	}
 
@@ -111,7 +117,12 @@ func (a *Assembler) encodeInstructionTable(line *Line) ([]byte, error) {
 		}
 	}
 
-	// No pattern matched
+	// No Z80 pattern matched: a Z80N form (z80n.go)?
+	if adlSuffix == ADLSuffixNone {
+		if out, matched, err := a.encodeZ80N(line, baseMnemonic); matched {
+			return out, err
+		}
+	}
 	return nil, fmt.Errorf("no matching pattern for %s with operands %v",
 		line.Mnemonic, line.Operands)
 }

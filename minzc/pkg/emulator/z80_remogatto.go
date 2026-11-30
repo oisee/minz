@@ -56,6 +56,9 @@ type RemogattoZ80 struct {
 
 	// Execution limit per Run call (0 = default 10M, negative = unlimited)
 	MaxCycles int
+
+	// Z80N extensions and Next registers (z80n.go); nil = plain Z80
+	z80n *z80nState
 }
 
 // RSTRegisters provides access to CPU registers for RST handlers
@@ -190,6 +193,11 @@ type Ports struct {
 	// Stderr port mapping (write-only, e.g. $25)
 	stderrPort byte
 	stderrOut  io.Writer
+
+	// TBBlue register ports $243B/$253B when Z80N is enabled (z80n.go)
+	z80n    *z80nState
+	z80nMem *Memory
+	z80nCPU *RemogattoZ80
 }
 
 // NewPorts creates I/O ports with captured output. Timing is disabled until its
@@ -260,6 +268,12 @@ func (p *Ports) readPort(address uint16) byte {
 		return 0x00
 	}
 
+	if p.z80n != nil {
+		if v, ok := p.z80nPortRead(address); ok {
+			return v
+		}
+	}
+
 	if p.ioRead != nil {
 		return p.ioRead(address)
 	}
@@ -278,6 +292,9 @@ func (p *Ports) writePort(address uint16, b byte) {
 	}
 
 	if p.pager != nil && p.pager.writePagingPort(p.pagedMem, address, b) {
+		return
+	}
+	if p.z80n != nil && p.z80nPortWrite(address, b) {
 		return
 	}
 
@@ -382,6 +399,9 @@ func (z *RemogattoZ80) safeDoOpcode() {
 			z.cpu.Tstates += 7
 			return
 		}
+	}
+	if z.z80n != nil && !z.cpu.Halted && z.stepZ80N(z.cpu.PC()) {
+		return
 	}
 	oldCycles := z.cpu.Tstates
 	defer func() {

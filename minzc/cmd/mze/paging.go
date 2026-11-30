@@ -40,6 +40,10 @@ func init() {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
+			if err := setupCPU(cpu, cpuName, modelName); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
 		}
 		run(cmd, args)
 	}
