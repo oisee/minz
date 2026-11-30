@@ -12,7 +12,7 @@ import (
 // assumptions are false — a PUSH DE / POP DE around a CALL in a local
 // subroutine was removed because DE is dead at the function's real RET,
 // while the subroutine's caller still needed DE (wrong code, reported on the
-// FJORD v6 scene). In ADL the template is therefore replaced, while those
+// large eZ80 benchmark program). In ADL the template is therefore replaced, while those
 // passes run, by an opaque label and instruction the passes cannot see
 // through (a label: never dead code, no straight-line fold across it; an
 // unknown instruction: reads and writes everything), and restored after.

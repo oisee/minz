@@ -748,7 +748,7 @@ var hoistLoopReloads = os.Getenv("MZ_W46_HOIST") != "0"
 
 // hoistLimit is the register budget in byte halves (BC, DE, HL, IX, IY: 10)
 // that live values at a loop header plus hoisted reloads may use
-// (MZ_W46_HOISTLIM). Measured on the FJORD v0 scene (avg cycles/picture):
+// (MZ_W46_HOISTLIM). Measured on a large eZ80 benchmark program (avg cycles/picture):
 // 4: 2,774,475; 5: 2,773,771; 6: 2,757,936; 7, 8, none: 2,771,646.
 var hoistLimit = func() int {
 	if v, err := strconv.Atoi(os.Getenv("MZ_W46_HOISTLIM")); err == nil {
@@ -822,7 +822,7 @@ func hoistLoops(f *Func, ds []*Inst, ps []*Block, r Reg) []*NaturalLoop {
 			cands = append(cands, l)
 		}
 	}
-	// Outermost first (innermost measured identical on the FJORD scene).
+	// Outermost first (innermost measured identical on a large eZ80 benchmark program).
 	slices.SortFunc(cands, func(a, b *NaturalLoop) int { return len(b.Blocks) - len(a.Blocks) })
 	var out []*NaturalLoop
 	for _, l := range cands {
