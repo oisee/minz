@@ -420,7 +420,16 @@ type ptrAddFold struct {
 // ptr_add, so i's location is still intact when the ptr_add reads it (nothing
 // is emitted in between); its flags must be unobserved, the base a dead
 // address constant (deadAddressConstants), and i a non-constant word.
+//
+// Not under the eZ80 ADL pointer ABI: there the 16-bit sum i+k is widened
+// to 24 bits before the address add, so sym + (i+k mod 2^16) and
+// (sym+k) + i differ when i+k wraps (i = 0xFFFF, k = 1 reads sym+0x10000
+// instead of sym+0). The Z80 address add wraps at 16 bits too, so both
+// forms agree there.
 func ptrAddConstantFolds(f *Func, constVal map[Reg]int64) map[*Inst]ptrAddFold {
+	if f.mod != nil && f.mod.PointerBits == 24 {
+		return nil
+	}
 	deadAddr := deadAddressConstants(f)
 	if len(deadAddr) == 0 {
 		return nil

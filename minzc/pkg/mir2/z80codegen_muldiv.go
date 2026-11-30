@@ -270,6 +270,18 @@ func (g *z80cg) genMul16(inst *Inst) {
 	// A constant RHS has no physical load: its allocated HL is only a nominal
 	// home. Keep that constant on the RHS so strength reduction/fallback reads
 	// its immediate value rather than treating stale HL as a variable operand.
+	//
+	// eZ80: a constant left operand (2 * lim) goes to the right, where the
+	// strength reduction below reads it; on the left it reached the
+	// 16-iteration loop unless the other operand happened to sit in HL.
+	// ADL only, so the Z80 output stays as it was.
+	if _, lhsConstant := g.constVals[inst.Src[0]]; g.adl && lhsConstant {
+		if _, c := g.constVals[inst.Src[1]]; !c {
+			copy := *inst
+			copy.Src[0], copy.Src[1] = inst.Src[1], inst.Src[0]
+			inst = &copy
+		}
+	}
 	_, rhsConstant := g.constVals[inst.Src[1]]
 	if !rhsConstant && g.loc(inst.Src[1]) == "HL" && g.loc(inst.Src[0]) != "HL" {
 		copy := *inst
