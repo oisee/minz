@@ -144,12 +144,13 @@ func TestADLUpperLocalRewrites(t *testing.T) {
 func TestADLUpperPairCopies(t *testing.T) {
 	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
 	// A narrow value copied and used as 16 bits: byte loads.
-	out := adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, E\n    ADD A, D\n    LD (x), A\n    RET\n")
+	// (HL stays live, so EX DE,HL is not an option.)
+	out := adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, E\n    ADD A, D\n    LD (HL), A\n    RET\n")
 	if !strings.Contains(out, "LD D, H") || strings.Contains(out, "POP DE") {
 		t.Errorf("narrow copy not rewritten:\n%s", out)
 	}
 	// The copy is used as an address: all 24 bits must move.
-	out = adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, (DE)\n    LD (x), A\n    RET\n")
+	out = adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, (DE)\n    LD (HL), A\n    RET\n")
 	if !strings.Contains(out, "POP DE") {
 		t.Errorf("address copy rewritten:\n%s", out)
 	}
@@ -202,5 +203,59 @@ func TestADLUpperZeroNotAcrossExchange(t *testing.T) {
 	src2 := "f:\n    LD E, A\n    LD D, 0\n    EX DE, HL\n    EX DE, HL\n" + adlWidenDE + "\n    ADD HL, DE\n    RET\n"
 	if out := adlUpperPass(src2); strings.Contains(out, "LD DE, 0") && strings.Index(out, "LD DE, 0") < strings.Index(out, "EX DE, HL") {
 		t.Fatalf("zeroing placed before EX DE,HL:\n%s", out)
+	}
+}
+
+// A CALL of a module function with a header reads only its parameters (a
+// narrow parameter without its pair's upper byte), so the copy into the
+// argument pair becomes byte loads; an unknown callee still reads all.
+func TestADLUpperCallUses(t *testing.T) {
+	hdr := "; fun g(p: i16 = DE) -> i16 = HL ; clobbers: A, F, H, HL, L\ng:\n    EX DE, HL\n    RET\n" +
+		"; fun w(p: ^u8 = DE) -> u8 = A ; clobbers: A, F\nw:\n    LD A, (DE)\n    RET\n" +
+		"; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	out := adlUpperPass(hdr + "    PUSH BC\n    POP DE\n    CALL g\n    LD (x), BC\n    RET\n")
+	if !strings.Contains(out, "LD D, B") || strings.Contains(out, "POP DE") {
+		t.Errorf("narrow argument copy not rewritten:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    PUSH BC\n    POP DE\n    CALL w\n    LD (x), BC\n    RET\n")
+	if !strings.Contains(out, "POP DE") {
+		t.Errorf("pointer argument copy rewritten:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    PUSH BC\n    POP DE\n    CALL __unknown\n    LD (x), BC\n    RET\n")
+	if !strings.Contains(out, "POP DE") {
+		t.Errorf("argument copy for an unknown callee rewritten:\n%s", out)
+	}
+	// A save around a known call of a register that is dead afterwards goes;
+	// around an unknown callee (which may read the stack) it stays.
+	out = adlUpperPass(hdr + "    PUSH BC\n    CALL g\n    POP BC\n    LD BC, 5\n    LD (x), BC\n    RET\n")
+	if strings.Contains(out, "PUSH BC") {
+		t.Errorf("dead save around a known call kept:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    PUSH BC\n    CALL __unknown\n    POP BC\n    LD BC, 5\n    LD (x), BC\n    RET\n")
+	if !strings.Contains(out, "PUSH BC") {
+		t.Errorf("save around an unknown call dropped:\n%s", out)
+	}
+}
+
+// PUSH HL / POP DE with HL dead afterwards is EX DE,HL; two adjacent
+// exchanges cancel; a source still live keeps the copy.
+func TestADLUpperExchangeCopies(t *testing.T) {
+	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	out := adlUpperPass(hdr + "    PUSH HL\n    LD HL, tab\n    ADD HL, DE\n    PUSH HL\n    POP DE\n    POP HL\n    LD A, (DE)\n    LD (HL), A\n    RET\n")
+	if strings.Count(out, "PUSH HL") != 1 || !strings.Contains(out, "EX DE, HL") || strings.Contains(out, "POP DE") {
+		t.Errorf("PUSH HL / POP DE not exchanged:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, (DE)\n    LD (HL), A\n    RET\n")
+	if !strings.Contains(out, "POP DE") {
+		t.Errorf("copy with a live source rewritten:\n%s", out)
+	}
+	out = adlUpperPass(hdr + "    EX DE, HL\n    EX DE, HL\n    LD A, (DE)\n    LD (HL), A\n    RET\n")
+	if strings.Contains(out, "EX DE, HL") {
+		t.Errorf("EX DE,HL pair kept:\n%s", out)
+	}
+	// Code inside a widening that stays is rewritten too (its brackets go).
+	out = adlUpperPass(hdr + "    LD DE, (q)\n" + adlWidenDE + "\n    LD HL, (p)\n    ADD HL, DE\n    LD A, (HL)\n    LD (x), A\n    RET\n")
+	if strings.Contains(out, "@adlx") {
+		t.Errorf("widening brackets left:\n%s", out)
 	}
 }
