@@ -35,6 +35,9 @@ type Target struct {
 	Features TargetFeature
 	// StackSlotBytes is the width of a PUSH/POP slot.
 	StackSlotBytes int
+	// DataBytes is the space the emitter allows for global data (the 64 KB
+	// address space on Z80/Z80N; Agon RAM below the stack region on eZ80).
+	DataBytes int
 	// Policies are the speed-profile passes measured to pay on this target
 	// (each was introduced and measured for one target; see TargetPolicy).
 	Policies TargetPolicy
@@ -196,11 +199,11 @@ func z80nCost(op byte) InstrCost {
 
 var (
 	// TargetZ80 is the Z80: the pipeline's behaviour before targets.
-	TargetZ80 = &Target{Name: "z80", CPU: "z80", PointerBits: 16, PairBits: 16, Locs: Z80PhysLocs, StackSlotBytes: 2}
+	TargetZ80 = &Target{Name: "z80", CPU: "z80", PointerBits: 16, PairBits: 16, Locs: Z80PhysLocs, StackSlotBytes: 2, DataBytes: 65536}
 	// TargetZ80N is the ZX Spectrum Next CPU: the Z80 plus the Z80N
 	// instructions. Same registers, widths and ABI as the Z80.
 	TargetZ80N = &Target{
-		Name: "z80n", CPU: "z80n", PointerBits: 16, PairBits: 16, Locs: Z80PhysLocs, StackSlotBytes: 2,
+		Name: "z80n", CPU: "z80n", PointerBits: 16, PairBits: 16, Locs: Z80PhysLocs, StackSlotBytes: 2, DataBytes: 65536,
 		Features: FeatMulDE | FeatAddRegA | FeatAddRegImm | FeatBarrelShiftDE | FeatTestImm | FeatPushImm | FeatMirror | FeatSwapnib,
 		costs: map[Form]InstrCost{
 			FormMulDE:    z80nCost(0x30),
@@ -214,8 +217,9 @@ var (
 	// TargetEZ80 is the eZ80 in ADL mode (ADR 0054), described for stage B.
 	// Its costs are still the Z80's: the emitter's ADL mode decides eZ80 code.
 	TargetEZ80 = &Target{Name: "ez80", CPU: "ez80", PointerBits: 24, PairBits: 24, Locs: Z80PhysLocs, StackSlotBytes: 3,
-		Features: FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
-		Policies: PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams}
+		DataBytes: 0x0B0000 - 0x040000, // Agon RAM below the stack region
+		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
+		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams}
 )
 
 // TargetByName returns the target for a backend name ("" is the Z80).
