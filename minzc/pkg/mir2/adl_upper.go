@@ -167,6 +167,11 @@ type adlInsn struct {
 	mn  string   // mnemonic, upper case, with suffix ("ADD.S")
 	ops []string // operands, upper case, trimmed
 	nw  bool     // "; @adlnw": a 24-bit INC rr proven not to carry out of bit 15
+	// callUses: for a CALL of a module function with a known header, the
+	// registers the callee reads (its parameters); valid when callKnown.
+	callUses  uint64
+	callDefs  uint64 // what the callee may write (its clobber list); arAll when not known
+	callKnown bool
 }
 
 // adlNode is one text line.
@@ -551,6 +556,16 @@ func adlEffectOf(in *adlInsn) adlEffect {
 		return e
 	case "CALL", "RST", "RST.LIL", "CALL.IL":
 		e.uses, e.mayDef = arAll, arAll
+		if in.callKnown {
+			e.uses = in.callUses
+			if len(ops) == 2 {
+				u, ok := adlCondUses(ops[0])
+				if !ok {
+					return unknown
+				}
+				e.uses |= u
+			}
+		}
 		return e
 	case "RET", "RETI", "RETN":
 		e.uses = arAll
@@ -1365,6 +1380,7 @@ func (r *adlRegion) usesHold(st []adlFState) bool {
 func adlUpperPass(text string) string {
 	nodes := adlParse(text)
 	rets := adlReturnUses(nodes)
+	adlMarkCallUses(nodes)
 	var out []string
 	start := 0
 	flush := func(end int) {
@@ -1387,6 +1403,131 @@ func adlUpperPass(text string) string {
 	}
 	flush(len(nodes))
 	return strings.Join(out, "\n")
+}
+
+// adlCallUses reads the function headers the emitter writes
+// ("; fun name(p: T = REG, ...) ...") and returns, per function, the
+// registers a CALL of it reads: the homes of its parameters, with a pair's
+// upper byte only for a parameter wider than 16 bits or a pointer (a narrow
+// value's bits 16-23 are unspecified across a call, as for returns). A
+// parameter home that is not understood, or a duplicate name, gives
+// everything.
+func adlCallUses(nodes []*adlNode) (map[string]uint64, map[string]uint64) {
+	out := map[string]uint64{}
+	defs := map[string]uint64{}
+	narrowTy := map[string]bool{"u8": true, "i8": true, "bool": true, "u16": true, "i16": true}
+	for _, n := range nodes {
+		c := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(n.raw), ";"))
+		if !strings.HasPrefix(c, "fun ") || n.insn != nil || n.label != "" {
+			continue
+		}
+		i := strings.Index(c, "(")
+		if i < 0 {
+			continue
+		}
+		name := strings.TrimSpace(c[4:i])
+		depth, j := 0, -1
+		for k := i; k < len(c); k++ {
+			if c[k] == '(' {
+				depth++
+			} else if c[k] == ')' {
+				depth--
+				if depth == 0 {
+					j = k
+					break
+				}
+			}
+		}
+		if j < 0 {
+			continue
+		}
+		var uses uint64
+		params := strings.TrimSpace(c[i+1 : j])
+		if params != "" {
+			for _, prm := range strings.Split(params, ",") {
+				_, rest, ok := strings.Cut(prm, ":")
+				ty, home, ok2 := strings.Cut(rest, "=")
+				if !ok || !ok2 {
+					uses = arAll
+					break
+				}
+				ty, home = strings.TrimSpace(ty), strings.TrimSpace(home)
+				if home == "mem" {
+					continue
+				}
+				if m, ok := adlReg8[home]; ok && narrowTy[ty] {
+					uses |= m
+					continue
+				}
+				if pi, ok := adlPairIndex[home]; ok {
+					h, l, u := adlPairRes(pi)
+					uses |= h | l
+					if !narrowTy[ty] {
+						uses |= u
+					}
+					continue
+				}
+				uses = arAll
+				break
+			}
+		}
+		d := uint64(arAll)
+		if k := strings.Index(c, " ; clobbers:"); k >= 0 {
+			d = 0
+			for _, r := range strings.Split(c[k+len(" ; clobbers:"):], ",") {
+				r = strings.TrimSpace(r)
+				switch {
+				case r == "F":
+					d |= arFC | arFO
+				case adlPairIndex[r] != 0 || r == "BC":
+					d |= adlPairAll(adlPairIndex[r])
+				default:
+					if m, ok := adlReg8[r]; ok {
+						d |= m
+						// a byte write leaves the pair's upper byte unspecified
+						for p := apBC; p <= apIY; p++ {
+							if h, l, u := adlPairRes(p); m&(h|l) != 0 {
+								d |= u
+							}
+						}
+					} else {
+						d = arAll
+					}
+				}
+			}
+		}
+		if _, dup := out[name]; dup {
+			uses, d = arAll, arAll
+		}
+		out[name] = uses
+		defs[name] = d
+	}
+	return out, defs
+}
+
+// adlMarkCallUses records on every CALL of a module function with a header
+// what the callee reads, so liveness does not treat the call as reading
+// every register.
+func adlMarkCallUses(nodes []*adlNode) {
+	uses, defs := map[string]uint64{}, map[string]uint64{}
+	cu, cd := adlCallUses(nodes)
+	for name, u := range cu {
+		k := strings.ToUpper(name)
+		d := cd[name]
+		if _, dup := uses[k]; dup {
+			u, d = arAll, arAll
+		}
+		uses[k], defs[k] = u, d
+	}
+	for _, n := range nodes {
+		in := n.insn
+		if in == nil || in.mn != "CALL" || len(in.ops) == 0 {
+			continue
+		}
+		if u, ok := uses[in.ops[len(in.ops)-1]]; ok {
+			in.callUses, in.callDefs, in.callKnown = u, defs[in.ops[len(in.ops)-1]], true
+		}
+	}
 }
 
 // adlReturnUses reads the function headers the emitter writes
@@ -1807,7 +1948,22 @@ func adlPushRes(op string) (uint64, bool) {
 //     LD Yh,Xh / LD Yl,Xl (copies=true; ADR 0054 §3).
 func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bool) {
 	changed := false
-	for round := 0; round < 8; round++ {
+	// The widenings still present are kept for good: their "@adlx" bracket
+	// comments only served adlRemoveExtends and would hide the code inside
+	// them from the rewrites below. "@adluse" requirements stay (liveness
+	// reads them and the caller's adlVerify checks them).
+	{
+		var kept []*adlNode
+		for _, n := range nodes {
+			if strings.HasPrefix(n.marker, "@adlx") && n.insn == nil && n.label == "" {
+				changed = true
+				continue
+			}
+			kept = append(kept, n)
+		}
+		nodes = kept
+	}
+	for round := 0; round < 256; round++ {
 		r := adlBuildRegion(nodes, ret)
 		if r.opaque {
 			return nodes, changed
@@ -1817,6 +1973,7 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 		del := map[int]bool{}
 		repl := map[int][]string{}
 		touched := map[int]bool{}
+	nodeLoop:
 		for i, n := range nodes {
 			in := n.insn
 			if in == nil || touched[i] {
@@ -1842,6 +1999,81 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 						nx.ops[1] == in.ops[0] && nx.ops[0] != in.ops[1] && liveOut(j)&adlReg8[in.ops[0]] == 0 {
 						del[i] = true
 						repl[j] = []string{"    LD " + nx.ops[0] + ", " + in.ops[1]}
+						touched[i], touched[j] = true, true
+						continue
+					}
+				}
+			}
+			// Short forms of emitter sequences (exact: same registers, same
+			// flags, nothing live is lost):
+			//   LD A,x / SUB 0 / LD A,y / SBC A,k  ->  LD A,y / SUB k
+			//     (SUB 0 clears the carry; SBC A,k with carry clear is SUB k
+			//     in A and in every flag)
+			//   PUSH AF / LD A,n / LD r,A / POP AF  ->  LD r,n
+			//   LD rr,sym / LD A,(rr) (or LD (rr),A), rr dead after -> LD A,(sym)
+			if n.label == "" {
+				j1 := adlNextInsn(nodes, i)
+				j2, j3 := -1, -1
+				if j1 > 0 {
+					j2 = adlNextInsn(nodes, j1)
+				}
+				if j2 > 0 {
+					j3 = adlNextInsn(nodes, j2)
+				}
+				free := func(js ...int) bool {
+					for _, j := range js {
+						if j <= 0 || touched[j] {
+							return false
+						}
+					}
+					return true
+				}
+				reg8 := func(o string) bool { _, ok := adlReg8[o]; return ok }
+				if free(j1, j2, j3) && in.mn == "LD" && len(in.ops) == 2 && in.ops[0] == "A" && reg8(in.ops[1]) {
+					a, b, c := nodes[j1].insn, nodes[j2].insn, nodes[j3].insn
+					if a.mn == "SUB" && len(a.ops) == 1 && a.ops[0] == "0" && b.mn == "LD" && len(b.ops) == 2 && b.ops[0] == "A" && reg8(b.ops[1]) &&
+						c.mn == "SBC" && len(c.ops) == 2 && c.ops[0] == "A" {
+						if _, imm := adlIsInt(c.ops[1]); imm || reg8(c.ops[1]) {
+							del[i], del[j1] = true, true
+							repl[j3] = []string{"    SUB " + c.ops[1]}
+							touched[i], touched[j1], touched[j2], touched[j3] = true, true, true, true
+							continue
+						}
+					}
+				}
+				if free(j1, j2, j3) && in.mn == "PUSH" && len(in.ops) == 1 && in.ops[0] == "AF" {
+					a, b, c := nodes[j1].insn, nodes[j2].insn, nodes[j3].insn
+					if a.mn == "LD" && len(a.ops) == 2 && a.ops[0] == "A" && b.mn == "LD" && len(b.ops) == 2 && b.ops[1] == "A" &&
+						b.ops[0] != "A" && reg8(b.ops[0]) && c.mn == "POP" && len(c.ops) == 1 && c.ops[0] == "AF" {
+						if _, imm := adlIsInt(a.ops[0+1]); imm {
+							del[i], del[j1], del[j3] = true, true, true
+							repl[j2] = []string{"    LD " + b.ops[0] + ", " + a.ops[1]}
+							touched[i], touched[j1], touched[j2], touched[j3] = true, true, true, true
+							continue
+						}
+					}
+				}
+				if free(j1) && in.mn == "LD" && len(in.ops) == 2 && (in.ops[0] == "BC" || in.ops[0] == "DE" || in.ops[0] == "HL") && adlIsGlobalLabelRef(in.ops[1]) {
+					a := nodes[j1].insn
+					ind := "(" + in.ops[0] + ")"
+					if a.mn == "LD" && len(a.ops) == 2 && (a.ops[0] == "A" && a.ops[1] == ind || a.ops[0] == ind && a.ops[1] == "A") &&
+						liveOut(j1)&adlPairAll(adlPairIndex[in.ops[0]]) == 0 {
+						del[i] = true
+						if a.ops[0] == "A" {
+							repl[j1] = []string{"    LD A, (" + nodes[i].rawOperand(1) + ")"}
+						} else {
+							repl[j1] = []string{"    LD (" + nodes[i].rawOperand(1) + "), A"}
+						}
+						touched[i], touched[j1] = true, true
+						continue
+					}
+				}
+			}
+			// EX DE,HL / EX DE,HL is the identity.
+			if in.mn == "EX" && len(in.ops) == 2 && in.ops[0] == "DE" && in.ops[1] == "HL" && n.label == "" {
+				if j := adlNextInsn(nodes, i); j > 0 && !touched[j] {
+					if nx := nodes[j].insn; nx.mn == "EX" && len(nx.ops) == 2 && nx.ops[0] == "DE" && nx.ops[1] == "HL" {
+						del[i], del[j] = true, true
 						touched[i], touched[j] = true, true
 						continue
 					}
@@ -1880,6 +2112,22 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 				if !copies || j != adlNextInsn(nodes, i) {
 					continue
 				}
+				// PUSH HL / POP DE (or the reverse) with the source dead
+				// afterwards: EX DE,HL moves all 24 bits (1 cycle, not 8).
+				// Unlike every other rewrite here it changes a register the
+				// original code left alone (the source), so its liveness
+				// premise can be broken by another rewrite of the same round
+				// (deleting a later POP of the source makes the source live):
+				// it is applied alone, and ends the round.
+				if (in.ops[0] == "HL" && y == "DE" || in.ops[0] == "DE" && y == "HL") && liveOut(j)&adlPairAll(adlPairIndex[in.ops[0]]) == 0 {
+					if len(del) == 0 && len(repl) == 0 {
+						del[i] = true
+						repl[j] = []string{"    EX DE, HL"}
+						touched[i], touched[j] = true, true
+						break nodeLoop
+					}
+					continue
+				}
 				if code, ok := adlByteCopy(in.ops[0], y); ok {
 					py := adlPairIndex[y]
 					_, _, uy := adlPairRes(py)
@@ -1916,7 +2164,10 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 
 func adlNextInsn(nodes []*adlNode, i int) int {
 	for k := i + 1; k < len(nodes); k++ {
-		if nodes[k].label != "" || nodes[k].dir || nodes[k].marker != "" {
+		if nodes[k].label != "" || nodes[k].dir {
+			return -1
+		}
+		if nodes[k].marker != "" && !(strings.HasPrefix(nodes[k].marker, "@adluse ") && nodes[k].insn == nil) {
 			return -1
 		}
 		if nodes[k].insn != nil {
@@ -1934,7 +2185,7 @@ func adlMatchingPop(r *adlRegion, i int) (int, uint64, bool) {
 	var between uint64
 	for k := i + 1; k < len(r.nodes) && k < i+64; k++ {
 		n := r.nodes[k]
-		if n.label != "" || n.dir || strings.HasPrefix(n.marker, "@adl") {
+		if n.label != "" || n.dir || strings.HasPrefix(n.marker, "@adl") && !(strings.HasPrefix(n.marker, "@adluse ") && n.insn == nil) {
 			return 0, 0, false
 		}
 		if n.insn == nil {
@@ -1942,6 +2193,13 @@ func adlMatchingPop(r *adlRegion, i int) (int, uint64, bool) {
 		}
 		e := r.effs[k]
 		in := n.insn
+		if in.mn == "CALL" && len(in.ops) == 1 && in.callKnown && in.callUses != arAll && in.callDefs != arAll {
+			// a call of a module function whose parameters are all in
+			// registers or static cells: it does not address the
+			// caller's stack slots
+			between |= in.callDefs
+			continue
+		}
 		switch {
 		case e.ctl != actNormal, !e.stackOK, in.mn == "CALL", in.mn == "RST", in.mn == "RST.LIL", in.mn == "PEA":
 			return 0, 0, false
@@ -1984,4 +2242,23 @@ func adlByteCopy(x, y string) ([]string, bool) {
 		return nil, false
 	}
 	return []string{"    LD " + hi[py] + ", " + hi[px], "    LD " + lo[py] + ", " + lo[px]}, true
+}
+
+// rawOperand returns operand k of the node's instruction as written in the
+// source text (labels keep their case; adlInsn.ops is upper-cased).
+func (n *adlNode) rawOperand(k int) string {
+	code, _ := adlStripComment(n.raw)
+	t := strings.TrimSpace(code)
+	if j := strings.Index(t, ":"); j > 0 && !strings.ContainsAny(t[:j], " \t,()'\"") {
+		t = strings.TrimSpace(t[j+1:])
+	}
+	f := strings.Fields(t)
+	if len(f) == 0 {
+		return ""
+	}
+	ops := adlSplitOperands(strings.TrimSpace(t[len(f[0]):]))
+	if k >= len(ops) {
+		return ""
+	}
+	return strings.TrimSpace(ops[k])
 }

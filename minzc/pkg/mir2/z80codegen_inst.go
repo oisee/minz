@@ -1800,6 +1800,11 @@ func (g *z80cg) genInst(inst *Inst) {
 				g.materializePendingFlag(inst)
 				g.pendingFlagReg = NoReg
 			}
+			// ADL: the programmer's word arithmetic is emitted as written
+			// (24-bit), never given the .S suffix the emitter's own 16-bit
+			// arithmetic gets (addrMode suppresses adlShortWordArith).
+			savedAddr := g.addrMode
+			g.addrMode = true
 			if g.runtime == Z80RuntimeCPM {
 				for _, line := range strings.Split(inst.Asm.Template, "\n") {
 					g.emitInlineAsm("    " + strings.TrimSpace(line))
@@ -1807,6 +1812,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			} else {
 				g.emitInlineAsm("    " + inst.Asm.Template)
 			}
+			g.addrMode = savedAddr
 		}
 
 	default:

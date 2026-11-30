@@ -92,6 +92,11 @@ func (g *z80cg) stackSlot() int {
 // with Using the .SIL Suffix"; pkg/ez80emu does the same). So ADL stores by
 // bytes through A, keeping A and the flags.
 func (g *z80cg) wordStore(addr, pair string) string {
+	if g.adl && g.adlWideCell(addr) {
+		// a scalar 16-bit global owns a third (padding) byte in ADL, so the
+		// 24-bit store is legal: bits 16-23 land in the padding
+		return fmt.Sprintf("    LD (%s), %s", addr, pair)
+	}
 	if g.adl {
 		return fmt.Sprintf("    PUSH AF\n    LD A, %s\n    LD (%s), A\n    LD A, %s\n    LD (%s+1), A\n    POP AF",
 			lowByte(pair), addr, highByte(pair), addr)
@@ -206,4 +211,36 @@ func (g *z80cg) emitLocalFrameCleanup(n int) {
 	for range n {
 		g.emit("    INC SP    ; release local frame")
 	}
+}
+
+// adlWideCell reports whether sym names a global that the ADL data section
+// emits as a three-byte cell: a scalar 16-bit global (not an aggregate,
+// not at a fixed address, not volatile or constant) followed by one byte of
+// padding, so that LD (sym),rr — which writes bits 16-23 to sym+2 — is a
+// legal 16-bit store. Loads LD rr,(sym) read the padding into the
+// unspecified upper byte.
+func (g *z80cg) adlWideCell(sym string) bool {
+	if g.mod == nil {
+		return false
+	}
+	if g.adlWide == nil {
+		g.adlWide = map[string]bool{}
+		for _, gl := range g.mod.Globals {
+			if adlWideGlobal(gl) {
+				g.adlWide[sanitizeIdent(gl.Name)] = true
+			}
+		}
+	}
+	return g.adlWide[sym]
+}
+
+func adlWideGlobal(gl Global) bool {
+	if gl.At != nil || gl.Volatile || gl.IsConst || gl.Storage != StorageNormal || len(gl.Relocs) > 0 {
+		return false
+	}
+	switch gl.Ty.(type) {
+	case *ArrayTy, *StructTy:
+		return false
+	}
+	return ByteWidth(gl.Ty) == 2
 }

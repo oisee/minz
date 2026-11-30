@@ -934,6 +934,24 @@ func (g *z80cg) genShift(mnem string, inst *Inst) {
 		return
 	}
 	dst := g.loc(inst.Dst)
+	// ADL: a left shift of a word in IX/IY is ADD IX,IX / ADD IY,IY in
+	// place (2 cycles each; adlShortWordArith makes it the 16-bit .S form
+	// unless its flags are dead) instead of staging through HL.
+	if g.adl && w == 16 && isIXY(dst) && mnem == "SLA" && inst != g.shiftCarryInst {
+		if cv, ok := g.constVals[inst.Src[1]]; ok && cv >= 1 && cv <= 4 {
+			src := g.loc(inst.Src[0])
+			if src == dst || isIXY(src) || src == "HL" || src == "DE" || src == "BC" {
+				if src != dst {
+					g.emitMov(dst, src, 16)
+				}
+				for i := int64(0); i < cv; i++ {
+					g.emitf("    ADD %s, %s", dst, dst)
+				}
+				g.invalidate(dst)
+				return
+			}
+		}
+	}
 	// IX/IY word shifts use HL as encoding scratch. Preserve an independently
 	// live HL value before staging (including before copying the shift source).
 	preserveHL := false

@@ -549,6 +549,9 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 			} else {
 				emitTypedGlobalData(&sb, g.Ty, g.Init)
 			}
+			if opt.ADL && adlWideGlobal(g) {
+				sb.WriteString("    DB 0 ; ADL: padding byte of a 16-bit cell (LD (nn),rr writes it)\n")
+			}
 			emitGlobalFieldEQUs(&sb, sanitized, g.Ty)
 		}
 	}
@@ -791,6 +794,9 @@ func (c *validationCache) validate(asm string) []z80validate.Error {
 
 type z80cg struct {
 	adl bool // eZ80 ADL mode (ADR 0054)
+	// adlWide: sanitized names of the scalar 16-bit globals emitted as
+	// three-byte cells in ADL (adlWideCell), built on first use.
+	adlWide map[string]bool
 	// addrMode is set while an instruction that computes an address (a
 	// pointer-typed value, or the address of a load/store) is emitted. Only
 	// then does ADL word arithmetic stay 24-bit; otherwise it is 16-bit

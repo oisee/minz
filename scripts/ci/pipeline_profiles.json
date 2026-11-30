@@ -156,6 +156,8 @@
     "TestEZ80ADLVertexBench",
     "TestEZ80ADLWideMul",
     "TestEZ80ADLWideMulC",
+    "TestEZ80ADLWideCells",
+    "TestEZ80InlineAsmWordArithIsAsWritten",
     "TestEZ80ADLWordAccess",
     "TestEZ80ADLWordFlagsAndExtensions",
     "TestEZ80AssertModeRunsInProcess",
