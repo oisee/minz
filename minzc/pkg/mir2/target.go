@@ -35,6 +35,9 @@ type Target struct {
 	Features TargetFeature
 	// StackSlotBytes is the width of a PUSH/POP slot.
 	StackSlotBytes int
+	// Policies are the speed-profile passes measured to pay on this target
+	// (each was introduced and measured for one target; see TargetPolicy).
+	Policies TargetPolicy
 	// costs holds the cost of the instruction forms that exist on this
 	// target beyond the Z80 base (from pkg/z80n for Z80N).
 	costs map[Form]InstrCost
@@ -60,6 +63,34 @@ const (
 	FeatTST    // TST A,n
 	FeatWide24 // 24-bit pairs and pointers (ADL)
 )
+
+// TargetPolicy is a speed-profile pass or allocation model the pipeline
+// applies only where it was measured to pay. These are decisions, not
+// instruction availability: each was calibrated on one target and is off
+// elsewhere until measured there (the MZ_W39_Z80 / MZ_W46_Z80 switches
+// measure them on the Z80).
+type TargetPolicy uint32
+
+const (
+	// PolicyLoopAwareAlloc: frequency-weighted PBQP costs, callee-first
+	// allocation with proven callee writes, and spilling as a MIR rewrite
+	// (W39, #368).
+	PolicyLoopAwareAlloc TargetPolicy = 1 << iota
+	// PolicyAccPressure: the accumulator-pressure allocation term on every
+	// function (on the Z80 the variant search picks it per function).
+	PolicyAccPressure
+	// PolicySmallInline: small acyclic leaves are inlined (InlineSmall).
+	PolicySmallInline
+	// PolicyInvariantParams: loop-invariant header parameters become plain
+	// values (EliminateInvariantBlockParams, W46).
+	PolicyInvariantParams
+)
+
+// Applies reports whether the speed-profile policy p is enabled for the
+// target. A nil target is the Z80.
+func (t *Target) Applies(p TargetPolicy) bool {
+	return t != nil && t.Policies&p == p
+}
 
 // Has reports whether the target has every feature in f. A nil target is the
 // Z80.
@@ -183,7 +214,8 @@ var (
 	// TargetEZ80 is the eZ80 in ADL mode (ADR 0054), described for stage B.
 	// Its costs are still the Z80's: the emitter's ADL mode decides eZ80 code.
 	TargetEZ80 = &Target{Name: "ez80", CPU: "ez80", PointerBits: 24, PairBits: 24, Locs: Z80PhysLocs, StackSlotBytes: 3,
-		Features: FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24}
+		Features: FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
+		Policies: PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams}
 )
 
 // TargetByName returns the target for a backend name ("" is the Z80).
