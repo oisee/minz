@@ -706,6 +706,17 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			mir2.NarrowWideningByteMul(f)
 		}
 	}
+	// eZ80 speed: loop invariants passed around a loop as header
+	// parameters become plain values (invariant_block_params.go), so a
+	// spilled invariant is stored once, not on every iteration.
+	if opt.Backend == "ez80" && !opt.OptSize && w39Int("MZ_W46_INV", 1) != 0 {
+		for _, f := range m.Funcs {
+			mir2.EliminateInvariantBlockParams(f)
+		}
+		if err := mir2.Verify(m); err != nil {
+			return s, fmt.Errorf("MIR2 verify after invariant block parameters: %w", err)
+		}
+	}
 	// eZ80 ADL speed: share index arithmetic across blocks and address
 	// adjacent elements from one scaled index (adl_index_share.go).
 	if opt.Backend == "ez80" && !opt.OptSize && w39Int("MZ_W46_IDX", 1) != 0 {
