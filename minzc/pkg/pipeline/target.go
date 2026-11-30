@@ -64,3 +64,11 @@ func newZ80Assembler(z80n bool) *z80asm.Assembler {
 	}
 	return a
 }
+
+// target is the processor description the product was compiled for.
+func (s Steps) target() *mir2.Target {
+	if s.z80n {
+		return mir2.TargetZ80N
+	}
+	return mir2.TargetZ80
+}

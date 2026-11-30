@@ -1263,7 +1263,7 @@ func CompileHIRWithOptions(hm *hir.Module, opts Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	asm, err := mir2.Z80Codegen(m, combined, mir2.Z80CodegenOptions{UnsignedPairComparePolicy: policy, OptimizeForSize: opts.OptSize, NoExactClobbers: opts.NoExactClobbers, FullABI: fullABI, DisableLoopRotation: opts.DisableLoopRotation || measuredLoopConfiguration(hm, opts)})
+	asm, err := mir2.Z80Codegen(m, combined, mir2.Z80CodegenOptions{UnsignedPairComparePolicy: policy, OptimizeForSize: opts.OptSize, NoExactClobbers: opts.NoExactClobbers, FullABI: fullABI, DisableLoopRotation: opts.DisableLoopRotation || measuredLoopConfiguration(hm, opts), Target: opts.target()})
 	if err != nil {
 		return "", err
 	}
@@ -1279,7 +1279,7 @@ func CompileHIRWithOptions(hm *hir.Module, opts Options) (string, error) {
 	}
 
 	// Z80 binary assertion checks (skip "mir2"-only asserts).
-	if err := RunAssertsZ80(hm, m, combined, asm); err != nil {
+	if err := RunAssertsZ80Target(hm, m, combined, asm, opts.target()); err != nil {
 		return "", err
 	}
 	return asm, nil

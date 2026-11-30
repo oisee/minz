@@ -2,8 +2,6 @@ package mir2
 
 import (
 	"fmt"
-
-	"github.com/minz/minzc/pkg/z80asm"
 )
 
 // CPMApplicationStackBytes is the initial resident application stack budget.
@@ -76,8 +74,8 @@ func validateCPMApplicationEntry(m *Module) error {
 	return nil
 }
 
-func validateCPMApplicationImage(assembly string) error {
-	a, err := z80asm.NewAssembler().AssembleString(assembly)
+func validateCPMApplicationImage(assembly string, z80n bool) error {
+	a, err := z80nAssembler(z80n).AssembleString(assembly)
 	if err != nil {
 		return fmt.Errorf("CP/M application assembly: %w", err)
 	}

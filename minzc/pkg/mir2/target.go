@@ -3,6 +3,8 @@ package mir2
 import (
 	"fmt"
 
+	"github.com/minz/minzc/pkg/z80asm"
+
 	"github.com/minz/minzc/pkg/z80n"
 	"github.com/minz/minzc/pkg/z80timing"
 )
@@ -195,4 +197,14 @@ func TargetByName(name string) (*Target, error) {
 		return TargetEZ80, nil
 	}
 	return nil, fmt.Errorf("unknown target %q (z80, z80n, ez80)", name)
+}
+
+// z80nAssembler returns an assembler for Z80 text, with the Z80N extensions
+// when z80n is set (a TargetZ80N product).
+func z80nAssembler(z80n bool) *z80asm.Assembler {
+	a := z80asm.NewAssembler()
+	if z80n {
+		a.SetCPUMode(z80asm.CPUModeZ80N)
+	}
+	return a
 }

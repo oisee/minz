@@ -738,7 +738,7 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 			result += cpmApplicationFaultRuntime
 		}
 		result += cpmApplicationTail()
-		if err := validateCPMApplicationImage(result); err != nil {
+		if err := validateCPMApplicationImage(result, target.CPU == "z80n"); err != nil {
 			return "", err
 		}
 	}
@@ -755,7 +755,7 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 	}
 	if opt.ZXApplicationEntry {
 		result += zxApplicationTail
-		if err := validateZXApplicationImage(result); err != nil {
+		if err := validateZXApplicationImage(result, target.CPU == "z80n"); err != nil {
 			return "", err
 		}
 	}

@@ -16,6 +16,9 @@ func (g *z80cg) genWideningByteAdd(ext *Inst) bool {
 		return false
 	}
 	add := g.curBlock.Insts[i]
+	if g.genPtrAddExtRegA(ext, add) {
+		return true
+	}
 	if add.Op != OpAdd || add.Ty != ext.Ty || add.ClsHard || !wordMaskFlagsUnobserved(g.fn, add.Dst) {
 		return false
 	}
@@ -27,6 +30,13 @@ func (g *z80cg) genWideningByteAdd(ext *Inst) bool {
 	}
 	if acc == NoReg {
 		return false
+	}
+	if g.genAddRegA(ext, add, acc) {
+		if g.widenedByteAdds == nil {
+			g.widenedByteAdds = map[*Inst]bool{}
+		}
+		g.widenedByteAdds[add] = true
+		return true
 	}
 	dst, wide, src, accLoc := g.loc(add.Dst), g.loc(ext.Dst), g.loc(ext.Src[0]), g.loc(acc)
 	// In place (acc == dst) the carry is propagated with JR NC / INC hi.  Into

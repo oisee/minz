@@ -23,6 +23,9 @@ type bitCmpPat struct {
 	ptrReg     Reg
 	srcReg     Reg
 	useMem     bool
+	// testMask, when non-zero, is a multi-bit byte mask tested with the
+	// Z80N TEST n (z80codegen_z80n_testimm.go): the byte in srcReg survives.
+	testMask byte
 }
 
 // globalFieldInfo describes a global struct field access that can be lowered
@@ -496,6 +499,19 @@ func (g *z80cg) scanBitCmpPatterns(b *Block) {
 			}
 		}
 
+		if !matched && otherReg != NoReg {
+			// The tested byte may be a single-use copy of the value in A.
+			x, skip := otherReg, []Reg{testReg}
+			if mv, ok := defInst[otherReg]; ok && mv.Op == OpMove && useCount[otherReg] == 1 {
+				x, skip = mv.Src[0], []Reg{otherReg, testReg}
+			}
+			if g.testImmAdmissible(inst, x, maskConst) {
+				pat.srcReg = x
+				pat.testMask = byte(maskConst)
+				skipRegs = skip
+				matched = true
+			}
+		}
 		if !matched && bits.OnesCount16(maskConst) == 1 && otherReg != NoReg {
 			totalBit := bits.TrailingZeros16(maskConst)
 			pat.bit = totalBit % 8

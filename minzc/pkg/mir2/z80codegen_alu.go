@@ -1038,6 +1038,8 @@ func (g *z80cg) genShift(mnem string, inst *Inst) {
 			g.invalidate("A")
 		} else if g.functionOptions.CompactShifts && g.genCompactConstantShift(mnem, inst, shiftDst, count, 16) {
 			// Complete native candidate; the pipeline measures its encoded bytes.
+		} else if g.genBarrelShiftConst(mnem, inst, shiftDst, count) {
+			// Z80N barrel shift (z80codegen_z80n_shift.go), cheaper by the target's costs.
 		} else {
 			for i := int64(0); i < count; i++ {
 				switch mnem {
@@ -1150,6 +1152,22 @@ func (g *z80cg) genVariableShift(mnem string, inst *Inst) {
 		g.emit("    PUSH AF")
 		g.emitLDA(dst)
 		shiftDst = "A"
+	}
+	// Z80N: one barrel shift by the saturated count in B replaces the loop
+	// (count 16 gives 0, or the sign for BSRA, as the loop does).
+	if op := barrelMnemonic(mnem); w == 16 && counter == "B" && op != "" && g.target.Has(FeatBarrelShiftDE) &&
+		(shiftDst == "HL" || shiftDst == "DE") && !isIXY(dst) && !isIXYReg(dst) {
+		if shiftDst == "HL" {
+			g.emit("    EX DE, HL")
+		}
+		g.emitf("    %s DE, B", op)
+		if shiftDst == "HL" {
+			g.emit("    EX DE, HL")
+		}
+		g.emitf("    POP %s", pair)
+		g.invalidate(dst)
+		g.invalidate("DE")
+		return
 	}
 	// INC/DEC test zero without touching the shifted value or accumulator.
 	g.emitf("    INC %s", counter)
