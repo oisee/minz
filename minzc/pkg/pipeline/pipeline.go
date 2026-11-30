@@ -39,6 +39,10 @@ type Result struct {
 
 // Steps holds the intermediate outputs of each pipeline stage.
 type Steps struct {
+	// z80n records that the product targets the Z80N (ADR 0056): its text
+	// assembles and runs only with the Z80N extensions enabled.
+	z80n bool
+
 	VariantDecisions []VariantDecision
 	VariantSearch    VariantSearchStats
 
@@ -198,8 +202,13 @@ type Options struct {
 
 	// Internal baseline compilation for the affine-pointer size comparison.
 	disableAffinePointers bool
-	disableExportCopies   bool
-	// Backend selects the codegen backend: "z80" (default), "ez80".
+	// z80n is set by normalizeTarget for Backend "z80n": the product is Z80
+	// code (Backend becomes "z80", every Z80 path applies) that may use the
+	// Z80N extensions TargetZ80N describes.
+	z80n                bool
+	disableExportCopies bool
+	// Backend selects the codegen backend: "z80" (default), "z80n" (ZX
+	// Spectrum Next: Z80 plus the Z80N instructions, ADR 0056), "ez80".
 	// When "ez80", the pipeline generates eZ80 ADL assembly instead of Z80.
 	Backend string
 	// EZ80Bare selects the bare eZ80 output shape (flat image at EZ80Origin,
@@ -245,6 +254,7 @@ func CompileHIRSteps(hm *hir.Module, opts ...Options) (Steps, error) {
 	if len(opts) == 0 {
 		opts = []Options{DefaultOptions()}
 	}
+	opts = normalizeTarget(opts)
 	if opts[0].Backend == "ez80" && hm.PointerBits == 24 {
 		hm.NarrowAddressOffsets = true // ADR 0054: 16-bit offsets, widened at the pointer add
 	}
@@ -431,7 +441,7 @@ func compileMIRSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[string]
 	if !opt.SkipZ80Emission || NeedsZ80Asserts(hm, opt.AssertMode) {
 		// Z80 binary assertion checks (skip for eZ80 — different encoding).
 		if opt.Backend != "ez80" && opt.AssertMode != "mir2" && opt.AssertMode != "none" && opt.AssertMode != "wasm" {
-			if err := RunAssertsZ80(hm, m, s.Allocation, s.Assembly); err != nil {
+			if err := RunAssertsZ80Target(hm, m, s.Allocation, s.Assembly, opt.target()); err != nil {
 				return s, err
 			}
 		}
@@ -464,6 +474,7 @@ func compileMIRSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[string]
 // contract, allocation and codegen pipeline, so spills count toward the gate.
 func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[string]hir.SplitResult, m *mir2.Module) (Steps, error) {
 	initialSteps := s
+	s.z80n = opt.z80n
 	inlineStats := &mir2.SingleCallInlineStats{DisableExportCopies: opt.disableExportCopies || opt.Backend != "" && opt.Backend != "z80" || opt.SkipZ80Emission}
 	inlineStats.InlinedCallers = opt.variantInlinedCallers
 	inlineStats.KeepCallers = map[string]bool{}
@@ -678,7 +689,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	// given a conflicting class (BUG-004).
 	// The eZ80 target allocates with the Z80 table (ADR 0054 §8): its
 	// contracts are the Z80 ones until ADL costs are decided by measurement.
-	var ct mir2.CostTable = mir2.Z80CostTable{}
+	var ct mir2.CostTable = opt.target().AllocCostTable()
 	if opt.ContractOpt {
 		mir2.PrepareByteLoopContracts(m)
 		cs := optimizePipelineContracts(m, ct, opt.ContractStrategy)
@@ -833,6 +844,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			DisableLoopRotation:       s.DisableLoopRotation,
 			ValidationLog:             validationLog,
 			ADL:                       opt.Backend == "ez80",
+			Target:                    opt.target(),
 		})
 		if codegenErr != nil {
 			// The shift-carry home preference can leave a relocated live-out
@@ -901,8 +913,8 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		if err != nil {
 			return s, err
 		}
-		candidateBytes, candidateErrors := Assemble(s.Assembly, "z80")
-		baselineBytes, baselineErrors := Assemble(baseline.Assembly, "z80")
+		candidateBytes, candidateErrors := Assemble(s.Assembly, opt.asmTarget())
+		baselineBytes, baselineErrors := Assemble(baseline.Assembly, opt.asmTarget())
 		if len(candidateErrors) != 0 || len(baselineErrors) != 0 || len(candidateBytes) > len(baselineBytes) {
 			return baseline, nil
 		}
@@ -920,8 +932,8 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		if err != nil {
 			return s, err
 		}
-		candidateBytes, candidateErrors := Assemble(s.Assembly, "z80")
-		baselineBytes, baselineErrors := Assemble(baseline.Assembly, "z80")
+		candidateBytes, candidateErrors := Assemble(s.Assembly, opt.asmTarget())
+		baselineBytes, baselineErrors := Assemble(baseline.Assembly, opt.asmTarget())
 		// Unknown sizes cannot establish profitability. In particular, do not
 		// retain a candidate just because an external symbol prevents assembly.
 		if len(candidateErrors) != 0 || len(baselineErrors) != 0 || len(candidateBytes) > len(baselineBytes) {
@@ -1019,6 +1031,7 @@ func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Ste
 		NoExactClobbers:           opt.NoExactClobbers,
 		DisableLoopRotation:       s.DisableLoopRotation,
 		ADL:                       opt.Backend == "ez80",
+		Target:                    opt.target(),
 	})
 	return writes, err == nil
 }
@@ -1083,6 +1096,7 @@ func CompileHIR(hm *hir.Module) (string, error) {
 // CompileHIRWithOptions runs the HIR→MIR2→Z80 pipeline with explicit options.
 // Use this to compare output with/without specific optimisation passes.
 func CompileHIRWithOptions(hm *hir.Module, opts Options) (string, error) {
+	opts = normalizeTarget([]Options{opts})[0]
 	if opts.CheckedLocalTableSHA256 != "" && opts.CheckedLocalTablePath == "" {
 		return "", fmt.Errorf("checked local table: SHA256 requires a path")
 	}
@@ -1272,7 +1286,7 @@ func CompileHIRWithOptions(hm *hir.Module, opts Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	asm, err := mir2.Z80Codegen(m, combined, mir2.Z80CodegenOptions{UnsignedPairComparePolicy: policy, OptimizeForSize: opts.OptSize, NoExactClobbers: opts.NoExactClobbers, FullABI: fullABI, DisableLoopRotation: opts.DisableLoopRotation || measuredLoopConfiguration(hm, opts)})
+	asm, err := mir2.Z80Codegen(m, combined, mir2.Z80CodegenOptions{UnsignedPairComparePolicy: policy, OptimizeForSize: opts.OptSize, NoExactClobbers: opts.NoExactClobbers, FullABI: fullABI, DisableLoopRotation: opts.DisableLoopRotation || measuredLoopConfiguration(hm, opts), Target: opts.target()})
 	if err != nil {
 		return "", err
 	}
@@ -1288,7 +1302,7 @@ func CompileHIRWithOptions(hm *hir.Module, opts Options) (string, error) {
 	}
 
 	// Z80 binary assertion checks (skip "mir2"-only asserts).
-	if err := RunAssertsZ80(hm, m, combined, asm); err != nil {
+	if err := RunAssertsZ80Target(hm, m, combined, asm, opts.target()); err != nil {
 		return "", err
 	}
 	return asm, nil
@@ -1410,6 +1424,13 @@ const assertLoadAddr = 0x8000
 // holds each parameter — the contract optimizer may place params in unexpected
 // registers (e.g. second u8 param in C rather than B).
 func RunAssertsZ80(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, asmSrc string) error {
+	return RunAssertsZ80Target(hm, m, ar, asmSrc, mir2.TargetZ80)
+}
+
+// RunAssertsZ80Target runs the Z80 assertions on the CPU target t names: the
+// Z80N emulator for TargetZ80N (its text uses the Z80N instructions), the
+// Z80 otherwise.
+func RunAssertsZ80Target(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, asmSrc string, t *mir2.Target) error {
 	hasZ80 := false
 	for _, a := range hm.Asserts {
 		if a.Via != "mir2" {
@@ -1450,7 +1471,7 @@ func RunAssertsZ80(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, asmSrc 
 		if a.Via == "mir2" {
 			continue
 		}
-		z := emulator.NewRemogattoZ80()
+		z := newTargetEmulator(t)
 		if err := hm.RecordAssert(runOneAssertZ80(z, a, mir2Funcs, hirFuncs, ar, asmSrc)); err != nil {
 			return err
 		}
@@ -1460,7 +1481,7 @@ func RunAssertsZ80(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, asmSrc 
 	// First assert loads program code; subsequent asserts only overwrite the
 	// trampoline region — globals in Z80 memory persist between calls.
 	for _, sb := range hm.Sandboxes {
-		z := emulator.NewRemogattoZ80()
+		z := newTargetEmulator(t)
 		first := true
 		trampolineBytes := 64
 		for _, a := range sb.Asserts {
@@ -1494,7 +1515,7 @@ func runOneAssertZ80(z *emulator.RemogattoZ80, a hir.Assert,
 	boot := buildAssertBootstrap(assertLoadAddr, a, mf, ar)
 	src := boot + "\n" + asmSrc
 
-	as := z80asm.NewAssembler()
+	as := assemblerFor(z)
 	res, err := as.AssembleString(src)
 	if err != nil {
 		if os.Getenv("ASSERT_DEBUG_ASM") != "" {
@@ -1557,7 +1578,7 @@ func runOneAssertZ80Raw(z *emulator.RemogattoZ80, a hir.Assert, mf *mir2.Func,
 	hirFuncs map[string]*hir.Func, ar *mir2.AllocResult, asmSrc string) error {
 	boot := buildAssertBootstrap(assertLoadAddr, a, mf, ar)
 	src := boot + "\n" + asmSrc
-	as := z80asm.NewAssembler()
+	as := assemblerFor(z)
 	res, err := as.AssembleString(src)
 	if err != nil {
 		return fmt.Errorf("assert %q [z80]: assemble: %w", a.Source, err)
@@ -1600,7 +1621,7 @@ func runOneAssertZ80Sandbox(z *emulator.RemogattoZ80, a hir.Assert,
 	// Easier: append NOPs after HALT (they're unreachable, just padding).
 	src := boot + nops + asmSrc
 
-	as := z80asm.NewAssembler()
+	as := assemblerFor(z)
 	res, err := as.AssembleString(src)
 	if err != nil {
 		return fmt.Errorf("line %d: assert %q [z80]: assemble: %w", a.Line, a.Source, err)
@@ -1870,6 +1891,12 @@ func readAssertZ80Return(z *emulator.RemogattoZ80, ret mir2.Return) (int64, erro
 // Assemble assembles .a80 text to a binary using MZA.
 // target: "cpm", "zxspectrum", "generic" (default).
 func Assemble(asmSrc string, target string) ([]byte, []error) {
+	return AssembleCPU(asmSrc, target, false)
+}
+
+// AssembleCPU is Assemble with the Z80N extensions enabled when z80n is set
+// (a -b z80n product), on any platform target.
+func AssembleCPU(asmSrc string, target string, z80n bool) ([]byte, []error) {
 	if dumpPath := os.Getenv("MINZ_DUMP_FINAL_ASM"); dumpPath != "" {
 		_ = os.WriteFile(dumpPath, []byte(asmSrc), 0644)
 	}
@@ -1879,6 +1906,9 @@ func Assemble(asmSrc string, target string) ([]byte, []error) {
 		if err == nil {
 			a.SetTarget(t)
 		}
+	}
+	if z80n {
+		a.SetCPUMode(z80asm.CPUModeZ80N)
 	}
 	res, err := a.AssembleString(asmSrc)
 	if err != nil {

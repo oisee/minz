@@ -171,6 +171,7 @@ Platform Independence Guide:
   docs/150_Platform_Independence_Achievement.md`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
+		resolveNextTarget(cmd.Flags().Changed("backend"))
 		assertLinesSet = cmd.Flags().Changed("assert-lines")
 		assertControlSet = cmd.Flags().Changed("assert-control-line")
 		// Handle version flags
@@ -267,10 +268,10 @@ func init() {
 	rootCmd.Flags().StringVar(&hirProfileAutoFunction, "hir-profile-function", "", "exact sum function to measure with --hir-profile-auto")
 	rootCmd.Flags().StringVar(&hirProfileAutoWorkload, "hir-profile-auto-workload", "", "controlled workload JSON for --hir-profile-auto")
 	rootCmd.Flags().StringVar(&contractStrategy, "contract-strategy", "", "interprocedural contracts: greedy (default) or experimental pbqp")
-	rootCmd.Flags().StringVarP(&backend, "backend", "b", defaultBackend, "target backend (z80, ez80)")
+	rootCmd.Flags().StringVarP(&backend, "backend", "b", defaultBackend, "target backend (z80, z80n = ZX Spectrum Next, ez80)")
 	rootCmd.Flags().IntVar(&runtimeStackBytes, "runtime-stack", 0, "resident stack bytes: cpm even 64..16384; agon-z80 even 128..16384 (default 1024)")
 	rootCmd.Flags().StringVar(&runtimeMode, "runtime", "", "explicit application runtime: cpm (guarded byte-memory ABI), agon-z80 (native MOS Z80-mode ABI)")
-	rootCmd.Flags().StringVarP(&target, "target", "t", "zxspectrum", "target platform (zxspectrum, cpm, msx, cpc, amstrad)")
+	rootCmd.Flags().StringVarP(&target, "target", "t", "zxspectrum", "target platform (zxspectrum, next = ZX Spectrum Next with -b z80n, cpm, msx, cpc, amstrad)")
 	rootCmd.Flags().StringVarP(&outputFormat, "format", "f", "", "output format: code (raw binary, default), sna, tap")
 	rootCmd.Flags().BoolVar(&forceOutput, "force", false, "overwrite existing implicit .generated.c output")
 	rootCmd.Flags().BoolVar(&listBackends, "list-backends", false, "list available backends")
@@ -305,7 +306,7 @@ func init() {
 	rootCmd.Flags().IntVar(&assertControlElement, "assert-control-element", 0, "tuple element to perturb (zero-based judge negative control)")
 	rootCmd.Flags().IntVar(&assertControlLine, "assert-control-line", 0, "mutate the expected value at this source line (judge negative control)")
 	rootCmd.Flags().StringVar(&assertMode, "asserts", "", "assert backend: mir2, z80, wasm, llvm, all (default), none")
-	rootCmd.Flags().StringVar(&assertForce, "asserts-force", "", "force ALL asserts to run on this backend (mir2, z80, ez80 with -b ez80, wasm, or llvm), ignoring 'via' annotations")
+	rootCmd.Flags().StringVar(&assertForce, "asserts-force", "", "force ALL asserts to run on this backend (mir2, z80, z80n with -b z80n, ez80 with -b ez80, wasm, or llvm), ignoring 'via' annotations")
 	rootCmd.Flags().BoolVar(&ez80Bare, "ez80-bare", false, "with -b ez80: emit a bare flat image (CALL main, then OUT ($00),A) instead of an Agon MOS executable")
 	rootCmd.Flags().StringVar(&ez80Org, "ez80-org", "", "with --ez80-bare: image origin in hex (default 040000)")
 	rootCmd.Flags().BoolVar(&emitSLD, "emit-sld", false, "emit SLD file for DeZog source-level debugging")
@@ -1095,6 +1096,13 @@ func compileViaHIR(sourceFile string) error {
 	am := assertMode
 	if assertForce != "" {
 		am = assertForce
+		// The Z80N runs the Z80 assertions on its own emulator (-b z80n).
+		if am == "z80n" {
+			if backend != "z80n" {
+				return fmt.Errorf("Z80N assertions (--asserts-force z80n) need the Z80N backend (-b z80n)")
+			}
+			am = "z80"
+		}
 		// Force all asserts to specified backend by rewriting Via
 		for i := range hirMod.Asserts {
 			hirMod.Asserts[i].Via = ""
@@ -1453,7 +1461,7 @@ func compileViaHIR(sourceFile string) error {
 		}
 		return os.WriteFile(out, r.Binary, 0644)
 	}
-	bin, errs := pipeline.Assemble(asmSrc, asmTarget)
+	bin, errs := pipeline.AssembleCPU(asmSrc, asmTarget, backend == "z80n")
 	if len(errs) > 0 {
 		return fmt.Errorf("assemble: %v", errs[0])
 	}

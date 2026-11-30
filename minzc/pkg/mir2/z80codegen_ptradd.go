@@ -148,6 +148,9 @@ func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 	if g.ptrAddPushHL == inst.Dst {
 		return false // the following load consumes the result from HL
 	}
+	if g.tryPtrAddZ80N(inst) {
+		return true
+	}
 	sym, offReg := g.ptrAddImmediateBase(inst)
 	dst, base, off := g.loc(inst.Dst), g.loc(inst.Src[0]), g.loc(offReg)
 	if !fusedExtWordPair(dst) || inst.Src[0] == offReg {

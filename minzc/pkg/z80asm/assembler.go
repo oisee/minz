@@ -23,6 +23,7 @@ const (
 	CPUModeZ80     CPUMode = iota // Classic Z80 (16-bit only)
 	CPUModeEZ80Z80                // eZ80 in Z80 mode (ADL=0, 16-bit)
 	CPUModeEZ80ADL                // eZ80 in ADL mode (ADL=1, 24-bit native)
+	CPUModeZ80N                   // Z80N (ZX Spectrum Next): Z80 + the extensions of pkg/z80n
 )
 
 // ADL suffix codes for eZ80

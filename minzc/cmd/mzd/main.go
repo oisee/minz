@@ -37,17 +37,17 @@ var (
 	noAddr    bool
 
 	// Analysis flags
-	linear       bool
-	target       string
-	entryPoints  []string
-	showStats    bool
-	symFile      string
-	exportSym    string
-	reassemble   bool
-	projectFile  string
-	comments     []string
-	markCode     []string
-	markData     []string
+	linear        bool
+	target        string
+	entryPoints   []string
+	showStats     bool
+	symFile       string
+	exportSym     string
+	reassemble    bool
+	projectFile   string
+	comments      []string
+	markCode      []string
+	markData      []string
 	showCycles    bool
 	noXrefs       bool
 	noABI         bool
@@ -181,6 +181,7 @@ func init() {
 	rootCmd.Flags().StringVar(&exportABIFile, "export-abi", "", "Export platform ABI profile to .abi file")
 	rootCmd.Flags().BoolVar(&showRegs, "regs", false, "Show IN/OUT/CLOBBER register annotations per function")
 	rootCmd.Flags().BoolVar(&ez80Mode, "ez80", false, "Disassemble eZ80 code (linear; suffixes, 24-bit operands; --org may be 24-bit)")
+	rootCmd.Flags().BoolVar(&disasm.Z80N, "z80n", false, "Decode the Z80N (ZX Spectrum Next) extended instructions (MUL D,E, ADD HL,A, NEXTREG, ...)")
 	rootCmd.Flags().BoolVar(&ez80ADL, "adl", true, "With --ez80: start in ADL mode (--adl=false: Z80 mode)")
 	rootCmd.Flags().StringVar(&verifyABI, "verify-abi", "", "Verify detected registers against compiler ABI from .a80 file")
 }
@@ -205,6 +206,9 @@ func runDisasm(cmd *cobra.Command, args []string) error {
 	}
 
 	if ez80Mode {
+		if disasm.Z80N {
+			return fmt.Errorf("--z80n and --ez80 select different CPUs")
+		}
 		return runEZ80(data)
 	}
 

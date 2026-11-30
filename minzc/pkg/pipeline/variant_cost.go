@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/minz/minzc/pkg/mir2"
-	"github.com/minz/minzc/pkg/z80asm"
+	"github.com/minz/minzc/pkg/z80n"
 	"github.com/minz/minzc/pkg/z80timing"
 )
 
@@ -40,7 +40,7 @@ var variantSpill = regexp.MustCompile(`_spill_[A-Za-z0-9_]+_r[0-9]+`)
 // scored as its actual JR/JP encoding, including copies and trampolines.
 func assembleVariant(s Steps) (*variantImage, error) {
 	asm := "ORG 0x8000\n" + s.Assembly
-	a, err := z80asm.NewAssembler().AssembleString(asm)
+	a, err := newZ80Assembler(s.z80n).AssembleString(asm)
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +111,11 @@ func assembleVariant(s Steps) (*variantImage, error) {
 			prefix, op = op, line.Bytes[1]
 		}
 		t, nt := z80timing.Lookup(prefix, op)
+		if s.z80n && prefix == 0xed {
+			if in := z80n.Lookup(op); in != nil {
+				t, nt = in.T, in.T
+			}
+		}
 		if (prefix == 0xdd || prefix == 0xfd) && op == 0xcb {
 			if len(line.Bytes) != 4 {
 				return nil, fmt.Errorf("indexed bit opcode")
@@ -156,7 +161,8 @@ func assembleVariant(s Steps) (*variantImage, error) {
 			if cost, ok := im.byteMultiplyCost(target); ok {
 				add(next, t+cost)
 			}
-		case mnemonic == "CALL" || mnemonic == "RST" || mnemonic == "JP" || mnemonic == "HALT" || mnemonic == "LDIR" || mnemonic == "LDDR" || mnemonic == "CPIR" || mnemonic == "CPDR" || mnemonic == "INIR" || mnemonic == "INDR" || mnemonic == "OTIR" || mnemonic == "OTDR" || mnemonic == "RETI" || mnemonic == "RETN":
+		case mnemonic == "CALL" || mnemonic == "RST" || mnemonic == "JP" || mnemonic == "HALT" || mnemonic == "LDIR" || mnemonic == "LDDR" || mnemonic == "CPIR" || mnemonic == "CPDR" || mnemonic == "INIR" || mnemonic == "INDR" || mnemonic == "OTIR" || mnemonic == "OTDR" || mnemonic == "RETI" || mnemonic == "RETN" ||
+			mnemonic == "LDIRX" || mnemonic == "LDDRX" || mnemonic == "LDPIRX":
 			// Helpers, indirect jumps, I/O repetition, and internal repeat counts need
 			// their own context model. They refuse scoring rather than costing zero.
 			node.edges = nil

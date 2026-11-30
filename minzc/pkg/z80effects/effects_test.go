@@ -36,3 +36,36 @@ func TestStackAndINTAreOrderedEffects(t *testing.T) {
 	}
 	// Recording lexical effects deliberately does not promise safe paths or add DI.
 }
+
+func TestZ80NEffects(t *testing.T) {
+	cases := []struct {
+		line          string
+		reads, writes Registers
+		flags         byte
+	}{
+		{"MUL D,E", DE, DE, 0},
+		{"ADD HL,A", HL | A, HL | F, 0x01},
+		{"ADD DE, A", DE | A, DE | F, 0x01},
+		{"ADD BC,1234", BC, BC, 0},
+		{"ADD HL,-1", HL, HL, 0},
+		{"BSLA DE,B", DE | B, DE, 0},
+		{"BSRA DE,B", DE | B, DE, 0},
+		{"BSRL DE,B", DE | B, DE, 0},
+		{"TEST 15", A, F, 0xff},
+		{"SWAPNIB", A, A, 0},
+		{"MIRROR A", A, A, 0},
+	}
+	for _, c := range cases {
+		e := Instruction(c.line)
+		if !e.Known || e.Reads != c.reads || e.Writes != c.writes || e.FlagsWrite != c.flags {
+			t.Errorf("%s: %+v", c.line, e)
+		}
+	}
+	// Z80 forms keep their Z80 effects.
+	if e := Instruction("ADD HL,DE"); !e.Known || e.Reads&(HL|DE) != HL|DE || e.Writes&HL != HL {
+		t.Errorf("ADD HL,DE: %+v", e)
+	}
+	if e := Instruction("PUSH HL"); !e.Known || e.Reads&HL == 0 {
+		t.Errorf("PUSH HL: %+v", e)
+	}
+}

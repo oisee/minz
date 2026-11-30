@@ -66,6 +66,11 @@ func Disasm(mem []byte, pc uint16) (string, int) {
 		if len(mem) < 2 {
 			return "DB $ED", 1
 		}
+		if Z80N {
+			if text, size, ok := disasmZ80N(mem); ok {
+				return text, size
+			}
+		}
 		return disasmED(mem[1:])
 	}
 

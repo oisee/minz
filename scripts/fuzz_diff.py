@@ -512,7 +512,7 @@ def fuzz_one(seed, mz, timeout, output, reduce=True, mode="folded", signed=False
         def check(text, backend='z80'):
             path.write_text(text)
             if backend == 'z80':
-                backend = target  # --target ez80: the native side runs on ez80emu
+                backend = target  # --target ez80/z80n: the native side runs on ez80emu / the Z80N emulator
             return run_compiler(mz, path, timeout, backend=backend)
         mir = check(program, 'mir2')
         z80 = check(program)
@@ -542,8 +542,8 @@ def main():
                    help='all: fail on any finding (default); backend: fail on backend/compiler failures or less than 95%% passing seeds; report all findings')
     p.add_argument('--mode', choices=('folded', 'direct-call'), default='folded',
                    help='folded: assert a constant-foldable wrapper; direct-call: execute f with assertion arguments')
-    p.add_argument('--target', choices=('z80', 'ez80'), default='z80',
-                   help='z80 (default) or ez80: run the native side with -b ez80 on ez80emu, registers poisoned (ADR 0054); statuses keep the Z80 names')
+    p.add_argument('--target', choices=('z80', 'ez80', 'z80n'), default='z80',
+                   help='z80 (default), ez80: run the native side with -b ez80 on ez80emu, registers poisoned (ADR 0054), or z80n: with -b z80n on the Z80N emulator (ADR 0056); statuses keep the Z80 names')
     corpus = p.add_mutually_exclusive_group()
     corpus.add_argument('--masked-loops', action='store_true', help='opt in to masked byte predicates inside while loops; preserves default and signed seeds')
     corpus.add_argument('--signed', action='store_true', help='opt in to signed variables, negative literals and comparisons; preserves default seeds')

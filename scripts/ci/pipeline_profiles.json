@@ -148,6 +148,8 @@
     "TestEZ80SpillRewrite",
     "TestEZ80ADLMulMLTExhaustive",
     "TestEZ80ADLPointerFindings",
+    "TestZ80NMulExhaustive",
+    "TestZ80NTargetSelection",
     "TestEZ80ADLPointerWalks",
     "TestEZ80ADLPointers",
     "TestEZ80ADLRuntimeHelpers",

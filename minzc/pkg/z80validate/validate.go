@@ -24,7 +24,11 @@ func (e Error) String() string {
 
 // Validate checks emitted Z80 assembly by assembling it through MZA.
 // Returns nil if all instructions are valid.
-func Validate(asm string) []Error {
+func Validate(asm string) []Error { return ValidateCPU(asm, false) }
+
+// ValidateCPU is Validate for the Z80 (z80n false) or the Z80N, whose
+// extended instructions (pkg/z80n) are valid only there.
+func ValidateCPU(asm string, z80n bool) []Error {
 	wrapped := PrepareForValidation(asm)
 
 	// Build line lookup from the ORIGINAL asm (not wrapped) so we can
@@ -49,6 +53,9 @@ func Validate(asm string) []Error {
 
 	a := z80asm.NewAssembler()
 	a.AllowUndocumented = true // IXH, IXL, SLL etc.
+	if z80n {
+		a.SetCPUMode(z80asm.CPUModeZ80N)
+	}
 	result, err := a.AssembleString(wrapped)
 	if err != nil {
 		return []Error{{

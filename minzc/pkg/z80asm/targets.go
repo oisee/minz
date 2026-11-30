@@ -16,6 +16,7 @@ const (
 	TargetMSX        Target = "msx"        // MSX computers
 	TargetGameBoy    Target = "gameboy"    // Game Boy (Z80-like)
 	TargetAgonLight2 Target = "agon"       // Agon Light 2 (eZ80)
+	TargetZXNext     Target = "next"       // ZX Spectrum Next (Z80N)
 )
 
 const (
@@ -232,6 +233,27 @@ var targetRegistry = map[Target]*TargetConfig{
 		},
 	},
 
+	TargetZXNext: {
+		Name:        "ZX Spectrum Next",
+		Description: "ZX Spectrum Next (Z80N CPU: Z80 + extended instructions, pkg/z80n)",
+		CPUMode:     CPUModeZ80N,
+		MemoryLayout: MemoryLayout{
+			DefaultOrigin: 0x8000,
+			RAMStart:      0x0000,
+			RAMSize:       0xFFFF,
+			StackTop:      0xFFFF,
+		},
+		OutputFormat: OutputFormat{
+			Extension:   ".bin",
+			Description: "Raw binary file",
+			Generator:   generateBinaryFile,
+		},
+		Conventions: PlatformConventions{
+			CallConvention: "Standard Z80",
+			CommonSymbols:  map[string]int{},
+		},
+	},
+
 	TargetAgonLight2: {
 		Name:        "Agon Light 2",
 		Description: "Agon Light 2 computer with eZ80 CPU (24-bit ADL mode)",
@@ -328,6 +350,9 @@ func ListTargets() []string {
 // ParseTarget parses a target string and returns the Target type
 func ParseTarget(targetStr string) (Target, error) {
 	target := Target(strings.ToLower(targetStr))
+	if target == "zxnext" || target == "z80n" {
+		target = TargetZXNext
+	}
 	if GetTargetConfig(target) == nil {
 		return "", fmt.Errorf("unknown target: %s", targetStr)
 	}

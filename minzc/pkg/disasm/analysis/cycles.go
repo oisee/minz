@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"github.com/minz/minzc/pkg/disasm"
+	"github.com/minz/minzc/pkg/z80n"
 )
 
 // Cycles returns T-state counts for the instruction at mem.
@@ -25,6 +26,14 @@ func Cycles(mem []byte) (taken int, notTaken int) {
 	case 0xED:
 		if len(mem) < 2 {
 			return 4, 4
+		}
+		if disasm.Z80N {
+			if in := z80n.Lookup(mem[1]); in != nil {
+				if in.TLast != 0 {
+					return in.T, in.TLast // repeat taken / final iteration
+				}
+				return in.T, in.T
+			}
 		}
 		t := cyclesED(mem[1])
 		return t, t

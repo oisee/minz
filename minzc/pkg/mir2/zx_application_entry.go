@@ -2,7 +2,6 @@ package mir2
 
 import (
 	"fmt"
-	"github.com/minz/minzc/pkg/z80asm"
 )
 
 // Ordinary MZX application entry. This is a measured resident stack budget,
@@ -55,8 +54,8 @@ __zx_app_stack_top:
 __zx_app_image_end:
 `
 
-func validateZXApplicationImage(source string) error {
-	a, e := z80asm.NewAssembler().AssembleString(source)
+func validateZXApplicationImage(source string, z80n bool) error {
+	a, e := z80nAssembler(z80n).AssembleString(source)
 	if e != nil {
 		return fmt.Errorf("ZX application assembly: %w", e)
 	}

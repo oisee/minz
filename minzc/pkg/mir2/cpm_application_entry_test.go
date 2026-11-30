@@ -7,10 +7,10 @@ import (
 
 func TestCPMApplicationImageBudget(t *testing.T) {
 	// Ordinary application entry can exceed the guarded runtime's 0x8000 limit.
-	if err := validateCPMApplicationImage(cpmApplicationEntry + "main:\n RET\n DS 32768\n" + cpmApplicationTail()); err != nil {
+	if err := validateCPMApplicationImage(cpmApplicationEntry+"main:\n RET\n DS 32768\n"+cpmApplicationTail(), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateCPMApplicationImage(cpmApplicationEntry + "main:\n RET\n DS 64000\n" + cpmApplicationTail()); err == nil || !strings.Contains(err.Error(), "below 0xFE00") {
+	if err := validateCPMApplicationImage(cpmApplicationEntry+"main:\n RET\n DS 64000\n"+cpmApplicationTail(), false); err == nil || !strings.Contains(err.Error(), "below 0xFE00") {
 		t.Fatalf("oversized resident stack image admitted: %v", err)
 	}
 }

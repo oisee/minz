@@ -173,6 +173,31 @@ func (g *z80cg) genMul(inst *Inst) {
 		}
 	}
 
+	// Z80N: MUL D,E (DE = D*E); its low byte is a*b mod 256. Only DE is
+	// staged (A is the result), so only DE is saved.
+	if g.target.Has(FeatMulDE) {
+		g.emit("    PUSH DE")
+		if isConst {
+			g.emitLDA(lhs)
+			g.emitf("    LD E, %d", cv&0xFF)
+		} else {
+			g.emitParallelCopy([]parallelCopy{
+				{srcName: lhs, dstName: "A", ty: TyU8},
+				{srcName: g.loc(inst.Src[1]), dstName: "E", ty: TyU8},
+			})
+		}
+		g.emit("    LD D, A")
+		g.emit("    MUL D, E")
+		g.emit("    LD A, E")
+		g.emit("    POP DE")
+		g.invalidate("A")
+		g.invalidate("F")
+		if dst != "A" {
+			g.emitLD8(dst, "A")
+			g.setCopy(dst, "A")
+		}
+		return
+	}
 	// General constant or variable multiply: use runtime __mul8 routine.
 	// __mul8 clobbers A/B/C/D/E/F. Save pairs before ABI setup so
 	// live operands (including a multiplier in B) survive the call.
@@ -498,13 +523,18 @@ func (g *z80cg) genMul16(inst *Inst) {
 	}
 	loopLbl := fmt.Sprintf(".%s_m16_%d_lp", sanitizeIdent(g.fn.Name), int(inst.Dst))
 	skipLbl := fmt.Sprintf(".%s_m16_%d_sk", sanitizeIdent(g.fn.Name), int(inst.Dst))
-	g.comment(fmt.Sprintf("mul16 %s * %s → HL  (%d-iter shift-and-add)", lhs, rhs, iterations))
+	if !g.useMulDEWord(cv, isConst, iterations == 8) {
+		g.comment(fmt.Sprintf("mul16 %s * %s → HL  (%d-iter shift-and-add)", lhs, rhs, iterations))
+	}
 	// Eight-iteration multipliers fit the shifting operand's low byte in A,
 	// freeing B as a DJNZ counter — the hand-asm/SDCC body. One SRL A replaces
 	// SRL D/RR E and DJNZ replaces DEC A/JRS NZ, saving ~11T per iteration.
 	// An operand homed in H or L would be destroyed by the multiplicand
 	// staging into HL; those keep the DE-based body.
-	fastByteBody := iterations == 8 && rhs != "H" && rhs != "L"
+	// Z80N: MUL D,E partial products replace the loop where the target's
+	// costs say so (z80codegen_z80n_mul.go); y is staged in DE.
+	useMulDE := g.useMulDEWord(cv, isConst, iterations == 8)
+	fastByteBody := iterations == 8 && rhs != "H" && rhs != "L" && !useMulDE
 	// Save AF and DE: the multiply uses A (multiplier or counter) and clobbers
 	// DE by shifting it.  Any live variable in A, D, or E would be corrupted.
 	g.emit("    PUSH AF") // preserve A (= possible live variable) and F
@@ -557,16 +587,22 @@ func (g *z80cg) genMul16(inst *Inst) {
 	if savedBC {
 		g.emit("    PUSH BC")
 	}
-	if fastByteBody {
-		g.emit("    LD D, H")
-		g.emit("    LD E, L") // DE = multiplicand (lhs)
+	if useMulDE {
+		g.emitMulDE16(iterations == 8)
 	} else {
-		g.emit("    LD B, H")
-		g.emit("    LD C, L") // BC = multiplicand (lhs)
+		if fastByteBody {
+			g.emit("    LD D, H")
+			g.emit("    LD E, L") // DE = multiplicand (lhs)
+		} else {
+			g.emit("    LD B, H")
+			g.emit("    LD C, L") // BC = multiplicand (lhs)
+		}
+		g.emit("    LD H, 0")
+		g.emit("    LD L, 0") // HL = result = 0
 	}
-	g.emit("    LD H, 0")
-	g.emit("    LD L, 0") // HL = result = 0
-	if fastByteBody {
+	if useMulDE {
+		// the product is in HL
+	} else if fastByteBody {
 		g.emit("    LD B, 8") // B = bit counter
 		g.emitf("%s:", loopLbl)
 		g.emit("    SRL A") // A >>= 1 (logical right shift, bit0 → carry)
@@ -847,6 +883,12 @@ func (g *z80cg) mulAccumulate(inst *Inst) *Inst {
 // (mulAccumulate), acc is saved instead, added back from the stack, and the
 // add is not emitted again.
 func (g *z80cg) emitByteProduct(inst *Inst, pairLive func(string) bool, body func()) {
+	g.emitByteProductKeeping(inst, pairLive, true, body)
+}
+
+// emitByteProductKeeping is emitByteProduct for a body that writes BC only
+// when writesBC is set (a body that does not need no BC save).
+func (g *z80cg) emitByteProductKeeping(inst *Inst, pairLive func(string) bool, writesBC bool, body func()) {
 	add := g.mulAccumulate(inst)
 	dst := g.loc(inst.Dst)
 	if add != nil {
@@ -861,7 +903,7 @@ func (g *z80cg) emitByteProduct(inst *Inst, pairLive func(string) bool, body fun
 	if savedHL {
 		g.emit("    PUSH HL")
 	}
-	savedBC := dst != "BC" && dst != "B" && dst != "C" && pairLive("BC")
+	savedBC := writesBC && dst != "BC" && dst != "B" && dst != "C" && pairLive("BC")
 	if savedBC {
 		g.emit("    PUSH BC")
 	}
@@ -903,7 +945,9 @@ func (g *z80cg) emitByteProduct(inst *Inst, pairLive func(string) bool, body fun
 	g.emit("    POP AF")
 	g.invalidate("A")
 	g.invalidate("F")
-	g.invalidate("BC")
+	if writesBC {
+		g.invalidate("BC")
+	}
 	g.invalidate("DE")
 	g.invalidate(dst)
 	if savedHL || add != nil {
@@ -1008,6 +1052,11 @@ func (g *z80cg) genMul16Bytes(inst *Inst, pairLive func(string) bool) bool {
 	if inst.Ty == nil || inst.Ty.Width() != 16 || !g.mulByteOperand(inst.Src[0]) || !g.mulByteOperand(inst.Src[1]) {
 		return false
 	}
+	// Z80N: one MUL D,E is cheaper than either Z80 form below.
+	if g.target.Has(FeatMulDE) {
+		g.genMul16BytesMulDE(inst, pairLive)
+		return true
+	}
 	// The operands are proven bytes and not constants (mulByteOperand), so
 	// only the size and loop conditions of mul16QuarterSquareAdmissible apply.
 	if !g.optimizeForSize && g.blockInNaturalLoop() {
@@ -1041,7 +1090,8 @@ func (g *z80cg) genMul16Bytes(inst *Inst, pairLive func(string) bool) bool {
 // far less than a table lookup, and admitting the rest would mean ordering this
 // gate after the constant recipes instead of before the operand staging.
 func (g *z80cg) mul16QuarterSquareAdmissible(inst *Inst) bool {
-	if g.optimizeForSize || !g.blockInNaturalLoop() {
+	// Z80N: MUL D,E beats the table (genMul16's MUL path takes these).
+	if g.optimizeForSize || !g.blockInNaturalLoop() || g.target.Has(FeatMulDE) {
 		return false
 	}
 	for _, src := range inst.Src[:2] {

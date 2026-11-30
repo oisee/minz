@@ -19,11 +19,11 @@ func TestValidationCacheKeyedByText(t *testing.T) {
 	for _, asm := range []string{valid, invalid} {
 		want := z80validate.Validate(asm)
 		var none *validationCache
-		if got := none.validate(asm); !reflect.DeepEqual(got, want) {
+		if got := none.validate(asm, false); !reflect.DeepEqual(got, want) {
 			t.Fatalf("nil cache: %v, want %v", got, want)
 		}
 		c := &validationCache{}
-		if got := c.validate(asm); !reflect.DeepEqual(got, want) {
+		if got := c.validate(asm, false); !reflect.DeepEqual(got, want) {
 			t.Fatalf("first lookup: %v, want %v", got, want)
 		}
 		if got, ok := c.m[sha256.Sum256([]byte(asm))]; !ok || !reflect.DeepEqual(got, want) {
@@ -34,10 +34,10 @@ func TestValidationCacheKeyedByText(t *testing.T) {
 	c := &validationCache{m: map[[sha256.Size]byte][]z80validate.Error{
 		sha256.Sum256([]byte(valid)): z80validate.Validate(invalid),
 	}}
-	if got := c.validate(valid); len(got) == 0 {
+	if got := c.validate(valid, false); len(got) == 0 {
 		t.Fatal("cache not consulted for identical text")
 	}
-	if got := c.validate(valid + "\n"); len(got) != 0 {
+	if got := c.validate(valid+"\n", false); len(got) != 0 {
 		t.Fatalf("cache answered different text: %v", got)
 	}
 }
@@ -48,7 +48,7 @@ func TestValidationCacheBounded(t *testing.T) {
 	for i := 0; i < validationCacheLimit; i++ {
 		c.m[[sha256.Size]byte{byte(i), byte(i >> 8), byte(i >> 16), 1}] = nil
 	}
-	c.validate("f:\n    RET\n")
+	c.validate("f:\n    RET\n", false)
 	if len(c.m) != 1 {
 		t.Fatalf("cache holds %d texts after reaching the limit", len(c.m))
 	}

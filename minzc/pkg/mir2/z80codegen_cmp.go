@@ -386,6 +386,10 @@ func (g *z80cg) genCmp(inst *Inst) {
 				g.pendingFlagReg = inst.Dst
 				return
 			}
+		} else if pat.testMask != 0 {
+			g.emitTestImm(g.loc(pat.srcReg), pat.testMask)
+			g.pendingFlagReg = inst.Dst
+			return
 		} else {
 			src := g.loc(pat.srcReg)
 			src = selectBitReg(src, pat.byteOffset)
