@@ -107,3 +107,38 @@ func TestTargetEZ80SeqCost(t *testing.T) {
 		}
 	}
 }
+
+// TestEZ80AllocPrices: the allocator prices derived from TargetEZ80 (eZ80
+// cycles x allocUnitsPerCycle), and the part selection of TargetCosts.
+func TestEZ80AllocPrices(t *testing.T) {
+	p, ok := TargetEZ80.allocPricesFor()
+	want := allocPrices{MemByte: 40, MemPair: 56, PairCopy: 32, CallSavePair: 32, CallSaveIndex: 40, CallSnapshot: 120, MulStage: 32}
+	if !ok || p != want {
+		t.Fatalf("eZ80 prices %+v %v, want %+v", p, ok, want)
+	}
+	for _, tg := range []*Target{nil, TargetZ80, TargetZ80N} {
+		if _, ok := tg.allocPricesFor(); ok {
+			t.Fatalf("%v has no prices of its own", tg)
+		}
+		if got, own := (Z80CostTable{Target: tg, TargetCosts: CostAllParts}).prices(); own || got != z80AllocPrices {
+			t.Fatalf("%v: %+v %v", tg, got, own)
+		}
+	}
+	got, own := Z80CostTable{Target: TargetEZ80, TargetCosts: CostMulStage}.prices()
+	w := z80AllocPrices
+	w.MulStage = 32
+	if !own || got != w {
+		t.Fatalf("mul-stage only: %+v %v", got, own)
+	}
+	if got, own := (Z80CostTable{Target: TargetEZ80}).prices(); own || got != z80AllocPrices {
+		t.Fatalf("no parts: %+v %v", got, own)
+	}
+	// A memory home: the Z80 round trip (26 T + 2) becomes the eZ80 one.
+	mem := PhysLoc{Kind: LocMem, Name: "mem"}
+	if c := (Z80CostTable{Target: TargetEZ80, TargetCosts: CostMemHomes}).Cost(ClassGeneral, mem); c != 42 {
+		t.Fatalf("eZ80 memory home %d, want 42", c)
+	}
+	if c := (Z80CostTable{Target: TargetEZ80, TargetCosts: CostMulStage}).Cost(ClassGeneral, mem); c != 28 {
+		t.Fatalf("Z80-priced memory home %d, want 28", c)
+	}
+}

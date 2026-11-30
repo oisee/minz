@@ -278,9 +278,12 @@ var (
 		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
 		costs:     ez80Costs,
 		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams,
-		// No allocator term in eZ80 cycles by default yet (TargetAllocCosts
-		// turns them on for measurement).
-		AllocCostParts: 0}
+		// Stage B step 4: the PUSH/POP staging around MLT priced in eZ80
+		// cycles paid on the eZ80 benchmark and the large eZ80 benchmark
+		// program; memory homes, call saves and pair copies in eZ80 cycles
+		// each made the large program slower (TargetAllocCosts turns every
+		// part on for measurement).
+		AllocCostParts: CostMulStage}
 )
 
 // TargetByName returns the target for a backend name ("" is the Z80).
