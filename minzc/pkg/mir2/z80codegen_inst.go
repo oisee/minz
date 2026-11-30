@@ -12,7 +12,7 @@ import (
 // ── Instructions ──────────────────────────────────────────────────────────────
 
 func (g *z80cg) genInst(inst *Inst) {
-	if g.adl {
+	if g.wide24() {
 		saved, savedInst := g.addrMode, g.adlCurInst
 		g.addrMode = g.z80AddressInst(inst)
 		g.adlCurInst = inst
@@ -274,20 +274,20 @@ func (g *z80cg) genInst(inst *Inst) {
 	case OpAdd:
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
-		if g.adl && inst.WideMul != nil {
+		if inst.WideMul != nil && g.target.Has(FeatMLT|FeatWide24) {
 			g.genADLAcc24Arith(inst)
 			break
 		}
 		g.genBinOp("ADD", inst)
 
 	case OpSub:
-		if g.adl && inst.WideMul != nil {
+		if inst.WideMul != nil && g.target.Has(FeatMLT|FeatWide24) {
 			g.lastFlagsLhs, g.lastFlagsRhs = "", ""
 			g.genADLAcc24Arith(inst)
 			break
 		}
 		// pointer - integer: a dedicated 24-bit form (ADR 0054 §3).
-		if g.adl && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
+		if g.wide24() && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
 			g.genADLPointerSub(inst)
 			break
 		}
@@ -516,7 +516,7 @@ func (g *z80cg) genInst(inst *Inst) {
 	case OpShr, OpSar:
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
-		if g.adl && inst.WideMul != nil {
+		if inst.WideMul != nil && g.target.Has(FeatMLT|FeatWide24) {
 			g.genADLAcc24Extract(inst)
 			break
 		}
@@ -732,7 +732,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// instruction. They read a third byte, which lands in bits 16-23 of
 		// the pair, unspecified for a 16-bit value (ADR 0054 §3); not used
 		// for a volatile access, whose extra read could be observable.
-		if g.adl && w == 16 && !inst.Volatile && (ptr == "HL" || ptr == "DE" || isIXY(ptr)) && (isWholePair(dst) || isSpill(dst) && ptr != "DE") {
+		if g.wide24() && w == 16 && !inst.Volatile && (ptr == "HL" || ptr == "DE" || isIXY(ptr)) && (isWholePair(dst) || isSpill(dst) && ptr != "DE") {
 			switch {
 			case isSpill(dst):
 				g.emit("    PUSH HL")
@@ -1308,7 +1308,7 @@ func (g *z80cg) genInst(inst *Inst) {
 				g.emitNativeMemoryf(inst, 1, 1, "    LD (HL), %s     ; hi", hi)
 			}
 			g.emitf("    DEC %s", ptr)
-		} else if g.adl && ptr == "DE" && wordValue && (val == "HL" || val == "BC") {
+		} else if g.wide24() && ptr == "DE" && wordValue && (val == "HL" || val == "BC") {
 			// eZ80 ADL: exchange the address into HL and store the two bytes
 			// from registers, keeping A (a 16-bit store may not write a third
 			// byte, so LD (HL),rr is no substitute).
@@ -1566,7 +1566,7 @@ func (g *z80cg) genInst(inst *Inst) {
 
 		// ADL: the base is a 24-bit pointer; the 16-bit offset's bits 16-23
 		// are unspecified and must be made its zero or sign extension.
-		if g.adl && (offPair == "BC" || offPair == "DE") {
+		if g.wide24() && (offPair == "BC" || offPair == "DE") {
 			g.emitADLExtendPair(offPair, g.adlOffsetSigned(inst, offReg))
 		}
 		// ADD HL, offPair — only BC/DE/HL/SP valid.
@@ -1726,8 +1726,8 @@ func (g *z80cg) genInst(inst *Inst) {
 		if inst.Sym != "" {
 			eqLabel := SMCImmediateLabel(inst.Sym)
 			immBytes := w / 8
-			if g.adl && immBytes == 2 {
-				immBytes = 3 // LD rr,nn carries a 24-bit immediate in ADL
+			if immBytes == 2 {
+				immBytes = g.pairBytes() // LD rr,nn carries a pair-width immediate (24 bits in ADL)
 			}
 			g.sb.WriteString(eqLabel + "  EQU $-" + fmt.Sprintf("%d", immBytes) + "\n")
 			g.smcPatchers = append(g.smcPatchers, smcPatcherInfo{sym: inst.Sym, eqLabel: eqLabel})
@@ -1807,7 +1807,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			g.addrMode = true
 			// ADL: the module-wide text passes must not see the template
 			// (maskInlineAsm); markers delimit it.
-			if g.adl {
+			if g.wide24() {
 				g.sb.WriteString(inlineAsmBegin + "\n")
 				defer g.sb.WriteString(inlineAsmEnd + "\n")
 			}
