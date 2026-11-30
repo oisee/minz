@@ -17,8 +17,31 @@ func TestTargetDescriptions(t *testing.T) {
 		t.Fatalf("z80 = %+v", z80)
 	}
 	// Z80N = Z80 + features: same registers, widths and allocator costs.
-	if z80n.PointerBits != 16 || z80n.PairBits != 16 || len(z80n.Locs) != len(z80.Locs) || z80n.AllocCostTable() != z80.AllocCostTable() || z80.AllocCostTable() != (Z80CostTable{}) {
-		t.Fatal("z80n must keep the Z80 register file and allocator table")
+	if z80n.PointerBits != 16 || z80n.PairBits != 16 || len(z80n.Locs) != len(z80.Locs) {
+		t.Fatal("z80n must keep the Z80 register file")
+	}
+	// Each target's table is bound to it (AllocTarget) and has no knob set:
+	// the Z80 numbers for Z80 and Z80N.
+	for _, tg := range []*Target{z80, z80n, TargetEZ80} {
+		ct := tg.AllocCostTable()
+		k, ok := AllocKnobs(ct)
+		if !ok || AllocTarget(ct) != tg || k.Target != tg {
+			t.Fatalf("%s: table %+v not bound to its target", tg.Name, ct)
+		}
+		k.Target = nil
+		if k != (Z80CostTable{}) {
+			t.Fatalf("%s: table knobs %+v", tg.Name, k)
+		}
+	}
+	if AllocTarget(Z80CostTable{}) != z80 {
+		t.Fatal("a table without a target is the Z80's")
+	}
+	for cls := RegClass(0); cls < 32; cls++ {
+		for _, loc := range Z80PhysLocs {
+			if a, b := z80n.AllocCostTable().Cost(cls, loc), (Z80CostTable{}).Cost(cls, loc); a != b {
+				t.Fatalf("z80n cost %v %v = %d, Z80 %d", cls, loc, a, b)
+			}
+		}
 	}
 	for _, f := range []TargetFeature{FeatMulDE, FeatAddRegA, FeatAddRegImm, FeatBarrelShiftDE, FeatTestImm} {
 		if !z80n.Has(f) || z80.Has(f) || TargetEZ80.Has(f) {
