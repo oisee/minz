@@ -57,6 +57,7 @@ type program struct {
 	storage    map[int]bool
 	symbols    map[string]int
 	raw, final *mir2.Module
+	z80n       bool // a minz-z80n product: runs on the Z80N emulator
 }
 
 func read(path string) []byte {
@@ -352,7 +353,7 @@ func fixtures(name string) ([]sample, map[string]int) {
 
 var cBuildOpts = c89.CompileOpts{NoLibc: true}
 
-func buildMinZ(source, out, profile string) (*program, error) {
+func buildMinZ(source, out, profile string, z80n bool) (*program, error) {
 	var m *hir.Module
 	var e error
 	if filepath.Ext(source) == ".nanz" {
@@ -377,6 +378,9 @@ func buildMinZ(source, out, profile string) (*program, error) {
 	case "hirgrace":
 		opts.UseGrace, opts.UseHIRGrace = false, true
 	}
+	if z80n {
+		opts.Backend = "z80n" // ZX Spectrum Next: Z80 + Z80N instructions (ADR 0056)
+	}
 	s, e := pipeline.CompileHIRSteps(m, opts)
 	if e != nil {
 		return nil, e
@@ -384,7 +388,11 @@ func buildMinZ(source, out, profile string) (*program, error) {
 	save(filepath.Join(out, "program.a80"), []byte(s.Assembly))
 	save(filepath.Join(out, "raw.mir"), []byte(raw.Dump()))
 	save(filepath.Join(out, "final.mir"), []byte(s.MIR2Module.Dump()))
-	a, e := z80asm.NewAssembler().AssembleString("ORG 0x8000\n" + s.Assembly)
+	assembler := z80asm.NewAssembler()
+	if z80n {
+		assembler.SetCPUMode(z80asm.CPUModeZ80N)
+	}
+	a, e := assembler.AssembleString("ORG 0x8000\n" + s.Assembly)
 	if e != nil {
 		return nil, e
 	}
@@ -393,7 +401,7 @@ func buildMinZ(source, out, profile string) (*program, error) {
 	}
 	save(filepath.Join(out, "program.bin"), a.Binary)
 	writeJSON(filepath.Join(out, "symbols.json"), a.Symbols)
-	p := &program{image: map[int]byte{}, symbols: a.Symbols, raw: raw, final: s.MIR2Module}
+	p := &program{image: map[int]byte{}, symbols: a.Symbols, raw: raw, final: s.MIR2Module, z80n: z80n}
 	for i, b := range a.Binary {
 		p.image[0x8000+i] = b
 	}
@@ -578,6 +586,9 @@ func measure(p *program, samples []sample, sizes map[string]int, r *report) erro
 			}
 		}
 		z := emulator.NewRemogattoZ80()
+		if p.z80n {
+			z.EnableZ80N()
+		}
 		mem := z.Memory()
 		for a, v := range p.image {
 			mem[a] = v
@@ -637,7 +648,7 @@ func measure(p *program, samples []sample, sizes map[string]int, r *report) erro
 	return nil
 }
 func main() {
-	compiler := flag.String("compiler", "minz", "minz, nanz, sdcc, sccz80, hand, llvm")
+	compiler := flag.String("compiler", "minz", "minz, minz-z80n (Z80N product on the Z80N emulator), nanz, sdcc, sccz80, hand, llvm")
 	profile := flag.String("profile", "default", "declared build profile")
 	source := flag.String("source", "", "identical C input")
 	out := flag.String("out", "", "artifact directory")
@@ -696,8 +707,8 @@ func main() {
 	writeJSON(filepath.Join(*out, "workload.json"), samples)
 	var p *program
 	var e error
-	if *compiler == "minz" || *compiler == "nanz" {
-		p, e = buildMinZ(*source, *out, *profile)
+	if *compiler == "minz" || *compiler == "nanz" || *compiler == "minz-z80n" {
+		p, e = buildMinZ(*source, *out, *profile, *compiler == "minz-z80n")
 	} else {
 		var info map[string]string
 		if *buildInfo == "" {
@@ -720,7 +731,7 @@ func main() {
 	}
 	if e != nil {
 		r.Status = "ERROR"
-		if p == nil && (*compiler == "minz" || *compiler == "nanz") {
+		if p == nil && (*compiler == "minz" || *compiler == "nanz" || *compiler == "minz-z80n") {
 			r.Status = "COMPILE_ERROR"
 		}
 		r.Error = e.Error()

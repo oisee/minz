@@ -64,6 +64,8 @@ def run_compiler(mz, path, timeout, cwd=None, lines=None, expected=1, control=No
     cmd = [mz, str(path), '--assert-receipt', '--asserts-force', backend, '-o', '/dev/null']
     if backend == 'ez80':
         cmd[2:2] = ['-b', 'ez80']  # eZ80 ADL asserts run on the eZ80 product (ADR 0054)
+    if backend == 'z80n':
+        cmd[2:2] = ['-b', 'z80n']  # Z80N asserts run on the Z80N product and emulator (ADR 0056)
     if lines is not None:
         cmd += ['--assert-lines', ','.join(map(str, lines))]
     if control is not None:
