@@ -179,14 +179,14 @@ func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 		return false
 	}
 	hlFree := g.ptrAddHLFree(inst)
-	if g.adl && byteOff {
+	if g.wide24() && byteOff {
 		return false // the generic form zero-extends a byte offset
 	}
 	// widen makes the offset a 24-bit value in place before a 24-bit ADD
 	// (ADL; a narrow value's upper byte is unspecified, so widening its home
 	// changes nothing else). adlUpperPass removes it where already known.
 	widen := func() {
-		if g.adl {
+		if g.wide24() {
 			g.emitADLExtendTo(off, g.adlOffsetSigned(inst, offReg))
 		}
 	}
@@ -251,7 +251,7 @@ func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 	// The byte-wise form pays off when the generic path would have to save
 	// HL, involves an index register, or has no register for the base.
 	involvesIndex := isIXY(dst) || isIXY(base) || isIXY(off) || isIXYReg(off)
-	if hlFree && !involvesIndex && sym == "" || g.adl {
+	if hlFree && !involvesIndex && sym == "" || g.wide24() {
 		return false
 	}
 	if !g.ptrAddFreeA(inst) {
