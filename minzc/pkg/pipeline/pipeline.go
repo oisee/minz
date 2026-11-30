@@ -205,8 +205,8 @@ type Options struct {
 	// z80n is set by normalizeTarget for Backend "z80n": the product is Z80
 	// code (Backend becomes "z80", every Z80 path applies) that may use the
 	// Z80N extensions TargetZ80N describes.
-	z80n bool
-	disableExportCopies   bool
+	z80n                bool
+	disableExportCopies bool
 	// Backend selects the codegen backend: "z80" (default), "z80n" (ZX
 	// Spectrum Next: Z80 plus the Z80N instructions, ADR 0056), "ez80".
 	// When "ez80", the pipeline generates eZ80 ADL assembly instead of Z80.

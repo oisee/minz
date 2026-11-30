@@ -131,14 +131,14 @@ EXAMPLES:
 			fmt.Fprintf(os.Stderr, "Available targets: %s\n", strings.Join(z80asm.ListTargets(), ", "))
 			os.Exit(1)
 		}
-		
+
 		targetConfig := z80asm.GetTargetConfig(target)
-		
+
 		// Determine output file name and format
 		if outputFile == "" {
 			ext := filepath.Ext(inputFile)
 			base := strings.TrimSuffix(inputFile, ext)
-			
+
 			// Use target-specific extension if no format specified
 			if formatFlag == "auto" {
 				outputFile = base + targetConfig.OutputFormat.Extension
@@ -146,7 +146,7 @@ EXAMPLES:
 				outputFile = base + "." + formatFlag
 			}
 		}
-		
+
 		if verbose {
 			fmt.Printf("MinZ Z80 Assembler v1.1\n")
 			fmt.Printf("Target: %s (%s)\n", targetConfig.Name, targetConfig.Description)
@@ -160,7 +160,7 @@ EXAMPLES:
 			}
 			fmt.Println()
 		}
-		
+
 		// Create assembler with configuration
 		assembler := z80asm.NewAssembler()
 		assembler.AllowUndocumented = allowUndoc
@@ -172,20 +172,20 @@ EXAMPLES:
 		case optSpeed:
 			assembler.OptMode = z80asm.OptSpeed
 		}
-		
+
 		// Set target platform
 		if err := assembler.SetTarget(target); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to set target: %v\n", err)
 			os.Exit(1)
 		}
-		
+
 		// Assemble the file
 		result, err := assembler.AssembleFile(inputFile)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Assembly failed: %v\n", err)
 			os.Exit(1)
 		}
-		
+
 		// Check for assembly errors
 		if len(result.Errors) > 0 {
 			fmt.Fprintf(os.Stderr, "Assembly errors:\n")
@@ -194,7 +194,7 @@ EXAMPLES:
 			}
 			os.Exit(1)
 		}
-		
+
 		// Generate output — raw binary if format is "bin" or "raw", else target-specific
 		var outputData []byte
 		if formatFlag == "bin" || formatFlag == "raw" {
@@ -208,13 +208,13 @@ EXAMPLES:
 		} else {
 			outputData = result.Binary
 		}
-		
+
 		// Write output file
 		if err := os.WriteFile(outputFile, outputData, 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to write output file %s: %v\n", outputFile, err)
 			os.Exit(1)
 		}
-		
+
 		// Generate listing file if requested
 		if listingFile != "" {
 			if err := generateListingFile(listingFile, result); err != nil {
@@ -222,7 +222,7 @@ EXAMPLES:
 				os.Exit(1)
 			}
 		}
-		
+
 		// Generate symbol file if requested
 		if symbolFile != "" {
 			if err := generateSymbolFile(symbolFile, result); err != nil {
@@ -230,14 +230,14 @@ EXAMPLES:
 				os.Exit(1)
 			}
 		}
-		
+
 		// Print summary
 		if verbose || len(result.Warnings) > 0 {
 			fmt.Printf("Assembly completed successfully:\n")
 			fmt.Printf("  Origin: $%04X\n", result.Origin)
 			fmt.Printf("  Size: %d bytes ($%04X)\n", result.Size, result.Size)
 			fmt.Printf("  Symbols: %d\n", len(result.Symbols))
-			
+
 			if len(result.Warnings) > 0 {
 				fmt.Printf("  Warnings:\n")
 				for _, warning := range result.Warnings {
@@ -253,16 +253,16 @@ func init() {
 	rootCmd.Flags().StringVarP(&outputFile, "output", "o", "", "output file (default: input.ext based on target)")
 	rootCmd.Flags().StringVarP(&listingFile, "listing", "l", "", "generate listing file")
 	rootCmd.Flags().StringVarP(&symbolFile, "symbols", "s", "", "generate symbol file")
-	
+
 	// Target options
 	rootCmd.Flags().StringVarP(&targetFlag, "target", "t", "generic", "target platform (generic, zxspectrum, zxtap, cpm, msx, gameboy, agon, next = ZX Spectrum Next with Z80N instructions)")
 	rootCmd.Flags().StringVarP(&formatFlag, "format", "f", "auto", "output format (auto, bin, sna, tap, com, rom)")
-	
+
 	// Assembly options
 	rootCmd.Flags().BoolVarP(&allowUndoc, "undocumented", "u", true, "allow undocumented Z80 instructions")
 	rootCmd.Flags().BoolVar(&strict, "strict", false, "strict assembly mode")
 	rootCmd.Flags().BoolVarP(&caseSensitive, "case-sensitive", "c", true, "case-sensitive labels")
-	
+
 	// Optimization options (affect JRS pseudo-instruction)
 	rootCmd.Flags().BoolVar(&optSize, "Osize", false, "optimize for code size: JRS→JR where in range (2B), JP when not (3B)")
 	rootCmd.Flags().BoolVar(&optSpeed, "Ospeed", false, "optimize for speed: JRS→JP always (3B, 10T, no range limit)")
@@ -281,11 +281,11 @@ func main() {
 // generateListingFile creates a listing file with addresses and machine code
 func generateListingFile(filename string, result *z80asm.Result) error {
 	var lines []string
-	
+
 	lines = append(lines, "MinZ Z80 Assembler Listing")
 	lines = append(lines, "==========================")
 	lines = append(lines, "")
-	
+
 	for _, line := range result.Listing {
 		if len(line.Bytes) > 0 {
 			// Format: "8000  21 34 12    LD HL,$1234"
@@ -307,7 +307,7 @@ func generateListingFile(filename string, result *z80asm.Result) error {
 			lines = append(lines, fmt.Sprintf("              %s", line.SourceLine))
 		}
 	}
-	
+
 	content := strings.Join(lines, "\n")
 	return os.WriteFile(filename, []byte(content), 0644)
 }
@@ -315,11 +315,11 @@ func generateListingFile(filename string, result *z80asm.Result) error {
 // generateSymbolFile creates a symbol file with label definitions
 func generateSymbolFile(filename string, result *z80asm.Result) error {
 	var lines []string
-	
+
 	lines = append(lines, "MinZ Z80 Assembler Symbol Table")
 	lines = append(lines, "==============================")
 	lines = append(lines, "")
-	
+
 	for name, addr := range result.Symbols {
 		symFmt := "%-20s = $%04X (%d)"
 		if result.EZ80 {
@@ -327,7 +327,7 @@ func generateSymbolFile(filename string, result *z80asm.Result) error {
 		}
 		lines = append(lines, fmt.Sprintf(symFmt, name, addr, addr))
 	}
-	
+
 	content := strings.Join(lines, "\n")
 	return os.WriteFile(filename, []byte(content), 0644)
 }

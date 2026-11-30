@@ -37,17 +37,17 @@ var (
 	noAddr    bool
 
 	// Analysis flags
-	linear       bool
-	target       string
-	entryPoints  []string
-	showStats    bool
-	symFile      string
-	exportSym    string
-	reassemble   bool
-	projectFile  string
-	comments     []string
-	markCode     []string
-	markData     []string
+	linear        bool
+	target        string
+	entryPoints   []string
+	showStats     bool
+	symFile       string
+	exportSym     string
+	reassemble    bool
+	projectFile   string
+	comments      []string
+	markCode      []string
+	markData      []string
 	showCycles    bool
 	noXrefs       bool
 	noABI         bool

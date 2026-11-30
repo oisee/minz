@@ -14,7 +14,7 @@ func z80nCPU(code ...byte) *RemogattoZ80 {
 	z := NewRemogattoZ80()
 	z.EnableZ80N()
 	z.memory.SetROMEnd(0)
-	z.LoadMemory(z80nOrg, code)
+	mustLoad(z, z80nOrg, code)
 	z.SetPC(z80nOrg)
 	z.SetSP(0xFF00)
 	return z
@@ -151,8 +151,8 @@ func TestZ80NBlockCopies(t *testing.T) {
 	src := []byte{0x11, 0x00, 0x22, 0x00}
 	// LDIRX with A = 0: zero bytes are skipped, the destination keeps $EE.
 	z := z80nCPU(0xED, 0xB4)
-	z.LoadMemory(0x7000, src)
-	z.LoadMemory(0x7100, []byte{0xEE, 0xEE, 0xEE, 0xEE})
+	mustLoad(z, 0x7000, src)
+	mustLoad(z, 0x7100, []byte{0xEE, 0xEE, 0xEE, 0xEE})
 	z.cpu.SetHL(0x7000)
 	z.cpu.SetDE(0x7100)
 	z.cpu.SetBC(4)
@@ -179,8 +179,8 @@ func TestZ80NBlockCopies(t *testing.T) {
 
 	// LDIX: one LDIRX step without the repeat; a byte equal to A is skipped.
 	z = z80nCPU(0xED, 0xA4, 0xED, 0xA4)
-	z.LoadMemory(0x7000, []byte{0x42, 0x43})
-	z.LoadMemory(0x7100, []byte{0xEE, 0xEE})
+	mustLoad(z, 0x7000, []byte{0x42, 0x43})
+	mustLoad(z, 0x7100, []byte{0xEE, 0xEE})
 	z.cpu.SetHL(0x7000)
 	z.cpu.SetDE(0x7100)
 	z.cpu.SetBC(1)
@@ -193,7 +193,7 @@ func TestZ80NBlockCopies(t *testing.T) {
 
 	// LDDRX: repeats LDDX until BC = 0.
 	z = z80nCPU(0xED, 0xBC)
-	z.LoadMemory(0x7000, []byte{1, 2, 3})
+	mustLoad(z, 0x7000, []byte{1, 2, 3})
 	z.cpu.SetHL(0x7002)
 	z.cpu.SetDE(0x7100)
 	z.cpu.SetBC(3)
@@ -207,7 +207,7 @@ func TestZ80NBlockCopies(t *testing.T) {
 
 	// LDPIRX: an aligned 8-byte pattern indexed by E&7, A skipped.
 	z = z80nCPU(0xED, 0xB7)
-	z.LoadMemory(0x7008, []byte{0, 1, 2, 3, 4, 5, 6, 7})
+	mustLoad(z, 0x7008, []byte{0, 1, 2, 3, 4, 5, 6, 7})
 	z.cpu.SetHL(0x700B) // any address inside the table
 	z.cpu.SetDE(0x7105)
 	z.cpu.SetBC(4)
@@ -278,10 +278,17 @@ func TestZ80NNextRegAndMMU(t *testing.T) {
 func TestZ80NOffIsZ80(t *testing.T) {
 	z := NewRemogattoZ80()
 	z.memory.SetROMEnd(0)
-	z.LoadMemory(z80nOrg, []byte{0xED, 0x30})
+	mustLoad(z, z80nOrg, []byte{0xED, 0x30})
 	z.SetPC(z80nOrg)
 	z.cpu.D, z.cpu.E = 3, 4
 	if n := z.Step(); n != 8 || z.cpu.DE() != 0x0304 || z.GetPC() != z80nOrg+2 {
 		t.Fatalf("plain Z80 ED 30: %d T, DE %04X", n, z.cpu.DE())
+	}
+}
+
+// mustLoad writes test bytes into emulator memory; a failure is a broken test fixture.
+func mustLoad(z *RemogattoZ80, address uint16, data []byte) {
+	if err := z.LoadMemory(address, data); err != nil {
+		panic(err)
 	}
 }
