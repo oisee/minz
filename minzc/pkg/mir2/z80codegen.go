@@ -645,6 +645,10 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 
 	// Run peephole pass first (may introduce __rotate_N calls from RLCA folding).
 	result := sb.String()
+	var asmBodies []string
+	if opt.ADL {
+		result, asmBodies = maskInlineAsm(result)
+	}
 	// Guarded growth sites must remain adjacent to their checks. The legacy
 	// peephole pass can introduce calls and inline wrappers after emission.
 	if opt.RuntimeStackBytes == 0 {
@@ -653,6 +657,7 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 	if opt.ADL {
 		// Upper-byte facts on the final text (ADR 0054 §3, adl_upper.go).
 		result = adlUpperPass(result)
+		result = unmaskInlineAsm(result, asmBodies)
 	}
 
 	// Emit __rotate runtime: multi-entry RLCA sled (barrel shifter).
