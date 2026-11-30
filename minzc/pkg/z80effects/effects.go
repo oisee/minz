@@ -279,6 +279,9 @@ func Instruction(line string) Effect {
 			args = append(args, compact(s))
 		}
 	}
+	if z, ok := z80nEffect(op, args); ok {
+		return z
+	}
 	e := Effect{Known: true}
 	arity := func(n int) bool { return len(args) == n }
 	switch op {
