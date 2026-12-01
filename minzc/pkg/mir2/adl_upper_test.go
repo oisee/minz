@@ -188,6 +188,17 @@ func TestADLUpperPairCopies(t *testing.T) {
 	if !strings.Contains(out, "LD E, IYL") || strings.Contains(out, "LEA") {
 		t.Errorf("IY->DE low half not a byte load:\n%s", out)
 	}
+	// A parallel copy BC <- DE, DE <- IY: the copy out of IY is taken at
+	// the POP, since nothing in between writes IY ...
+	out = adlUpperPass(hdr + "    PUSH IY\n    LD B, D\n    LD C, E\n    POP DE\n    LD A, (DE)\n    LD (BC), A\n    RET\n")
+	if strings.Contains(out, "POP DE") || !strings.Contains(out, "LD C, E\n    LEA DE, IY+0") {
+		t.Errorf("non-adjacent IY->DE copy not LEA:\n%s", out)
+	}
+	// ... but not when the code in between writes the source.
+	out = adlUpperPass(hdrAll + "    PUSH IY\n    LD IY, 5\n    POP DE\n    LD A, (DE)\n    LD (IY+0), A\n    RET\n")
+	if !strings.Contains(out, "POP DE") {
+		t.Errorf("copy of a source written in between rewritten:\n%s", out)
+	}
 	// The known upper byte travels through LEA as through PUSH/POP.
 	out = adlUpperPass(hdr + "    LD IX, 7\n    LEA DE, IX+0\n" + adlWidenDE + "\n    RET\n")
 	if strings.Contains(out, "SBC HL, HL") {

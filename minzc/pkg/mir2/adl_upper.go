@@ -2133,7 +2133,12 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 					}
 					continue
 				}
-				if !copies || j != adlNextInsn(nodes, i) {
+				// The copy forms below read x at the POP. Adjacent, that is
+				// the pushed value; with code in between, only when nothing
+				// in between writes x (the slot itself is the POP's alone:
+				// adlMatchingPop admits no SP-relative access in between).
+				adjacent := j == adlNextInsn(nodes, i)
+				if !copies || !adjacent && between&x != 0 {
 					continue
 				}
 				// PUSH HL / POP DE (or the reverse) with the source dead
@@ -2143,7 +2148,7 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 				// premise can be broken by another rewrite of the same round
 				// (deleting a later POP of the source makes the source live):
 				// it is applied alone, and ends the round.
-				if (in.ops[0] == "HL" && y == "DE" || in.ops[0] == "DE" && y == "HL") && liveOut(j)&adlPairAll(adlPairIndex[in.ops[0]]) == 0 {
+				if adjacent && (in.ops[0] == "HL" && y == "DE" || in.ops[0] == "DE" && y == "HL") && liveOut(j)&adlPairAll(adlPairIndex[in.ops[0]]) == 0 {
 					if len(del) == 0 && len(repl) == 0 {
 						del[i] = true
 						repl[j] = []string{"    EX DE, HL"}
