@@ -771,6 +771,14 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		}
 	}
 
+	// eZ80 ADL: no-wrap proofs for word adds of a constant, taken while the
+	// MIR is still SSA (nowrap_range.go). The emitter folds sym + (i + k)
+	// into (sym+k) + i only with such a proof (#370).
+	if opt.wide24() && w39Int("MZ_W59_NOWRAP", 1) != 0 {
+		for _, f := range m.Funcs {
+			mir2.MarkADLNoWrapAdds(f)
+		}
+	}
 	// eZ80 ADL: the conversions that keep a value's bits (pointer->pointer,
 	// pointer->u16) are moves from here on (ADR 0056 Stage C), for the
 	// allocator as for the emitter.

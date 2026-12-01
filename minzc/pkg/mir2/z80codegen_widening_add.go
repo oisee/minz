@@ -22,6 +22,12 @@ func (g *z80cg) genWideningByteAdd(ext *Inst) bool {
 	if add.Op != OpAdd || add.Ty != ext.Ty || add.ClsHard || !wordMaskFlagsUnobserved(g.fn, add.Dst) {
 		return false
 	}
+	// A folded add (ptrAddConstantFolds) emits nothing: its ptr_add reads
+	// the extension's home as the index, so the extension must be
+	// materialised there, not fused into the add.
+	if g.ptrAddFoldedAdd[add] {
+		return false
+	}
 	acc := NoReg
 	if add.Src[0] == ext.Dst {
 		acc = add.Src[1]
