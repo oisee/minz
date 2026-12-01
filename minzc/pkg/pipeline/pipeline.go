@@ -1656,6 +1656,14 @@ func buildAssertBootstrap(org int, a hir.Assert, mf *mir2.Func, ar *mir2.AllocRe
 	var boot strings.Builder
 	fmt.Fprintf(&boot, "    ORG 0x%04X\n", org)
 	boot.WriteString("    LD SP, 0xFF00\n")
+	// String arguments are interned as data labels in the emitted assembly
+	// (_mir2_str_N); the raw value in a.Args is a placeholder 0. The mir2
+	// runner resolves the same symbols via vm.ResolveSymbol; here we emit the
+	// label so the assembler resolves the real address.
+	strLabels := make(map[int]string, len(a.StringArgs))
+	for idx, sym := range a.StringArgs {
+		strLabels[idx] = asmutil.SanitizeZ80Label(sym)
+	}
 	// Hidden result storage is reserved below this invocation's initial SP;
 	// source assertion arguments and their fingerprints remain unchanged.
 	args := append([]int64(nil), a.Args...)
@@ -1679,6 +1687,15 @@ func buildAssertBootstrap(org int, a hir.Assert, mf *mir2.Func, ar *mir2.AllocRe
 			continue
 		}
 		label := mir2.Z80SpillLabel(mf.Name, param.Reg)
+		if strLabel, isStr := strLabels[i]; isStr {
+			// A string pointer spilled to memory: build the address in HL
+			// (registers are re-established by the loop below) and store both
+			// bytes through A.
+			fmt.Fprintf(&boot, "    LD HL, %s\n", strLabel)
+			fmt.Fprintf(&boot, "    LD A, L\n    LD (%s), A\n", label)
+			fmt.Fprintf(&boot, "    LD A, H\n    LD (%s+1), A\n", label)
+			continue
+		}
 		for b := range mir2.NativeSpillWidth(param.Ty) {
 			suffix := ""
 			if b > 0 {
@@ -1694,6 +1711,10 @@ func buildAssertBootstrap(org int, a hir.Assert, mf *mir2.Func, ar *mir2.AllocRe
 		param := mf.Contract.Params[i]
 		loc := assertParamLocation(param, ar)
 		if loc.Kind == mir2.LocMem || loc.Name == "" {
+			continue
+		}
+		if strLabel, isStr := strLabels[i]; isStr {
+			fmt.Fprintf(&boot, "    LD %s, %s\n", loc.Name, strLabel)
 			continue
 		}
 		fmt.Fprintf(&boot, "    LD %s, %d\n", loc.Name, arg)
@@ -1741,6 +1762,10 @@ func assertParamLocation(param mir2.Param, ar *mir2.AllocResult) mir2.PhysLoc {
 // trampolines keep their shared code and data at a stable address.
 func trampolineSize(a hir.Assert, mf *mir2.Func, ar *mir2.AllocResult) int {
 	size := 8 // LD SP,nn + CALL nn + DI + HALT
+	strLabels := make(map[int]string, len(a.StringArgs))
+	for idx, sym := range a.StringArgs {
+		strLabels[idx] = asmutil.SanitizeZ80Label(sym)
+	}
 	for i := range a.Args {
 		if i >= len(mf.Contract.Params) {
 			break
@@ -1748,7 +1773,12 @@ func trampolineSize(a hir.Assert, mf *mir2.Func, ar *mir2.AllocResult) int {
 		param := mf.Contract.Params[i]
 		loc := assertParamLocation(param, ar)
 		if loc.Kind == mir2.LocMem {
-			size += 5 * max(1, (param.Ty.Width()+7)/8) // LD A,n + LD (nn),A per byte
+			if _, isStr := strLabels[i]; isStr {
+				// LD HL,label + LD A,L + LD (nn),A + LD A,H + LD (nn+1),A
+				size += 11
+			} else {
+				size += 5 * max(1, (param.Ty.Width()+7)/8) // LD A,n + LD (nn),A per byte
+			}
 			continue
 		}
 		switch loc.Name {
