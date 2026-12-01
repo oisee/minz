@@ -83,11 +83,13 @@ func TestGracePreservesInfiniteLoops(t *testing.T) {
 						}
 						// Execute a bounded prefix on the real backend; returning would hit
 						// the sentinel instead of remaining inside the assembled program.
+						// Body insertion (not appending a second tick label): since C
+						// prototypes register as NoImpl externs, the assembly already
+						// defines tick with a stub body.
 						assembly := "ORG 0x8000\n" + s.Assembly
-						if language == "c" {
+						assembly = strings.Replace(assembly, "\ntick:\n", "\ntick:\n RET\n", 1)
+						if !strings.Contains(assembly, "tick:\n RET") && !strings.Contains(assembly, "tick:\n    RET") {
 							assembly += "\ntick:\n RET\n"
-						} else {
-							assembly = strings.Replace(assembly, "\ntick:\n", "\ntick:\n RET\n", 1)
 						}
 						r, err := z80asm.NewAssembler().AssembleString(assembly)
 						if err != nil || len(r.Errors) != 0 {
