@@ -27,7 +27,7 @@ func (g *z80cg) genScanZero(x *Inst) {
 	g.emit("    XOR A")
 	label := g.trampIdx
 	g.trampIdx++
-	if g.wide24() && x.Ty == TyU16 {
+	if g.wordInWidePair(x.Ty) && x.Ty == TyU16 {
 		// ADL, base+i scan with a 16-bit index: HL and BC count 24 bits, the
 		// index wraps at 65536. Scan 65536 bytes per round (BC = $010000);
 		// after a miss, HL steps back 65536 bytes to base+0 again.
