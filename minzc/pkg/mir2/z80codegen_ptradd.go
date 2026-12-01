@@ -424,13 +424,15 @@ type ptrAddFold struct {
 // is emitted in between); its flags must be unobserved, the base a dead
 // address constant (deadAddressConstants), and i a non-constant word.
 //
-// Not under the eZ80 ADL pointer ABI: there the 16-bit sum i+k is widened
-// to 24 bits before the address add, so sym + (i+k mod 2^16) and
-// (sym+k) + i differ when i+k wraps (i = 0xFFFF, k = 1 reads sym+0x10000
-// instead of sym+0). The Z80 address add wraps at 16 bits too, so both
-// forms agree there.
+// Under the eZ80 ADL pointer ABI the 16-bit sum i+k is widened to 24 bits
+// before the address add, so sym + (i+k mod 2^16) and (sym+k) + i differ
+// when i+k wraps (i = 0xFFFF, k = 1 reads sym+0x10000 instead of sym+0).
+// There the fold needs the no-wrap proof MarkADLNoWrapAdds recorded for the
+// add (adlFoldNoWrap); without one it is not made. The Z80 address add
+// wraps at 16 bits too, so both forms agree there.
 func ptrAddConstantFolds(f *Func, constVal map[Reg]int64) map[*Inst]ptrAddFold {
-	if f.mod != nil && f.mod.PointerBits == 24 {
+	adl := f.mod != nil && f.mod.PointerBits == 24
+	if adl && len(f.noWrapAdds) == 0 {
 		return nil
 	}
 	deadAddr := deadAddressConstants(f)
@@ -484,6 +486,9 @@ func ptrAddConstantFolds(f *Func, constVal map[Reg]int64) map[*Inst]ptrAddFold {
 			if uses[add.Dst] != 1 || !wordMaskFlagsUnobserved(f, add.Dst) {
 				continue
 			}
+			if adl && !adlFoldNoWrap(f, info, p, add, i, kv) {
+				continue
+			}
 			if folds == nil {
 				folds = map[*Inst]ptrAddFold{}
 			}
@@ -491,4 +496,36 @@ func ptrAddConstantFolds(f *Func, constVal map[Reg]int64) map[*Inst]ptrAddFold {
 		}
 	}
 	return folds
+}
+
+// adlFoldNoWrap: in ADL, p = ptr_add @sym, (add i, k) may be emitted as
+// (sym+k) + widen(i) only when that equals sym + widen(i+k mod 2^16). The
+// unfolded offset is widened by p's OffsetSign, else by the sum's type; the
+// folded one by p's OffsetSign, else by i's type (adlOffsetSigned). When
+// both widen with zeros, i + k <= 0xFFFF suffices; otherwise i + k <= 0x7FFF
+// is required (i and i+k are then non-negative as signed words, so zero and
+// sign extension agree). The bound on i + k is the proof MarkADLNoWrapAdds
+// recorded for this add with this constant.
+func adlFoldNoWrap(f *Func, info map[Reg]RegInfo, p, add *Inst, i Reg, k int64) bool {
+	proof, ok := f.noWrapAdds[add]
+	if !ok || proof.k != k {
+		return false
+	}
+	signed := func(r Reg, t Ty) bool {
+		switch p.OffsetSign {
+		case OffsetSigned:
+			return true
+		case OffsetUnsigned:
+			return false
+		}
+		if ri, ok := info[r]; ok && ri.Ty != nil {
+			t = ri.Ty
+		}
+		return t != nil && IsSigned(t)
+	}
+	limit := int64(0xFFFF)
+	if signed(add.Dst, add.Ty) || signed(i, nil) {
+		limit = 0x7FFF
+	}
+	return proof.hi <= limit
 }
