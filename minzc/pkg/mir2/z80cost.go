@@ -178,6 +178,8 @@ func z80SpeedCost(cls RegClass, loc PhysLoc) int {
 		return costIY(loc)
 	case ClassIXY8:
 		return costIXY8(loc)
+	case ClassRegIXH, ClassRegIXL, ClassRegIYH, ClassRegIYL:
+		return costIXYHalfPin(loc, IXYHalfPin(cls))
 	case ClassShadow:
 		return costShadow(loc)
 	case ClassAccShadow:
@@ -272,6 +274,14 @@ func costCounter(loc PhysLoc) int {
 // Used by @z80_X annotations to hard-pin a parameter to a specific physical register.
 func costHardPin(loc PhysLoc, name string) int {
 	if loc.Kind == LocReg && loc.Name == name {
+		return 0
+	}
+	return InfCost
+}
+
+// costIXYHalfPin: hard pin to one index-register half (@z80_ixl etc.).
+func costIXYHalfPin(loc PhysLoc, name string) int {
+	if loc.Kind == LocIXY8 && loc.Name == name {
 		return 0
 	}
 	return InfCost

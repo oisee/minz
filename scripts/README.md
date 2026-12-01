@@ -102,6 +102,18 @@ python3 scripts/fuzz_diff.py --mz /tmp/main-mz --byte-shifts --mode direct-call 
 It is mutually exclusive with the other corpora, which keep their seed-to-source
 mappings; the tokenizer's new `<<`/`>>` tokens never occur in them.
 
+`scripts/fuzz_regargs.py` is a separate, targeted generator for calls whose
+four to six arguments arrive in `@z80_<reg>`-annotated registers, index-register
+halves included. A middle function forwards a permutation of its own pinned
+parameters to an inline-asm leaf, so the call's parallel copy has to move values
+between registers and break cycles; the leaf folds every argument byte into A in
+order, and the oracle computes the same fold. It runs the native product only
+(`--target z80`, `ez80` or `z80n`):
+
+```sh
+python3 scripts/fuzz_regargs.py --mz /tmp/main-mz --target ez80 --seed 0 --count 2000 -j 3 --output /tmp/fuzz-regargs
+```
+
 Run self-tests with `python3 scripts/test_judges.py`; `go test ./pkg/hir` also
 runs them, skipping when Python 3 is unavailable.
 

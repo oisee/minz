@@ -5136,8 +5136,14 @@ func z80RegNameToClass(reg string) mir2.RegClass {
 		return mir2.ClassIX
 	case "IY":
 		return mir2.ClassIY
-	case "IXH", "IXL", "IYH", "IYL":
-		return mir2.ClassIXY8
+	case "IXH":
+		return mir2.ClassRegIXH
+	case "IXL":
+		return mir2.ClassRegIXL
+	case "IYH":
+		return mir2.ClassRegIYH
+	case "IYL":
+		return mir2.ClassRegIYL
 	default:
 		return mir2.ClassGeneral
 	}
