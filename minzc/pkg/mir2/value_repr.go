@@ -82,8 +82,7 @@ func (t *Target) ReprOf(ty Ty) ValueRepr {
 // AssignValueReprs records the register representation of every value of
 // every function (Func.Reprs) from the current types. It is the eZ80 target
 // lowering step of ADR 0056 Stage C: run on the 24-bit types before
-// emission, the representation survives NarrowADLPointerTypes' relabelling,
-// and the emitter reads value widths from it. Values without a type get no
+// emission; the emitter reads value widths from it. Values without a type get no
 // entry.
 func AssignValueReprs(m *Module, t *Target) {
 	for _, f := range m.Funcs {
@@ -98,14 +97,14 @@ func AssignValueReprs(m *Module, t *Target) {
 }
 
 // LowerADLConversions turns the conversions that do not change a value's
-// bits on a 24-bit-pair target into moves (ADR 0056 Stage C, replacing the
-// op rewrites NarrowADLPointerTypes made): a conversion between two pointer
+// bits on a 24-bit-pair target into moves (ADR 0056 Stage C): a conversion between two pointer
 // types (16- and 24-bit pointer types are both ReprPtr24: every pointer
 // value holds 24 bits in ADL), and a pointer converted to a 16-bit integer
 // (a word's bits 16-23 are unspecified, so the pointer's pair is the word).
 // An integer converted to a pointer stays an ext: the emitter widens it.
-// It decides on the stated types, which VerifyValueReprs checks against
-// the source registers. Run before emission on the 24-bit types.
+// It decides on the stated types (VerifyValueReprs checks the resulting
+// moves at emission). The pipeline runs it after the last MIR rewrite and
+// before allocation, so the allocator and the emitter see the same moves.
 func LowerADLConversions(m *Module, t *Target) {
 	if t == nil || t.PairBits <= 16 || m.PointerBits != 24 {
 		return
@@ -128,8 +127,7 @@ func LowerADLConversions(m *Module, t *Target) {
 // VerifyValueReprs checks, on a target with 24-bit pairs, that the recorded
 // representations are consistent with the types and that every change of
 // representation that needs code is an explicit instruction. It runs after
-// AssignValueReprs and before NarrowADLPointerTypes; on other targets it
-// checks nothing.
+// AssignValueReprs, before emission; on other targets it checks nothing.
 //
 // The rule follows from what each representation leaves unspecified. A
 // ReprWord's bits 16-23 are unspecified, so any ReprPtr24 bit pattern is a

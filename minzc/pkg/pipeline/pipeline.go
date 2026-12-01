@@ -771,6 +771,13 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		}
 	}
 
+	// eZ80 ADL: the conversions that keep a value's bits (pointer->pointer,
+	// pointer->u16) are moves from here on (ADR 0056 Stage C), for the
+	// allocator as for the emitter.
+	if opt.wide24() {
+		mir2.LowerADLConversions(m, opt.target())
+	}
+
 	// Register allocation: per-function PBQP, combined result for codegen.
 	for _, f := range m.Funcs {
 		mir2.PreallocCoalesce(f) // BUG-001 fix: union block-arg/param pairs before PBQP
@@ -848,8 +855,6 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			if err := mir2.VerifyValueReprs(m, opt.target()); err != nil {
 				return s, err
 			}
-			mir2.LowerADLConversions(m, opt.target())
-			mir2.NarrowADLPointerTypes(m)
 		}
 		var codegenErr error
 		var validationLog *[]string
@@ -1064,8 +1069,9 @@ func callCostsEnabled(opt Options) bool {
 }
 
 // predictCallWrites emits the module once with the first allocation and
-// proves the callees' register writes from that text. The module's ADL types
-// are narrowed for the emission and restored afterwards.
+// proves the callees' register writes from that text. In ADL the emission
+// reads the value representations recorded here; the module is not changed
+// otherwise.
 func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Steps) (map[string]map[string]bool, bool) {
 	if mir2.ValidateZ80Symbols(m) != nil || mir2.ValidateZ80IndirectCalls(m) != nil {
 		return nil, false
@@ -1075,11 +1081,7 @@ func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Ste
 		return nil, false
 	}
 	if opt.wide24() {
-		restore := mir2.SnapshotADLPointerTypes(m)
-		defer restore()
 		mir2.AssignValueReprs(m, opt.target())
-		mir2.LowerADLConversions(m, opt.target())
-		mir2.NarrowADLPointerTypes(m)
 	}
 	writes, err := mir2.ProvenCallWrites(m, ar, mir2.Z80CodegenOptions{
 		FullABI:                   fullABI,
