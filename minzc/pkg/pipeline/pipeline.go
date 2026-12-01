@@ -61,6 +61,7 @@ type Steps struct {
 	Allocation                *mir2.AllocResult     // physical locations used by Z80 codegen
 	Assembly                  string                // Final .a80 text
 	SandboxAssembly           string                // assert-sandbox variant (AssertSandbox codegen); empty = reuse Assembly
+	sandboxValidationLog      []string              // discarded Z80-VALIDATE report of the sandbox emission
 	ez80Body                  string                // eZ80: emitted body before the output-shape wrapper
 	Traces                    map[string]*FuncTrace // per-function compilation trace (keyed by func name)
 }
@@ -1527,6 +1528,9 @@ func (s *Steps) assertSandboxAssembly(m *mir2.Module, opt Options) string {
 		ADL:                       opt.Backend == "ez80",
 		Target:                    opt.target(),
 		AssertSandbox:             true,
+		// The sandbox emission must stay silent: its Z80-VALIDATE report is
+		// discarded, never duplicated on stdout.
+		ValidationLog: &s.sandboxValidationLog,
 	})
 	if err != nil {
 		// Sandbox codegen must never break assertion runs: fall back to the
