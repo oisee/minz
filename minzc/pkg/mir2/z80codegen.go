@@ -673,6 +673,11 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 		result = asmPeepholePassWithSize(result, opt.OptimizeForSize)
 	}
 	if target.Has(FeatWide24) {
+		// The text pass reads widths from the headers; check them against
+		// the value representations first (adl_header_widths.go).
+		if _, err := verifyADLHeaderWidths(result, m, target); err != nil {
+			return "", err
+		}
 		// Upper-byte facts on the final text (ADR 0054 §3, adl_upper.go).
 		result = adlUpperPass(result)
 		result = unmaskInlineAsm(result, asmBodies)

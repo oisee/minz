@@ -233,3 +233,70 @@ paths), the relabelling and its snapshot/restore can go (part 2).
   scratch sequence (muldiv:1783), the per-line `.S`/self-load/no-wrap text
   step (codegen:1181), the no-wrap analysis (codegen:1477), TSMC off in ADL
   (codegen:1489). They stay ADL-mode queries.
+
+### Status after part 1 (2026-12-01)
+
+- `ValueRepr`, `Target.ReprOf`, `AssignValueReprs`, `VerifyValueReprs`
+  (`value_repr.go`); the verifier found two wrong-code bugs (a 16-bit integer
+  used as a pointer without a conversion kept the pair's unspecified upper byte
+  as its bank), fixed in `RepairADLPointerTypes`.
+- Emitter: `wide24()` uses 37 → 14. Group V (11) reads `repr`/`ptr24`/
+  `address24`/`wordInWidePair`; inst:735 (a word load reading a third byte)
+  joined group P; group P (12) asks `pairs24()`. `genInst`'s ADL guard (inst:15)
+  stays an ADL-mode query, but the address-instruction decision under it
+  (`z80AddressInst`) reads representations. Groups S (4) and I (9) are ADL mode.
+- `LowerADLConversions` makes moves of the conversions that keep a value's bits
+  (pointer→pointer, pointer→u16), decided on representations;
+  `NarrowADLPointerTypes` is reduced to relabelling 24-bit pointer types as
+  16-bit (its pointer-add repair was dead: `VerifyADLPointers` rejects such adds
+  first).
+- `verifyADLHeaderWidths`: the widths `adl_upper.go` reads from function-header
+  type names are checked against the representations (a slot printed `u8`/`u16`/
+  `i16`/`bool` must be a byte or word value).
+
+### Retiring the relabelling (part 2)
+
+Measured by skipping `NarrowADLPointerTypes` (all corpus files still compile):
+61 eZ80 products change (corpus, player, C benchmark), because 24-bit pointer
+types take the main+alternate pair paths. Steps, each eZ80 byte-identical:
+
+1. `z80ValueWidth(ty)` (37 occurrences: copy 17, call 7, struct_return 4,
+   spill 3, term 3, inst 2, ptradd 1, z80n_add 1) becomes a representation width
+   (`ReprPtr24` → one pair) taking the value, not the type.
+2. The `Ty.Width()` tests in the emitter files (about 150) that can see a
+   pointer type: loads/stores, constants (`wordImm` already masks a pointer to
+   24 bits), ptr_add/ptr_bump, compares, call arguments/returns, spills and
+   their home sizes (`spillBytes`). The others see integer types only.
+3. Function headers: any type name outside the narrow set keeps a pair's
+   upper byte live in `adlCallUses`/`adlReturnUses`, so a 24-bit pointer's
+   name stays safe; `verifyADLHeaderWidths` checks it.
+4. eZ80 asserts (`checkEZ80AssertResult`) judge results from the contract
+   types after emission; check the 24-bit pointer types judge the same.
+5. Delete the relabelling and `SnapshotADLPointerTypes` (the snapshot then
+   only restores `LowerADLConversions`' op changes, or that moves before
+   allocation if measured neutral).
+
+### `adl_upper.go` rewrites and explicit widths
+
+- **Widening removal where the upper byte is known** (`adlRemoveExtends` →
+  `adlReplaceSite`): becomes unnecessary for offsets whose representation fixes
+  bits 16–23 at their definition: literals (24-bit immediates), values defined
+  by an ext to 24 bits, MLT products. Part 2: a `ReprWord` offset widened once
+  as an explicit MIR conversion (a widened-word representation) instead of a
+  marked text sequence per use; the text pass then asserts that every 24-bit
+  `ADD`/`SBC` operand that is a word has a known upper byte.
+- **Hoisting a widening out of a loop** (`adlHoist`): with the widening an MIR
+  value, loop-invariant code motion places it; the text hoist becomes a check.
+- **Byte zero-extended then widened** (`adlByteExtend`, `adlByteExtendPair`): the
+  emitter can emit the 24-bit zero extension of a byte directly when the
+  consumer is a 24-bit address (`address24`).
+- **Local rewrites** (`adlLocalRewrites`: dead loads, copy forwarding, short
+  forms, `EX DE,HL`): peephole cleanup, not width decisions; they stay.
+- **Upper-byte liveness across calls and returns** (`adlCallUses`,
+  `adlReturnUses`): read from header type names; now verified against the
+  representations (`verifyADLHeaderWidths`); part 2 passes the representations
+  instead of parsing them.
+- Emit-time text steps (`adlShortWordArith`, `adlDropSelfLoads`,
+  `adlMarkNoWrap`): `.S` is decided by `addrMode`, which reads representations;
+  the self-load drop is an encoding rule. Inline asm is never rewritten (#370's
+  masking stays).
