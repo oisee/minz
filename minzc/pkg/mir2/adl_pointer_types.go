@@ -102,9 +102,83 @@ func RepairADLPointerTypes(m *Module) error {
 			}
 			info[r] = RegInfo{Ty: d.Ty, Cls: d.Cls}
 		}
+		addInsert := func(inst, c *Inst) {
+			if inserts == nil {
+				inserts = map[*Inst][]*Inst{}
+			}
+			inserts[inst] = append(inserts[inst], c)
+		}
+		// pointerBits reports a value that is a move (through moves) of a
+		// pointer: Nanz types "p + n" as u16 and HIR moves the 24-bit
+		// ptr_add result into a u16; the pair still holds the pointer.
+		pointerBits := func(r Reg) bool {
+			for k := 0; k < 64; k++ {
+				d := defs[r]
+				if d == nil || d.Op != OpMove {
+					return false
+				}
+				if isPtr(d.Src[0]) {
+					return true
+				}
+				r = d.Src[0]
+			}
+			return false
+		}
+		// widen makes the value in *slot, flowing into a pointer slot (a
+		// call argument, a block argument, a return value), a pointer: an
+		// integer constant is retyped; a narrow integer that is not a moved
+		// pointer is zero-extended by a returned ext the caller places
+		// before the use (bank 0, as addressOperand does).
+		widen := func(slot *Reg, retypeConst bool) *Inst {
+			r := *slot
+			if r == NoReg || isAddressAggregate(info[r].Ty) || pointerBits(r) {
+				return nil
+			}
+			if d := defs[r]; !retypeConst && d != nil && d.Op == OpConst {
+				return nil // loaded with every bit of the pair
+			}
+			if asPointer(r) {
+				return nil
+			}
+			ty := info[r].Ty
+			if ty == nil || !IsInt(BaseOf(ty)) || ty.Width() > 16 {
+				return nil
+			}
+			nr := f.AllocReg()
+			info[nr] = RegInfo{Ty: ptrTy, Cls: ClassPointer}
+			*slot = nr
+			return &Inst{Op: OpExt, Dst: nr, Src: [2]Reg{r}, SrcTy: ty, Ty: ptrTy, Cls: ClassPointer}
+		}
 		for _, b := range f.Blocks {
 			for _, inst := range b.Insts {
 				switch inst.Op {
+				case OpMove:
+					// A narrow integer moved into a pointer (Nanz "ptr: u16"
+					// used as an address) is a conversion: its bits 16-23
+					// are unspecified and must be zero-extended like the
+					// explicit ext addressOperand inserts.
+					src := inst.Src[0]
+					if src != NoReg && IsPointer(inst.Ty) && !isPtr(src) && !isAddressAggregate(info[src].Ty) && !pointerBits(src) {
+						if d := defs[src]; d == nil || d.Op != OpConst {
+							ty := info[src].Ty
+							if ty != nil && IsInt(BaseOf(ty)) && ty.Width() <= 16 {
+								inst.Op, inst.SrcTy = OpExt, ty
+							}
+						}
+					}
+				case OpExt, OpSext, OpTrunc:
+					// A conversion that names a pointer source type while its
+					// source register is a narrow integer (the frontend folded
+					// "let p: ^u8 = a" into the use of a) converts from the
+					// integer: reading it as a pointer would take the
+					// unspecified bits 16-23 of the pair as the bank.
+					src := inst.Src[0]
+					if src != NoReg && inst.SrcTy != nil && IsPointer(inst.SrcTy) && !isPtr(src) && !isAddressAggregate(info[src].Ty) && !pointerBits(src) {
+						ty := info[src].Ty
+						if ty != nil && IsInt(BaseOf(ty)) && ty.Width() <= 16 {
+							inst.SrcTy = ty
+						}
+					}
 				case OpLoad, OpStore, OpField:
 					if err := addressOperand(inst, &inst.Src[0]); err != nil {
 						return err
@@ -171,13 +245,49 @@ func RepairADLPointerTypes(m *Module) error {
 					}
 				case OpCall:
 					if callee := m.FuncByName(inst.Sym); callee != nil {
-						for k, r := range inst.Args {
+						for k := range inst.Args {
 							if k < len(callee.Contract.Params) && IsPointer(callee.Contract.Params[k].Ty) {
-								asPointer(r)
+								if c := widen(&inst.Args[k], true); c != nil {
+									addInsert(inst, c)
+								}
 							}
 						}
 					}
 				}
+			}
+			// A narrow integer passed to a pointer block parameter or
+			// returned as a pointer is widened at the end of its block.
+			if b.Term != nil {
+				params := map[string][]BlockParam{}
+				for _, x := range f.Blocks {
+					params[x.Label] = x.Params
+				}
+				var tail []*Inst
+				b.Term.ForEachEdge(func(target string, args []Reg, off int) {
+					ps := params[target]
+					for k := range args {
+						if off+k < len(ps) && IsPointer(ps[off+k].Ty) {
+							if c := widen(&args[k], false); c != nil {
+								tail = append(tail, c)
+							}
+						}
+					}
+				})
+				var vals []Reg
+				switch t := b.Term.(type) {
+				case *TermRet:
+					vals = t.Vals
+				case *TermCondRet:
+					vals = t.Vals
+				}
+				for k := range vals {
+					if k < len(f.Contract.Returns) && IsPointer(f.Contract.Returns[k].Ty) {
+						if c := widen(&vals[k], false); c != nil {
+							tail = append(tail, c)
+						}
+					}
+				}
+				b.Insts = append(b.Insts, tail...)
 			}
 		}
 		if len(inserts) > 0 {

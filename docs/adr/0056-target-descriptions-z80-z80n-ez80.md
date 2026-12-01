@@ -145,3 +145,158 @@ structured IR before allocation and keep text passes as verifiers.
 - `docs/2026-01-02-266-Z80N_eZ80_Extended_Support_Vision.md`
 - ZX Spectrum Next extended instruction set: https://wiki.specnext.dev/Extended_Z80_instruction_set
 - Reviews of 2026-11-30 (Fable, Codex astra), summarised in the eZ80 project notes
+
+## Stage C design
+
+Written 2026-12-01, after Stage B part 1 (#373). Scope: decision 4 for `ez80`.
+
+### Representation
+
+A value's register representation is a target fact, separate from its type
+and from its storage layout (`mir2.ValueRepr`, `value_repr.go`):
+
+| Repr | Held in | Bits 16–23 of a 24-bit pair | Typed as |
+|---|---|---|---|
+| `ReprByte` | one 8-bit register | — | integers and bools of ≤ 8 bits |
+| `ReprWord` | one pair | unspecified | 16-bit integers |
+| `ReprPtr16` | one pair | — | pointers on a 16-bit-pair target |
+| `ReprPtr24` | one whole pair, all 24 bits significant | the pointer | pointers on a 24-bit-pair target |
+| `ReprAggr` | one pair | as a word today | struct/array values (lowered to addresses) |
+| `ReprWide` | a main and an alternate pair (two-pair home) | — | 24/32-bit integers |
+
+`Target.ReprOf(ty)` derives it. On `z80`/`z80n` it never yields `ReprPtr24`, so
+every query below is false there and Z80 output cannot change. Storage stays a
+separate fact: a pointer in memory is `Module.PointerBits/8` bytes, and a scalar
+16-bit global may own a padding byte (`adlWideCell`).
+
+### Where it is set
+
+- Part 1 (this stage): the eZ80 target lowering step records `Func.Reprs` from
+  the final 24-bit types just before emission, where `NarrowADLPointerTypes`
+  used to be the only width source (`pipeline.go`, the production emission and
+  `predictCallWrites`). It is the same function of the types that
+  `RepairADLPointerTypes` made exact, so nothing changes; the point is that the
+  emitter reads widths from it instead of from the relabelled types.
+- Part 2: set it in HIR→MIR lowering and keep it through MIR passes (a pass
+  that creates a value states its representation), so that the verifier checks
+  passes, not just the end state.
+
+### Who reads it
+
+- The verifier `VerifyValueReprs` (eZ80 only, before emission): every value has
+  a representation consistent with its type, and every change of
+  representation is an explicit instruction — no `ReprWord`/`ReprByte` value
+  flows into a `ReprPtr24` slot (move, block argument, call argument, return,
+  pointer store) and no `ReprPtr24` value is used as an integer operand without
+  a conversion, except where the operation itself is the conversion (pointer
+  difference, compare against a literal).
+- The emitter's value-width decisions (`z80cg.repr`, step 3 below).
+- Later: `affinePointerProfitable` (budgets HL/DE only and tests `== 24`), the
+  inliner and the splitter, through `Target` costs of the forms a `ReprPtr24`
+  value needs.
+
+### How the emitter maps it to pairs
+
+`ReprPtr24` and `ReprWord` both live in one pair; they differ in what a copy,
+a spill and an address add must preserve. `ReprPtr24` is moved whole (PUSH/POP,
+`LD rr,(IX+d)`, 3-byte homes) and computed with 24-bit arithmetic (no `.S`);
+a `ReprWord` joining a `ReprPtr24` (an offset) is widened first
+(`emitADLExtendPair`); `ReprWide` takes the main+alternate pair paths.
+`NarrowADLPointerTypes` exists only because the emitter's paths are chosen
+by `Ty.Width()`: once those read the representation (`ReprPtr24` → the pair
+paths), the relabelling and its snapshot/restore can go (part 2).
+
+### The 37 `wide24()` uses in the emitter (plus its definition), by meaning
+
+- **V — width of a value (13):** become representation queries.
+  `adlPointerMemory` (pointer load/store; also needs the 3-byte storage fact),
+  `genCmp` pointer compare (cmp:313), pointer − integer (inst:290), a 16-bit load
+  reading a third byte into the pair's unspecified upper byte (inst:735), offset
+  widening at a pointer add (inst:1569, ptradd:182, ptradd:189), the byte-wise
+  ptr_add form that cannot make 24 bits (ptradd:254), a 16-bit scan index that
+  wraps where the 24-bit walk would not (byte_loop:30, byte_loop_size:7), the
+  address-instruction mode of `genInst` (inst:15), and the Z80N `ADD rr,A/nn`
+  forms that would drop bits 16–23 (z80n_add:89, :180).
+- **P — every pair is 24 bits (11):** a copy between physical pairs moves all 24
+  bits because the emitter does not know at that point which value it moves:
+  alu:15, alu:41, cmp:1023, cmp:1040, cmp:1064, copy:185, copy:744, move:890,
+  call:710, call:713, byte_loop:125. These become the register-file query
+  `pairs24()`; making them value queries (a `ReprWord` copy may use two byte
+  loads) changes output and is a part 2 measurement.
+- **S — 16-bit storage next to a 24-bit pair (4):** a word store must not write
+  a third byte unless the cell owns padding: frame:95, frame:100, move:396,
+  inst:1311. Storage facts; they stay ADL-mode queries.
+- **I — ADL instruction semantics, text and policy (9):** LDIR counts 24 bits of
+  BC (byte_loop:159), `ADD IX,IX` in place (alu:940), inline-asm markers for
+  the text passes (inst:1810), the commuted constant multiply kept off Z80
+  (muldiv:303), the ADL quarter-square multiply (muldiv:773), ADL parsing of a
+  scratch sequence (muldiv:1783), the per-line `.S`/self-load/no-wrap text
+  step (codegen:1181), the no-wrap analysis (codegen:1477), TSMC off in ADL
+  (codegen:1489). They stay ADL-mode queries.
+
+### Status after part 1 (2026-12-01)
+
+- `ValueRepr`, `Target.ReprOf`, `AssignValueReprs`, `VerifyValueReprs`
+  (`value_repr.go`); the verifier found two wrong-code bugs (a 16-bit integer
+  used as a pointer without a conversion kept the pair's unspecified upper byte
+  as its bank), fixed in `RepairADLPointerTypes`.
+- Emitter: `wide24()` uses 37 → 14. Group V (11) reads `repr`/`ptr24`/
+  `address24`/`wordInWidePair`; inst:735 (a word load reading a third byte)
+  joined group P; group P (12) asks `pairs24()`. `genInst`'s ADL guard (inst:15)
+  stays an ADL-mode query, but the address-instruction decision under it
+  (`z80AddressInst`) reads representations. Groups S (4) and I (9) are ADL mode.
+- `LowerADLConversions` makes moves of the conversions that keep a value's bits
+  (pointer→pointer, pointer→u16), decided on representations;
+  `NarrowADLPointerTypes` is reduced to relabelling 24-bit pointer types as
+  16-bit (its pointer-add repair was dead: `VerifyADLPointers` rejects such adds
+  first).
+- `verifyADLHeaderWidths`: the widths `adl_upper.go` reads from function-header
+  type names are checked against the representations (a slot printed `u8`/`u16`/
+  `i16`/`bool` must be a byte or word value).
+
+### Retiring the relabelling (part 2)
+
+Measured by skipping `NarrowADLPointerTypes` (all corpus files still compile):
+61 eZ80 products change (corpus, player, C benchmark), because 24-bit pointer
+types take the main+alternate pair paths. Steps, each eZ80 byte-identical:
+
+1. `z80ValueWidth(ty)` (37 occurrences: copy 17, call 7, struct_return 4,
+   spill 3, term 3, inst 2, ptradd 1, z80n_add 1) becomes a representation width
+   (`ReprPtr24` → one pair) taking the value, not the type.
+2. The `Ty.Width()` tests in the emitter files (about 150) that can see a
+   pointer type: loads/stores, constants (`wordImm` already masks a pointer to
+   24 bits), ptr_add/ptr_bump, compares, call arguments/returns, spills and
+   their home sizes (`spillBytes`). The others see integer types only.
+3. Function headers: any type name outside the narrow set keeps a pair's
+   upper byte live in `adlCallUses`/`adlReturnUses`, so a 24-bit pointer's
+   name stays safe; `verifyADLHeaderWidths` checks it.
+4. eZ80 asserts (`checkEZ80AssertResult`) judge results from the contract
+   types after emission; check the 24-bit pointer types judge the same.
+5. Delete the relabelling and `SnapshotADLPointerTypes` (the snapshot then
+   only restores `LowerADLConversions`' op changes, or that moves before
+   allocation if measured neutral).
+
+### `adl_upper.go` rewrites and explicit widths
+
+- **Widening removal where the upper byte is known** (`adlRemoveExtends` →
+  `adlReplaceSite`): becomes unnecessary for offsets whose representation fixes
+  bits 16–23 at their definition: literals (24-bit immediates), values defined
+  by an ext to 24 bits, MLT products. Part 2: a `ReprWord` offset widened once
+  as an explicit MIR conversion (a widened-word representation) instead of a
+  marked text sequence per use; the text pass then asserts that every 24-bit
+  `ADD`/`SBC` operand that is a word has a known upper byte.
+- **Hoisting a widening out of a loop** (`adlHoist`): with the widening an MIR
+  value, loop-invariant code motion places it; the text hoist becomes a check.
+- **Byte zero-extended then widened** (`adlByteExtend`, `adlByteExtendPair`): the
+  emitter can emit the 24-bit zero extension of a byte directly when the
+  consumer is a 24-bit address (`address24`).
+- **Local rewrites** (`adlLocalRewrites`: dead loads, copy forwarding, short
+  forms, `EX DE,HL`): peephole cleanup, not width decisions; they stay.
+- **Upper-byte liveness across calls and returns** (`adlCallUses`,
+  `adlReturnUses`): read from header type names; now verified against the
+  representations (`verifyADLHeaderWidths`); part 2 passes the representations
+  instead of parsing them.
+- Emit-time text steps (`adlShortWordArith`, `adlDropSelfLoads`,
+  `adlMarkNoWrap`): `.S` is decided by `addrMode`, which reads representations;
+  the self-load drop is an encoding rule. Inline asm is never rewritten (#370's
+  masking stays).
