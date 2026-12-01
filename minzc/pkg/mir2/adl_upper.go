@@ -1376,11 +1376,17 @@ func (r *adlRegion) usesHold(st []adlFState) bool {
 	return true
 }
 
-// adlUpperPass rewrites the ADL text of a module (see the file comment).
-func adlUpperPass(text string) string {
+// adlUpperPass rewrites the ADL text of a module (see the file comment),
+// reading parameter and return widths from the header type names.
+func adlUpperPass(text string) string { return adlUpperPassWith(text, nil) }
+
+// adlUpperPassWith is adlUpperPass with the widths of the module's
+// functions taken from their value representations (adlSignatures); a
+// header of a function not in sigs falls back to its type names.
+func adlUpperPassWith(text string, sigs map[string]adlSig) string {
 	nodes := adlParse(text)
-	rets := adlReturnUses(nodes)
-	adlMarkCallUses(nodes)
+	rets := adlReturnUses(nodes, sigs)
+	adlMarkCallUses(nodes, sigs)
 	var out []string
 	start := 0
 	flush := func(end int) {
@@ -1411,8 +1417,9 @@ func adlUpperPass(text string) string {
 // upper byte only for a parameter wider than 16 bits or a pointer (a narrow
 // value's bits 16-23 are unspecified across a call, as for returns). A
 // parameter home that is not understood, or a duplicate name, gives
-// everything.
-func adlCallUses(nodes []*adlNode) (map[string]uint64, map[string]uint64) {
+// everything. Whether a parameter is narrow comes from sigs (the value
+// representations) for a module function, else from its type name.
+func adlCallUses(nodes []*adlNode, sigs map[string]adlSig) (map[string]uint64, map[string]uint64) {
 	out := map[string]uint64{}
 	defs := map[string]uint64{}
 	narrowTy := map[string]bool{"u8": true, "i8": true, "bool": true, "u16": true, "i16": true}
@@ -1444,7 +1451,10 @@ func adlCallUses(nodes []*adlNode) (map[string]uint64, map[string]uint64) {
 		var uses uint64
 		params := strings.TrimSpace(c[i+1 : j])
 		if params != "" {
-			for _, prm := range strings.Split(params, ",") {
+			slots := strings.Split(params, ",")
+			sig, known := sigs[name]
+			known = known && len(sig.params) == len(slots)
+			for k, prm := range slots {
 				_, rest, ok := strings.Cut(prm, ":")
 				ty, home, ok2 := strings.Cut(rest, "=")
 				if !ok || !ok2 {
@@ -1455,14 +1465,18 @@ func adlCallUses(nodes []*adlNode) (map[string]uint64, map[string]uint64) {
 				if home == "mem" {
 					continue
 				}
-				if m, ok := adlReg8[home]; ok && narrowTy[ty] {
+				narrow := narrowTy[ty]
+				if known {
+					narrow = sig.params[k]
+				}
+				if m, ok := adlReg8[home]; ok && narrow {
 					uses |= m
 					continue
 				}
 				if pi, ok := adlPairIndex[home]; ok {
 					h, l, u := adlPairRes(pi)
 					uses |= h | l
-					if !narrowTy[ty] {
+					if !narrow {
 						uses |= u
 					}
 					continue
@@ -1508,9 +1522,9 @@ func adlCallUses(nodes []*adlNode) (map[string]uint64, map[string]uint64) {
 // adlMarkCallUses records on every CALL of a module function with a header
 // what the callee reads, so liveness does not treat the call as reading
 // every register.
-func adlMarkCallUses(nodes []*adlNode) {
+func adlMarkCallUses(nodes []*adlNode, sigs map[string]adlSig) {
 	uses, defs := map[string]uint64{}, map[string]uint64{}
-	cu, cd := adlCallUses(nodes)
+	cu, cd := adlCallUses(nodes, sigs)
 	for name, u := range cu {
 		k := strings.ToUpper(name)
 		d := cd[name]
@@ -1535,8 +1549,9 @@ func adlMarkCallUses(nodes []*adlNode) {
 // function, what a RET reads: everything except the upper byte of a pair
 // the function clobbers (a caller keeps nothing in such a pair, so no
 // caller reads its bits 16-23), unless that pair carries a return value
-// wider than 16 bits or a pointer.
-func adlReturnUses(nodes []*adlNode) map[string]uint64 {
+// wider than 16 bits or a pointer. The return width comes from sigs (the
+// value representation) for a module function, else from its type name.
+func adlReturnUses(nodes []*adlNode, sigs map[string]adlSig) map[string]uint64 {
 	out := map[string]uint64{}
 	for _, n := range nodes {
 		c := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(n.raw), ";"))
@@ -1580,7 +1595,11 @@ func adlReturnUses(nodes []*adlNode) map[string]uint64 {
 			ret := sig[k+len(") -> "):]
 			ty, regs, found := strings.Cut(ret, " = ")
 			narrow := map[string]bool{"u8": true, "i8": true, "bool": true, "u16": true, "i16": true}[strings.TrimSpace(ty)]
-			if !found || !narrow && strings.TrimSpace(ty) != "ptr" {
+			pointer := strings.TrimSpace(ty) == "ptr"
+			if sig, ok := sigs[name]; ok && sig.single {
+				narrow, pointer = sig.retNarrow, sig.retPointer
+			}
+			if !found || !narrow && !pointer {
 				uses = arAll // tuples, wide values, flag returns: keep everything
 			}
 			for _, tok := range strings.FieldsFunc(regs, func(c rune) bool { return c == ',' || c == ':' || c == ' ' || c == '(' || c == ')' }) {

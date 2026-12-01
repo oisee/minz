@@ -110,3 +110,48 @@ func verifyADLHeaderWidths(text string, m *Module, t *Target) (checked int, err 
 	}
 	return checked, nil
 }
+
+// adlSig is what the ADL text pass needs to know about a module function's
+// contract, from its value representations (ADR 0056 Stage C): per
+// parameter, whether its register's bits 16-23 are dead across a call (a
+// ReprByte or ReprWord value), and for a single return value whether it is
+// narrow in the same sense or a 24-bit pointer (its pair's upper byte live
+// at RET).
+type adlSig struct {
+	params                         []bool
+	single, retNarrow, retPointer bool
+}
+
+// adlSignatures maps the name each function's header carries to its adlSig.
+// A name that two functions share is left out (the text pass then gives
+// such headers everything, as for any duplicate).
+func adlSignatures(m *Module, t *Target) map[string]adlSig {
+	if m == nil || t == nil || t.PairBits <= 16 {
+		return nil
+	}
+	narrow := func(r ValueRepr) bool { return r == ReprByte || r == ReprWord }
+	out := map[string]adlSig{}
+	dup := map[string]bool{}
+	for _, f := range m.Funcs {
+		if _, seen := out[f.Name]; seen {
+			dup[f.Name] = true
+		}
+		s := adlSig{params: make([]bool, len(f.Contract.Params))}
+		for k, p := range f.Contract.Params {
+			rep := t.ReprOf(p.Ty)
+			if r, ok := f.Reprs[p.Reg]; ok {
+				rep = r
+			}
+			s.params[k] = narrow(rep)
+		}
+		if len(f.Contract.Returns) == 1 {
+			rep := t.ReprOf(f.Contract.Returns[0].Ty)
+			s.single, s.retNarrow, s.retPointer = true, narrow(rep), rep == ReprPtr24
+		}
+		out[f.Name] = s
+	}
+	for name := range dup {
+		delete(out, name)
+	}
+	return out
+}

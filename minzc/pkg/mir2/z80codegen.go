@@ -696,7 +696,7 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 			return "", err
 		}
 		// Upper-byte facts on the final text (ADR 0054 §3, adl_upper.go).
-		result = adlUpperPass(result)
+		result = adlUpperPassWith(result, adlSignatures(m, target))
 		result = unmaskInlineAsm(result, asmBodies)
 	}
 
