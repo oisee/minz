@@ -310,7 +310,7 @@ func (g *z80cg) saveAccForCondRet(cmpInst *Inst) func() {
 }
 
 func (g *z80cg) genCmp(inst *Inst) {
-	if g.wide24() && (g.adlPointerOperand(inst.Src[0]) || g.adlPointerOperand(inst.Src[1])) {
+	if g.ptr24(inst.Src[0]) || g.ptr24(inst.Src[1]) {
 		g.genADLPointerCmp(inst)
 		return
 	}
