@@ -439,6 +439,24 @@ func (g *z80cg) genCall(inst *Inst) error {
 			dstPhys = g.loc(inst.Dst)
 			results = append(results, parallelCopy{srcName: canonicalReturnLoc(ret.Class, ret.Ty), dstName: dstPhys, ty: ret.Ty})
 		}
+	} else if inst.Dst != NoReg && callee == nil && g.assertSandbox {
+		// Unknown callee (called symbol with no function in the module — a
+		// dropped C prototype or a host hook). No contract is available, so
+		// the Z80 convention is the only source of truth: byte results come
+		// back in A, word results in HL. Without this pickup the result is
+		// silently dropped whenever its destination home is not that
+		// register. Assert-sandbox builds only: product output must stay
+		// byte-identical to the historical behavior.
+		ty := inst.Ty
+		if ty == nil || ty == TyVoid {
+			ty = TyU16
+		}
+		cls := ClassPointer
+		if ByteWidth(ty) == 1 {
+			cls = ClassAcc
+		}
+		dstPhys = g.loc(inst.Dst)
+		results = append(results, parallelCopy{srcName: canonicalReturnLoc(cls, ty), dstName: dstPhys, ty: ty})
 	}
 	if inst.FallibleCY {
 		if callee == nil || !callee.Attrs.FallibleCY || len(inst.ExtraRets) != 2 {

@@ -569,7 +569,7 @@ func finishVariantSearch(h *hir.Module, s Steps, mode string) (Steps, error) {
 		}
 	}
 	if mode != "mir2" && mode != "none" && mode != "wasm" && mode != "llvm" {
-		if err := RunAssertsZ80Target(h, s.MIR2Module, s.Allocation, s.Assembly, s.target()); err != nil {
+		if err := RunAssertsZ80Target(h, s.MIR2Module, s.Allocation, s.assertSandboxAssembly(s.MIR2Module, Options{OptSize: s.OptSize}), s.target()); err != nil {
 			return s, err
 		}
 	}
