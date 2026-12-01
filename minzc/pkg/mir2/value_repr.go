@@ -97,6 +97,34 @@ func AssignValueReprs(m *Module, t *Target) {
 	}
 }
 
+// LowerADLConversions turns the conversions that do not change a value's
+// bits on a 24-bit-pair target into moves (ADR 0056 Stage C, replacing the
+// op rewrites NarrowADLPointerTypes made): a conversion between two pointer
+// types (16- and 24-bit pointer types are both ReprPtr24: every pointer
+// value holds 24 bits in ADL), and a pointer converted to a 16-bit integer
+// (a word's bits 16-23 are unspecified, so the pointer's pair is the word).
+// An integer converted to a pointer stays an ext: the emitter widens it.
+// It decides on the stated types, which VerifyValueReprs checks against
+// the source registers. Run before emission on the 24-bit types.
+func LowerADLConversions(m *Module, t *Target) {
+	if t == nil || t.PairBits <= 16 || m.PointerBits != 24 {
+		return
+	}
+	for _, f := range m.Funcs {
+		for _, b := range f.Blocks {
+			for _, inst := range b.Insts {
+				if inst.Op != OpExt && inst.Op != OpSext && inst.Op != OpTrunc || inst.SrcTy == nil || t.ReprOf(inst.SrcTy) != ReprPtr24 {
+					continue
+				}
+				switch dst := t.ReprOf(inst.Ty); {
+				case dst == ReprPtr24, dst == ReprWord && inst.Ty.Width() == 16:
+					inst.Op, inst.SrcTy = OpMove, nil
+				}
+			}
+		}
+	}
+}
+
 // VerifyValueReprs checks, on a target with 24-bit pairs, that the recorded
 // representations are consistent with the types and that every change of
 // representation that needs code is an explicit instruction. It runs after

@@ -146,6 +146,13 @@ func (g *z80cg) genADLPointerStore(inst *Inst) {
 // layouts, sizeof, static-data relocations — keeps the 24-bit types and
 // 3-byte pointers; Module.PointerBits stays 24 and records that pointers in
 // memory are 3 bytes (adlPointerMemory). Idempotent.
+//
+// ADR 0056 Stage C: the emitter's value-width decisions read the value's
+// representation (Func.Reprs, recorded by AssignValueReprs before this
+// relabelling), and the conversions that do not change a value's bits are
+// moves already (LowerADLConversions). What remains here is the relabelling
+// for the emitter's Ty.Width() paths; it goes when those read the
+// representation.
 func NarrowADLPointerTypes(m *Module) {
 	if m.PointerBits != 24 {
 		return
@@ -157,25 +164,6 @@ func NarrowADLPointerTypes(m *Module) {
 		return t
 	}
 	for _, f := range m.Funcs {
-		// Pointer + integer written as add: make it a ptr_add, whose ADL
-		// form widens the 16-bit offset to 24 bits (ADR 0054 §3). Decided on
-		// the 24-bit types, before relabelling.
-		info := collectRegInfo(f)
-		isPtr := func(r Reg) bool { i, ok := info[r]; return ok && IsPointer(i.Ty) }
-		for _, b := range f.Blocks {
-			for _, inst := range b.Insts {
-				// Frontends may type ptr + int as an integer add (Nanz:
-				// "p + u16(n)" is u16); the operand types decide.
-				if inst.Op != OpAdd || isPtr(inst.Src[0]) == isPtr(inst.Src[1]) {
-					continue
-				}
-				if !isPtr(inst.Src[0]) {
-					inst.Src[0], inst.Src[1] = inst.Src[1], inst.Src[0]
-				}
-				inst.Op = OpPtrAdd
-				inst.Ty = info[inst.Src[0]].Ty
-			}
-		}
 		for i := range f.Contract.Params {
 			f.Contract.Params[i].Ty = narrow(f.Contract.Params[i].Ty)
 		}
@@ -187,23 +175,9 @@ func NarrowADLPointerTypes(m *Module) {
 				b.Params[i].Ty = narrow(b.Params[i].Ty)
 			}
 			for _, inst := range b.Insts {
-				// A conversion between the two pointer ABIs (an HIR address
-				// expression typed with the 16-bit default flowing into a
-				// 24-bit pointer) is a copy: in ADL every pointer value
-				// already holds 24 bits.
-				if (inst.Op == OpExt || inst.Op == OpSext || inst.Op == OpTrunc) && IsPointer(inst.Ty) && inst.SrcTy != nil && IsPointer(inst.SrcTy) {
-					inst.Op, inst.SrcTy = OpMove, nil
-				}
 				inst.Ty = narrow(inst.Ty)
 				if inst.SrcTy != nil {
 					inst.SrcTy = narrow(inst.SrcTy)
-					// A pointer converted to a 16-bit integer (a pointer
-					// difference truncated to u16) is now a same-width move.
-					// (An integer converted to a pointer stays an ext: genInst
-					// widens it to 24 bits.)
-					if (inst.Op == OpTrunc || inst.Op == OpExt || inst.Op == OpSext) && inst.SrcTy.Width() == inst.Ty.Width() && IsPointer(inst.SrcTy) && !IsPointer(inst.Ty) {
-						inst.Op, inst.SrcTy = OpMove, nil
-					}
 				}
 				for k := range inst.IndirectParamTys {
 					inst.IndirectParamTys[k] = narrow(inst.IndirectParamTys[k])

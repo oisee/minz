@@ -136,3 +136,35 @@ func TestVerifyValueReprs(t *testing.T) {
 		t.Errorf("stale representation: %v", err)
 	}
 }
+
+// LowerADLConversions makes moves of the conversions that keep a value's
+// bits in ADL (pointer to pointer, pointer to u16) and keeps the others.
+func TestLowerADLConversions(t *testing.T) {
+	p24, p16 := PtrFor(24), PtrFor(16)
+	m := &Module{PointerBits: 24}
+	f := m.AddFunc("f")
+	b := NewBuilder(f)
+	b.SwitchToNewBlock("entry")
+	p := b.Param("p", p24, ClassPointer)
+	a := b.Param("a", TyU16, ClassGeneral)
+	b.Ext(p, p24, p16, ClassPointer)     // pointer -> pointer: move
+	b.Trunc(p, p24, TyU16, ClassGeneral) // pointer -> u16: move
+	b.Trunc(p, p24, TyU8, ClassGeneral)  // pointer -> u8: stays
+	b.Ext(p, p24, TyU32, ClassGeneral)   // pointer -> u32: stays
+	b.Ext(a, TyU16, p24, ClassPointer)   // u16 -> pointer: stays (widened)
+	b.Ret()
+	z := &Module{PointerBits: 24, Funcs: m.Funcs}
+	LowerADLConversions(z, TargetZ80)
+	for _, inst := range f.Blocks[0].Insts {
+		if inst.Op == OpMove {
+			t.Fatalf("lowered on the Z80: %s", DumpInst(inst))
+		}
+	}
+	LowerADLConversions(m, TargetEZ80)
+	want := []Op{OpMove, OpMove, OpTrunc, OpExt, OpExt}
+	for i, inst := range f.Blocks[0].Insts {
+		if inst.Op != want[i] {
+			t.Errorf("inst %d: %s, want %s", i, DumpInst(inst), want[i])
+		}
+	}
+}
