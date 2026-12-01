@@ -119,6 +119,12 @@ type FuncAttrs struct {
 	// Recursive functions cannot use absolute $F0xx locals on Z80 — they need
 	// a stack frame.
 	IsRecursive bool
+
+	// NoImpl: this extern has no implementation anywhere — the frontend knows
+	// the symbol only as a host hook (e.g. the mir2 canvas_* hosts). The Z80
+	// backend then emits a defined zero-return stub instead of the bare
+	// label, which fell through into the next function when called.
+	NoImpl bool `json:",omitempty"`
 }
 
 // ── Construction helpers ──────────────────────────────────────────────────────
