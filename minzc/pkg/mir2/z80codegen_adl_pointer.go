@@ -10,9 +10,10 @@ import (
 // LD rr,(HL) / LD rr,(IX+d) / LD (HL),rr / LD (IX+d),rr / LD rr,(nn). The Z80
 // byte-wise word paths cannot reach bits 16-23 of a pair.
 
-// adlPointerMemory reports a load or store of a 24-bit pointer in ADL.
+// adlPointerMemory reports a load or store of a 24-bit pointer value that
+// memory holds in 3 bytes (the module's pointer storage width).
 func (g *z80cg) adlPointerMemory(inst *Inst) bool {
-	return g.adl && g.mod != nil && g.mod.PointerBits == 24 && IsPointer(inst.Ty)
+	return g.reprOfTy(inst.Ty) == ReprPtr24 && g.mod != nil && g.mod.PointerBits == g.pointerBits()
 }
 
 // adlAddress places the address operand of inst in HL, IX or IY (or names a
@@ -145,6 +146,13 @@ func (g *z80cg) genADLPointerStore(inst *Inst) {
 // layouts, sizeof, static-data relocations — keeps the 24-bit types and
 // 3-byte pointers; Module.PointerBits stays 24 and records that pointers in
 // memory are 3 bytes (adlPointerMemory). Idempotent.
+//
+// ADR 0056 Stage C: the emitter's value-width decisions read the value's
+// representation (Func.Reprs, recorded by AssignValueReprs before this
+// relabelling), and the conversions that do not change a value's bits are
+// moves already (LowerADLConversions). What remains here is the relabelling
+// for the emitter's Ty.Width() paths; it goes when those read the
+// representation.
 func NarrowADLPointerTypes(m *Module) {
 	if m.PointerBits != 24 {
 		return
@@ -156,25 +164,6 @@ func NarrowADLPointerTypes(m *Module) {
 		return t
 	}
 	for _, f := range m.Funcs {
-		// Pointer + integer written as add: make it a ptr_add, whose ADL
-		// form widens the 16-bit offset to 24 bits (ADR 0054 §3). Decided on
-		// the 24-bit types, before relabelling.
-		info := collectRegInfo(f)
-		isPtr := func(r Reg) bool { i, ok := info[r]; return ok && IsPointer(i.Ty) }
-		for _, b := range f.Blocks {
-			for _, inst := range b.Insts {
-				// Frontends may type ptr + int as an integer add (Nanz:
-				// "p + u16(n)" is u16); the operand types decide.
-				if inst.Op != OpAdd || isPtr(inst.Src[0]) == isPtr(inst.Src[1]) {
-					continue
-				}
-				if !isPtr(inst.Src[0]) {
-					inst.Src[0], inst.Src[1] = inst.Src[1], inst.Src[0]
-				}
-				inst.Op = OpPtrAdd
-				inst.Ty = info[inst.Src[0]].Ty
-			}
-		}
 		for i := range f.Contract.Params {
 			f.Contract.Params[i].Ty = narrow(f.Contract.Params[i].Ty)
 		}
@@ -186,23 +175,9 @@ func NarrowADLPointerTypes(m *Module) {
 				b.Params[i].Ty = narrow(b.Params[i].Ty)
 			}
 			for _, inst := range b.Insts {
-				// A conversion between the two pointer ABIs (an HIR address
-				// expression typed with the 16-bit default flowing into a
-				// 24-bit pointer) is a copy: in ADL every pointer value
-				// already holds 24 bits.
-				if (inst.Op == OpExt || inst.Op == OpSext || inst.Op == OpTrunc) && IsPointer(inst.Ty) && inst.SrcTy != nil && IsPointer(inst.SrcTy) {
-					inst.Op, inst.SrcTy = OpMove, nil
-				}
 				inst.Ty = narrow(inst.Ty)
 				if inst.SrcTy != nil {
 					inst.SrcTy = narrow(inst.SrcTy)
-					// A pointer converted to a 16-bit integer (a pointer
-					// difference truncated to u16) is now a same-width move.
-					// (An integer converted to a pointer stays an ext: genInst
-					// widens it to 24 bits.)
-					if (inst.Op == OpTrunc || inst.Op == OpExt || inst.Op == OpSext) && inst.SrcTy.Width() == inst.Ty.Width() && IsPointer(inst.SrcTy) && !IsPointer(inst.Ty) {
-						inst.Op, inst.SrcTy = OpMove, nil
-					}
 				}
 				for k := range inst.IndirectParamTys {
 					inst.IndirectParamTys[k] = narrow(inst.IndirectParamTys[k])
@@ -255,12 +230,6 @@ func (g *z80cg) emitADLExtendTo(loc string, signed bool) {
 	g.invalidate(loc)
 }
 
-// adlPointerOperand reports a pointer-typed vreg.
-func (g *z80cg) adlPointerOperand(r Reg) bool {
-	info, ok := g.regInfo[r]
-	return ok && r != NoReg && IsPointer(info.Ty)
-}
-
 // adlScratch is a 3-byte static cell used to read bits 16-23 of a pair
 // (ADL has no instruction that moves them to a byte register). Static
 // storage, not stack tricks: the Agon runs with interrupts enabled.
@@ -305,8 +274,8 @@ func (g *z80cg) adlStorePointerUpper(dst string) {
 // wordImm is the immediate of a pair-width constant: its low 16 bits, or in
 // ADL all 24 bits of a pointer constant (an address above 64 KB).
 func (g *z80cg) wordImm(ty Ty, v int64) int64 {
-	if g.adl && ty != nil && IsPointer(ty) {
-		return v & 0xFFFFFF
+	if ty != nil && IsPointer(ty) {
+		return v & (1<<g.pointerBits() - 1)
 	}
 	return v & 0xFFFF
 }

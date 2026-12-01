@@ -4,7 +4,7 @@ package mir2
 // including zero counts, byte-count 255, overlap and 16-bit pointer wraparound.
 // They share the production adapters; only final encoded size admits a recipe.
 func (g *z80cg) genCompactByteLoop(x *Inst) {
-	if x.Sym == scanZeroIntrinsic && g.adl && x.Ty == TyU16 {
+	if x.Sym == scanZeroIntrinsic && g.wordInWidePair(x.Ty) && x.Ty == TyU16 {
 		// ADL: the 16-bit index wraps where the 24-bit HL walk would not.
 		g.genScanZero(x)
 	} else if x.Sym == scanZeroIntrinsic {

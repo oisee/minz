@@ -18,8 +18,9 @@ import (
 //
 // Stage A of ADR 0056: TargetZ80 is exactly today's Z80 (the allocator still
 // gets Z80CostTable's numbers, through AllocCostTable), TargetZ80N is the Z80
-// plus the Z80N features and their costs. TargetEZ80 is described for stage
-// B; the eZ80 emitter mode still runs on its ADL flag.
+// plus the Z80N features and their costs. Stage B: the emitter's eZ80 (ADL)
+// decisions ask TargetEZ80 (FeatWide24, FeatMLT, widths), whose forms are
+// priced in eZ80 cycles.
 type Target struct {
 	// Name is the CLI spelling (-b z80, -b z80n, -b ez80).
 	Name string
@@ -35,6 +36,15 @@ type Target struct {
 	Features TargetFeature
 	// StackSlotBytes is the width of a PUSH/POP slot.
 	StackSlotBytes int
+	// DataBytes is the space the emitter allows for global data (the 64 KB
+	// address space on Z80/Z80N; Agon RAM below the stack region on eZ80).
+	DataBytes int
+	// Policies are the speed-profile passes measured to pay on this target
+	// (each was introduced and measured for one target; see TargetPolicy).
+	Policies TargetPolicy
+	// AllocCostParts are the allocator terms the speed profile prices in
+	// this target's own cycles by default (measured; see TargetCostParts).
+	AllocCostParts TargetCostParts
 	// costs holds the cost of the instruction forms that exist on this
 	// target beyond the Z80 base (from pkg/z80n for Z80N).
 	costs map[Form]InstrCost
@@ -61,6 +71,34 @@ const (
 	FeatWide24 // 24-bit pairs and pointers (ADL)
 )
 
+// TargetPolicy is a speed-profile pass or allocation model the pipeline
+// applies only where it was measured to pay. These are decisions, not
+// instruction availability: each was calibrated on one target and is off
+// elsewhere until measured there (the MZ_W39_Z80 / MZ_W46_Z80 switches
+// measure them on the Z80).
+type TargetPolicy uint32
+
+const (
+	// PolicyLoopAwareAlloc: frequency-weighted PBQP costs, callee-first
+	// allocation with proven callee writes, and spilling as a MIR rewrite
+	// (W39, #368).
+	PolicyLoopAwareAlloc TargetPolicy = 1 << iota
+	// PolicyAccPressure: the accumulator-pressure allocation term on every
+	// function (on the Z80 the variant search picks it per function).
+	PolicyAccPressure
+	// PolicySmallInline: small acyclic leaves are inlined (InlineSmall).
+	PolicySmallInline
+	// PolicyInvariantParams: loop-invariant header parameters become plain
+	// values (EliminateInvariantBlockParams, W46).
+	PolicyInvariantParams
+)
+
+// Applies reports whether the speed-profile policy p is enabled for the
+// target. A nil target is the Z80.
+func (t *Target) Applies(p TargetPolicy) bool {
+	return t != nil && t.Policies&p == p
+}
+
 // Has reports whether the target has every feature in f. A nil target is the
 // Z80.
 func (t *Target) Has(f TargetFeature) bool {
@@ -75,8 +113,9 @@ type InstrCost struct{ T, Bytes int }
 func (c InstrCost) Add(d InstrCost) InstrCost { return InstrCost{c.T + d.T, c.Bytes + d.Bytes} }
 
 // Form names an instruction form the emitter may choose. The Z80 forms are
-// priced from pkg/z80timing on every Z80-family target; the extension forms
-// exist only on a target with the matching feature.
+// priced from pkg/z80timing unless the target prices them itself (the eZ80
+// does, in its own cycles); the extension forms exist only on a target with
+// the matching feature.
 type Form int
 
 const (
@@ -98,6 +137,23 @@ const (
 	FormBarrelDE             // BSLA/BSRA/BSRL/BSRF/BRLC DE,B
 	FormTESTn                // TEST n
 	FormPUSHnn               // PUSH nn
+	FormLDrHL                // LD r,(HL)
+	FormLDAnn                // LD A,(nn)
+	FormLDnnA                // LD (nn),A
+	FormLDHLnn               // LD HL,(nn)
+	FormLDnnHL               // LD (nn),HL
+	FormLDrrnnM              // LD BC/DE,(nn) (ED form)
+	FormLDnnrrM              // LD (nn),BC/DE (ED form)
+	FormPUSHIX               // PUSH IX/IY
+	FormPOPIX                // POP IX/IY
+	FormLDrIXd               // LD r,(IX+d)
+	FormLDIXdr               // LD (IX+d),r
+	FormLDrrIXd              // LD rr,(IX+d) (eZ80)
+	FormLDIXdrr              // LD (IX+d),rr (eZ80)
+	FormMLT                  // MLT rr (eZ80)
+	FormLEA                  // LEA rr,IX/IY+d (eZ80)
+	FormPEA                  // PEA IX/IY+d (eZ80)
+	FormTSTn                 // TST A,n (eZ80)
 	formCount
 )
 
@@ -114,18 +170,29 @@ var z80BaseCosts = map[Form]InstrCost{
 	FormPUSHrr:  {z80timing.PUSH_rr, 1},
 	FormPOPrr:   {z80timing.POP_rr, 1},
 	FormCALL:    {z80timing.CALL_nn, 3},
+	FormLDrHL:   {z80timing.LD_r_HL, 1},
+	FormLDAnn:   {z80timing.LD_A_nn, 3},
+	FormLDnnA:   {z80timing.LD_nn_A, 3},
+	FormLDHLnn:  {z80timing.LD_HL_nn_mem, 3},
+	FormLDnnHL:  {z80timing.LD_nn_HL, 3},
+	FormLDrrnnM: {20, 4}, // ED 4B/5B nn
+	FormLDnnrrM: {20, 4}, // ED 43/53 nn
+	FormPUSHIX:  {z80timing.PUSH_IX, 2},
+	FormPOPIX:   {z80timing.POP_IX, 2},
+	FormLDrIXd:  {19, 3}, // DD 46+8r d
+	FormLDIXdr:  {19, 3}, // DD 70+r d
 }
 
 // Cost returns the cost of an instruction form and whether the target has
-// it.
+// it. A target's own table overrides the Z80 price of a base form (the eZ80
+// prices every form in its own cycles).
 func (t *Target) Cost(f Form) (InstrCost, bool) {
-	if c, ok := z80BaseCosts[f]; ok {
-		return c, true
+	if t != nil {
+		if c, ok := t.costs[f]; ok {
+			return c, true
+		}
 	}
-	if t == nil {
-		return InstrCost{}, false
-	}
-	c, ok := t.costs[f]
+	c, ok := z80BaseCosts[f]
 	return c, ok
 }
 
@@ -151,11 +218,34 @@ type FormCount struct {
 }
 
 // AllocCostTable returns the per-location cost table the allocator solves
-// with. Z80 and Z80N have the same register file and the same per-location
-// costs, so both get Z80CostTable — the numbers the allocator used before
-// targets existed. The eZ80 also allocates with it until stage B (ADR 0054
-// §8, ADR 0056 decision 3).
-func (t *Target) AllocCostTable() Z80CostTable { return Z80CostTable{} }
+// with, bound to the target (AllocTarget). Z80 and Z80N have the same
+// register file and the same per-location costs: the Z80 T-state numbers the
+// allocator used before targets existed. The eZ80 allocates with the same
+// numbers except for the parts the pipeline sets in TargetCosts
+// (Target.AllocCostParts; ADR 0056 decision 3, stage B step 4).
+func (t *Target) AllocCostTable() CostTable { return Z80CostTable{Target: t} }
+
+// AllocTarget returns the Z80-family target an allocation cost table feeds
+// (nil Target is the Z80), or nil for another backend's table. The
+// allocator's emitter-specific terms (Z80 register classes, contracts,
+// extern locations, inline-asm clobbers) ask this, not the table's type.
+func AllocTarget(ct CostTable) *Target {
+	z, ok := ct.(Z80CostTable)
+	if !ok {
+		return nil
+	}
+	if z.Target == nil {
+		return TargetZ80
+	}
+	return z.Target
+}
+
+// AllocKnobs returns the allocation knobs (accumulator pressure, frequency
+// weights, copy affinity, spill pins, call model) of a Z80-family table.
+func AllocKnobs(ct CostTable) (Z80CostTable, bool) {
+	z, ok := ct.(Z80CostTable)
+	return z, ok
+}
 
 // z80nCost prices a Z80N instruction from the pkg/z80n table.
 func z80nCost(op byte) InstrCost {
@@ -165,11 +255,11 @@ func z80nCost(op byte) InstrCost {
 
 var (
 	// TargetZ80 is the Z80: the pipeline's behaviour before targets.
-	TargetZ80 = &Target{Name: "z80", CPU: "z80", PointerBits: 16, PairBits: 16, Locs: Z80PhysLocs, StackSlotBytes: 2}
+	TargetZ80 = &Target{Name: "z80", CPU: "z80", PointerBits: 16, PairBits: 16, Locs: Z80PhysLocs, StackSlotBytes: 2, DataBytes: 65536}
 	// TargetZ80N is the ZX Spectrum Next CPU: the Z80 plus the Z80N
 	// instructions. Same registers, widths and ABI as the Z80.
 	TargetZ80N = &Target{
-		Name: "z80n", CPU: "z80n", PointerBits: 16, PairBits: 16, Locs: Z80PhysLocs, StackSlotBytes: 2,
+		Name: "z80n", CPU: "z80n", PointerBits: 16, PairBits: 16, Locs: Z80PhysLocs, StackSlotBytes: 2, DataBytes: 65536,
 		Features: FeatMulDE | FeatAddRegA | FeatAddRegImm | FeatBarrelShiftDE | FeatTestImm | FeatPushImm | FeatMirror | FeatSwapnib,
 		costs: map[Form]InstrCost{
 			FormMulDE:    z80nCost(0x30),
@@ -180,10 +270,20 @@ var (
 			FormPUSHnn:   z80nCost(0x8A),
 		},
 	}
-	// TargetEZ80 is the eZ80 in ADL mode (ADR 0054), described for stage B.
-	// Its costs are still the Z80's: the emitter's ADL mode decides eZ80 code.
+	// TargetEZ80 is the eZ80 in ADL mode (ADR 0054). Its forms are priced in
+	// eZ80 cycles (ez80Costs); the allocator still solves with the Z80 table
+	// (AllocCostTable).
 	TargetEZ80 = &Target{Name: "ez80", CPU: "ez80", PointerBits: 24, PairBits: 24, Locs: Z80PhysLocs, StackSlotBytes: 3,
-		Features: FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24}
+		DataBytes: 0x0B0000 - 0x040000, // Agon RAM below the stack region
+		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
+		costs:     ez80Costs,
+		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams,
+		// Stage B step 4: the PUSH/POP staging around MLT priced in eZ80
+		// cycles paid on the eZ80 benchmark and the large eZ80 benchmark
+		// program; memory homes, call saves and pair copies in eZ80 cycles
+		// each made the large program slower (TargetAllocCosts turns every
+		// part on for measurement).
+		AllocCostParts: CostMulStage}
 )
 
 // TargetByName returns the target for a backend name ("" is the Z80).
@@ -207,4 +307,43 @@ func z80nAssembler(z80n bool) *z80asm.Assembler {
 		a.SetCPUMode(z80asm.CPUModeZ80N)
 	}
 	return a
+}
+
+// ez80Costs prices every form the eZ80 emitter produces in eZ80 ADL-mode
+// cycles at zero wait states, the bus-cycle model of UM0077 that pkg/ez80emu
+// implements cycle-exactly (one cycle per opcode/operand byte fetched, per
+// data byte read or written, plus the instruction's internal cycles; see
+// pkg/ez80emu/decode.go, TestUM0077Cycles and DISAGREEMENTS.md). Bytes are
+// the ADL encodings (24-bit immediates and addresses).
+// TestTargetEZ80CostsMatchEmulator runs each form on ez80emu.
+var ez80Costs = map[Form]InstrCost{
+	FormLDrr:    {1, 1}, // 1 fetch
+	FormLDrn:    {2, 2}, // 2 fetches
+	FormLDrrnn:  {4, 4}, // 4 fetches (24-bit immediate)
+	FormEXDEHL:  {1, 1},
+	FormADDHLrr: {1, 1},
+	FormADDAA:   {1, 1},
+	FormINCrr:   {1, 1},
+	FormSRLr:    {2, 2}, // CB prefix + opcode
+	FormANDn:    {2, 2},
+	FormPUSHrr:  {4, 1}, // 1 fetch + 3 writes
+	FormPOPrr:   {4, 1}, // 1 fetch + 3 reads
+	FormCALL:    {7, 4}, // 4 fetches + 3 writes
+	FormLDrHL:   {2, 1}, // 1 fetch + 1 read
+	FormLDAnn:   {5, 4}, // 4 fetches + 1 read
+	FormLDnnA:   {5, 4},
+	FormLDHLnn:  {7, 4}, // 4 fetches + 3 reads
+	FormLDnnHL:  {7, 4},
+	FormLDrrnnM: {8, 5}, // ED + opcode + 3 address bytes + 3 reads
+	FormLDnnrrM: {8, 5},
+	FormPUSHIX:  {5, 2}, // DD prefix + opcode + 3 writes
+	FormPOPIX:   {5, 2},
+	FormLDrIXd:  {4, 3}, // DD + opcode + d + 1 read
+	FormLDIXdr:  {4, 3},
+	FormLDrrIXd: {6, 3}, // ED + opcode + d + 3 reads
+	FormLDIXdrr: {6, 3},
+	FormMLT:     {6, 2}, // 2 fetches + 4 internal
+	FormLEA:     {3, 3}, // 3 fetches
+	FormPEA:     {6, 3}, // 3 fetches + 3 writes
+	FormTSTn:    {3, 3}, // ED + opcode + n
 }

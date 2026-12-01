@@ -87,12 +87,20 @@ type Z80CostTable struct {
 	// AccPressurePerUse is the accumulator-pressure charge per A-working
 	// instruction when LoopWeightCap is set (8 when 0).
 	AccPressurePerUse int
-	Calls          *CallCostModel
+	Calls             *CallCostModel
 	// CopyAffinity adds copy-affinity edges to the solve (pbqp_copy_edges.go).
 	CopyAffinity bool
 	// Pins, when set, holds the values RewriteSpills left in memory (they get
 	// only a memory home) and its temporaries (never a memory home).
 	Pins *SpillPins
+	// Target is the processor whose emitter the allocation feeds (ADR 0056);
+	// nil is the Z80. The allocator asks AllocTarget, not the table type.
+	Target *Target
+	// TargetCosts names the parts of the allocation the target's own cycle
+	// prices (allocPricesFor) decide instead of Z80 T-states: memory homes,
+	// call-site saves, pair copies, multiply staging. Only the eZ80 has such
+	// prices (ADR 0056 decision 3; stage B measured which parts pay).
+	TargetCosts TargetCostParts
 }
 
 // SpillPins is what the solver must respect after RewriteSpills.
@@ -114,6 +122,11 @@ func (Z80CostTable) ConstantRemat() bool { return true }
 // to physical location loc.
 func (ct Z80CostTable) Cost(cls RegClass, loc PhysLoc) int {
 	c := z80SpeedCost(cls, loc)
+	if loc.Kind == LocMem && c > 0 && c < InfCost && ct.TargetCosts&CostMemHomes != 0 {
+		if p, own := ct.prices(); own {
+			c = targetMemCost(c, cls, p)
+		}
+	}
 	if ct.OptimizeForSize && cls == ClassGeneral && loc.Kind == LocReg && loc.Name == "A" {
 		return 0
 	}

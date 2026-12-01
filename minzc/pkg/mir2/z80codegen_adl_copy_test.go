@@ -19,7 +19,7 @@ func TestADLParallelCopyMixedPairHalf(t *testing.T) {
 		{{srcName: "HL", dstName: "DE", ty: TyPtr}, {srcName: "DE", dstName: "HL", ty: TyPtr}, {srcName: "E", dstName: "A", ty: TyU8}},
 	} {
 		var sb strings.Builder
-		g := &z80cg{adl: true, sb: &sb, holdsPhys: map[string]string{}}
+		g := &z80cg{target: TargetEZ80, sb: &sb, holdsPhys: map[string]string{}}
 		g.emitParallelCopy(copies)
 		src := "    .ASSUME ADL=1\n    ORG $040000\n" + sb.String() + "    OUT ($00), A\n"
 		res, err := z80asm.NewAssembler().AssembleString(src)

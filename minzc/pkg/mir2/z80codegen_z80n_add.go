@@ -86,7 +86,7 @@ func primaryPair(loc string) bool { return loc == "HL" || loc == "DE" || loc == 
 // are not observed (OpPtrAdd clears the flag tracking); ADD rr,A writes only
 // the carry, ADD rr,nn no flag.
 func (g *z80cg) tryPtrAddZ80N(inst *Inst) bool {
-	if g.adl || !g.target.Has(FeatAddRegA) && !g.target.Has(FeatAddRegImm) {
+	if !g.target.Has(FeatAddRegA) && !g.target.Has(FeatAddRegImm) || g.address24(inst.Src[0]) {
 		return false
 	}
 	sym, offReg := g.ptrAddImmediateBase(inst)
@@ -177,7 +177,7 @@ func (g *z80cg) tryPtrAddZ80N(inst *Inst) bool {
 // It reports false, emitting nothing, otherwise; on success the ptr_add is
 // skipped (widenedByteAdds).
 func (g *z80cg) genPtrAddExtRegA(ext, add *Inst) bool {
-	if g.adl || !g.target.Has(FeatAddRegA) || add.Op != OpPtrAdd || add.Src[1] != ext.Dst || add.Src[0] == ext.Dst ||
+	if !g.target.Has(FeatAddRegA) || g.address24(add.Src[0]) || add.Op != OpPtrAdd || add.Src[1] != ext.Dst || add.Src[0] == ext.Dst ||
 		g.ptrAddPushHL == add.Dst || add.ClsHard {
 		return false
 	}

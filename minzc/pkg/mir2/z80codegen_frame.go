@@ -80,10 +80,10 @@ func nativeAllocaDepths(f *Func) (map[string]int, bool, error) {
 // registers is a multiple of it; within a slot the bytes are low, high and
 // (ADL) upper.
 func (g *z80cg) stackSlot() int {
-	if g.adl {
-		return 3
+	if g.target == nil {
+		return 2
 	}
-	return 2
+	return g.target.StackSlotBytes
 }
 
 // wordStore stores a value of 16 bits or less from pair to addr: exactly two
@@ -92,12 +92,12 @@ func (g *z80cg) stackSlot() int {
 // with Using the .SIL Suffix"; pkg/ez80emu does the same). So ADL stores by
 // bytes through A, keeping A and the flags.
 func (g *z80cg) wordStore(addr, pair string) string {
-	if g.adl && g.adlWideCell(addr) {
+	if g.wide24() && g.adlWideCell(addr) {
 		// a scalar 16-bit global owns a third (padding) byte in ADL, so the
 		// 24-bit store is legal: bits 16-23 land in the padding
 		return fmt.Sprintf("    LD (%s), %s", addr, pair)
 	}
-	if g.adl {
+	if g.wide24() {
 		return fmt.Sprintf("    PUSH AF\n    LD A, %s\n    LD (%s), A\n    LD A, %s\n    LD (%s+1), A\n    POP AF",
 			lowByte(pair), addr, highByte(pair), addr)
 	}
@@ -148,13 +148,13 @@ func (g *z80cg) z80AddressInst(inst *Inst) bool {
 	case OpLoad, OpStore, OpAddrOf, OpAlloca, OpField, OpPtrAdd, OpPtrBump:
 		return true
 	}
-	if IsPointer(inst.Ty) || inst.SrcTy != nil && IsPointer(inst.SrcTy) {
+	if g.reprOfTy(inst.Ty).IsPointer() || g.reprOfTy(inst.SrcTy).IsPointer() {
 		return true
 	}
 	// An operation on pointer operands (a pointer compare, a pointer
 	// difference) is 24-bit too, whatever its result type.
 	for _, r := range inst.Src {
-		if info, ok := g.regInfo[r]; ok && r != NoReg && IsPointer(info.Ty) {
+		if g.repr(r).IsPointer() {
 			return true
 		}
 	}

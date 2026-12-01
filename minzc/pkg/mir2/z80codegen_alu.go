@@ -12,7 +12,7 @@ import (
 func (g *z80cg) emitADDHL(rhs string) {
 	if rhs == "IX" || rhs == "IY" {
 		g.emit("    PUSH DE")
-		if g.adl {
+		if g.pairs24() {
 			// ADL: all 24 bits of the index register (ADR 0054 §3).
 			g.emitf("    PUSH %s", rhs)
 			g.emit("    POP DE")
@@ -38,7 +38,7 @@ func (g *z80cg) emitADDHL(rhs string) {
 func (g *z80cg) emitSBCHL(rhs string) {
 	if rhs == "IX" || rhs == "IY" {
 		g.emit("    PUSH DE")
-		if g.adl {
+		if g.pairs24() {
 			// ADL: all 24 bits of the index register (ADR 0054 §3).
 			g.emitf("    PUSH %s", rhs)
 			g.emit("    POP DE")
@@ -937,7 +937,7 @@ func (g *z80cg) genShift(mnem string, inst *Inst) {
 	// ADL: a left shift of a word in IX/IY is ADD IX,IX / ADD IY,IY in
 	// place (2 cycles each; adlShortWordArith makes it the 16-bit .S form
 	// unless its flags are dead) instead of staging through HL.
-	if g.adl && w == 16 && isIXY(dst) && mnem == "SLA" && inst != g.shiftCarryInst {
+	if g.wide24() && w == 16 && isIXY(dst) && mnem == "SLA" && inst != g.shiftCarryInst {
 		if cv, ok := g.constVals[inst.Src[1]]; ok && cv >= 1 && cv <= 4 {
 			src := g.loc(inst.Src[0])
 			if src == dst || isIXY(src) || src == "HL" || src == "DE" || src == "BC" {

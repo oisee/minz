@@ -310,7 +310,7 @@ func (g *z80cg) saveAccForCondRet(cmpInst *Inst) func() {
 }
 
 func (g *z80cg) genCmp(inst *Inst) {
-	if g.adl && (g.adlPointerOperand(inst.Src[0]) || g.adlPointerOperand(inst.Src[1])) {
+	if g.ptr24(inst.Src[0]) || g.ptr24(inst.Src[1]) {
 		g.genADLPointerCmp(inst)
 		return
 	}
@@ -1020,7 +1020,7 @@ func (g *z80cg) genCmp16(inst *Inst) {
 			lhs, rhs = "HL", "DE"
 		} else if rhs == "HL" {
 			// rhs is HL, lhs is BC or IX/IY.  Swap: save rhs(HL)→DE, load lhs→HL.
-			if g.adl {
+			if g.pairs24() {
 				g.emit("    PUSH HL") // ADL: all 24 bits of rhs
 				g.emit("    POP DE")
 			} else {
@@ -1037,7 +1037,7 @@ func (g *z80cg) genCmp16(inst *Inst) {
 				g.emit("    LD H, 0")
 			} else if isSpill(lhs) {
 				g.loadSpill16("HL", lhs)
-			} else if g.adl {
+			} else if g.pairs24() {
 				g.emitf("    PUSH %s", lhs)
 				g.emit("    POP HL")
 			} else {
@@ -1061,7 +1061,7 @@ func (g *z80cg) genCmp16(inst *Inst) {
 		} else if isSpill(lhs) {
 			g.loadSpill16("HL", lhs)
 			g.invalidate("HL")
-		} else if g.adl && isWholePair(lhs) {
+		} else if g.pairs24() && isWholePair(lhs) {
 			g.emitf("    PUSH %s", lhs)
 			g.emit("    POP HL")
 			g.invalidate("HL")

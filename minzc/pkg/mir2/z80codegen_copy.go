@@ -182,7 +182,7 @@ func (g *z80cg) emitParallelCopy(copies []parallelCopy) {
 			}
 		}
 	}
-	if partialOverlap && g.adl {
+	if partialOverlap && g.pairs24() {
 		// ADL: a pair may hold a 24-bit value, so pair copies must not be
 		// split into bytes. Snapshot their sources on the stack (3 bytes
 		// each), resolve the remaining byte shuffle, then pop the pairs into
@@ -741,7 +741,7 @@ func (g *z80cg) emitSingleCopy(src, dst string, ty Ty) {
 		// DD/FD prefix conflict: LD H,IXH / LD L,IXL encode as NOPs.
 		// IX↔HL copies must use PUSH/POP or route through A.
 		// ADL: every pair copy moves 24 bits (ADR 0054 §3).
-		if g.adl && isWholePair(src) && isWholePair(dst) || (isIXY(src) && dst == "HL") || (isIXY(dst) && src == "HL") {
+		if g.pairs24() && isWholePair(src) && isWholePair(dst) || (isIXY(src) && dst == "HL") || (isIXY(dst) && src == "HL") {
 			g.emitf("    PUSH %s", src)
 			g.emitf("    POP %s", dst)
 		} else if (isIXYReg(hiS) && (hi == "H" || hi == "L")) ||

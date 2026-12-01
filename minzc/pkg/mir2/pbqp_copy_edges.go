@@ -17,26 +17,37 @@ import (
 // it like any edge; R0/RN fold it into the unassigned partner once a node is
 // placed. Pairs that interfere never share a location and get no edge.
 
-type copyAffinity map[Reg]map[Reg]int
+// copyAffinity holds the edges; pairCopy, when nonzero, is the price of one
+// copy between two register pairs of a wide value (the eZ80 moves a 24-bit
+// pair only through PUSH/POP), replacing a byte move per byte.
+type copyAffinity = *copyEdges
 
-func (a copyAffinity) add(x, y Reg, w int) {
+type copyEdges struct {
+	e        map[Reg]map[Reg]int
+	pairCopy int
+}
+
+func (a *copyEdges) add(x, y Reg, w int) {
 	if x == y || x == NoReg || y == NoReg {
 		return
 	}
-	if a[x] == nil {
-		a[x] = map[Reg]int{}
+	if a.e[x] == nil {
+		a.e[x] = map[Reg]int{}
 	}
-	if a[y] == nil {
-		a[y] = map[Reg]int{}
+	if a.e[y] == nil {
+		a.e[y] = map[Reg]int{}
 	}
-	a[x][y] += w
-	a[y][x] += w
+	a.e[x][y] += w
+	a.e[y][x] += w
 }
 
 // neighbors returns x's affinity partners in ascending order.
-func (a copyAffinity) neighbors(x Reg) []Reg {
-	out := make([]Reg, 0, len(a[x]))
-	for y := range a[x] {
+func (a *copyEdges) neighbors(x Reg) []Reg {
+	if a == nil {
+		return nil
+	}
+	out := make([]Reg, 0, len(a.e[x]))
+	for y := range a.e[x] {
 		out = append(out, y)
 	}
 	slices.Sort(out)
@@ -46,7 +57,7 @@ func (a copyAffinity) neighbors(x Reg) []Reg {
 // buildCopyAffinity collects the copy relations of f between values that
 // both take part in the solve (in states) and do not interfere.
 func buildCopyAffinity(f *Func, ig *InterferenceGraph, states map[Reg]*regState, weights map[string]int) copyAffinity {
-	aff := copyAffinity{}
+	aff := &copyEdges{e: map[Reg]map[Reg]int{}}
 	blocks := map[string]*Block{}
 	for _, b := range f.Blocks {
 		blocks[b.Label] = b
@@ -103,19 +114,30 @@ func copyCost(locs []PhysLoc, i, j, width int) int {
 	return c
 }
 
+// isPairLoc reports a whole register pair (HL, DE, BC, IX, IY).
+func isPairLoc(l PhysLoc) bool {
+	return l.Kind == LocIXY || l.Kind == LocReg && (l.Name == "HL" || l.Name == "DE" || l.Name == "BC")
+}
+
 // affinityCost is the edge cost between r at location i and n at location j.
-func (a copyAffinity) cost(states map[Reg]*regState, locs []PhysLoc, r, n Reg, i, j int) int {
-	w := a[r][n]
+func (a *copyEdges) cost(states map[Reg]*regState, locs []PhysLoc, r, n Reg, i, j int) int {
+	if a == nil {
+		return 0
+	}
+	w := a.e[r][n]
 	if w == 0 {
 		return 0
 	}
 	width := max(states[r].info.Ty.Width(), states[n].info.Ty.Width())
+	if a.pairCopy > 0 && width > 8 && i != j && isPairLoc(locs[i]) && isPairLoc(locs[j]) {
+		return w * a.pairCopy
+	}
 	return w * copyCost(locs, i, j, width)
 }
 
 // foldAssigned adds to every unassigned affinity partner of r the cost of
 // its candidates against r's chosen location idx.
-func (a copyAffinity) foldAssigned(states map[Reg]*regState, locs []PhysLoc, assigned map[Reg]int, r Reg, idx int) {
+func (a *copyEdges) foldAssigned(states map[Reg]*regState, locs []PhysLoc, assigned map[Reg]int, r Reg, idx int) {
 	if a == nil || idx < 0 {
 		return
 	}
@@ -151,7 +173,7 @@ func twoAddressOp(x *Inst) bool {
 // oracle prices a recoloring of r from one location to another by r's node
 // cost (raw: before any folding) and the copy edges to its partners at their
 // current homes; the recoloring is admitted when the total does not rise.
-func (a copyAffinity) oracle(f *Func, raw map[Reg][]int, states map[Reg]*regState, locs []PhysLoc, result *AllocResult) recolorOracle {
+func (a *copyEdges) oracle(f *Func, raw map[Reg][]int, states map[Reg]*regState, locs []PhysLoc, result *AllocResult) recolorOracle {
 	index := func(loc PhysLoc) int {
 		for i, l := range locs {
 			if l.Kind == loc.Kind && l.Name == loc.Name {
