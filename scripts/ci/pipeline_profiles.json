@@ -164,6 +164,8 @@
     "TestEZ80ConstLHSMul",
     "TestEZ80IndexShare",
     "TestEZ80PtrAddConstantFoldWraps",
+    "TestEZ80NoWrapFoldRefusedWhenIndexWraps",
+    "TestEZ80NoWrapFoldMadeWithProof",
     "TestEZ80ADLWordAccess",
     "TestEZ80ADLWordFlagsAndExtensions",
     "TestEZ80AssertModeRunsInProcess",

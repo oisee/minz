@@ -32,6 +32,11 @@ type Func struct {
 
 	nextReg Reg     // next available virtual register
 	mod     *Module // parent module; non-nil when created via AddFunc
+
+	// noWrapAdds holds the no-wrap proofs MarkADLNoWrapAdds recorded on SSA
+	// MIR for word adds of a constant (nowrap_range.go); the eZ80 address
+	// fold reads them after allocation, where the MIR is no longer SSA.
+	noWrapAdds map[*Inst]noWrapProof
 }
 
 // ── Contract ──────────────────────────────────────────────────────────────────
