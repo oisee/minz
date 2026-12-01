@@ -10,9 +10,10 @@ import (
 // LD rr,(HL) / LD rr,(IX+d) / LD (HL),rr / LD (IX+d),rr / LD rr,(nn). The Z80
 // byte-wise word paths cannot reach bits 16-23 of a pair.
 
-// adlPointerMemory reports a load or store of a 24-bit pointer in ADL.
+// adlPointerMemory reports a load or store of a 24-bit pointer value that
+// memory holds in 3 bytes (the module's pointer storage width).
 func (g *z80cg) adlPointerMemory(inst *Inst) bool {
-	return g.wide24() && g.mod != nil && g.mod.PointerBits == g.pointerBits() && IsPointer(inst.Ty)
+	return g.reprOfTy(inst.Ty) == ReprPtr24 && g.mod != nil && g.mod.PointerBits == g.pointerBits()
 }
 
 // adlAddress places the address operand of inst in HL, IX or IY (or names a
@@ -253,12 +254,6 @@ func (g *z80cg) emitADLExtendTo(loc string, signed bool) {
 		}
 	}
 	g.invalidate(loc)
-}
-
-// adlPointerOperand reports a pointer-typed vreg.
-func (g *z80cg) adlPointerOperand(r Reg) bool {
-	info, ok := g.regInfo[r]
-	return ok && r != NoReg && IsPointer(info.Ty)
 }
 
 // adlScratch is a 3-byte static cell used to read bits 16-23 of a pair
