@@ -115,3 +115,14 @@ func TestEZ80PointerSmallConstStepIsInc(t *testing.T) {
 		t.Fatalf("p.bytes(2) not emitted as INC HL / INC HL:\n%s", body)
 	}
 }
+
+// The constant of an in-place INC-form ptr_add is read from no home, so the
+// dead-constant inventory must say so: otherwise the trial allocation gives
+// it BC, which crowds the fraction byte t out of the last free register and
+// into a static spill slot written and read on every iteration.
+func TestEZ80PointerStepConstantHasNoHome(t *testing.T) {
+	body := checkLoopRegsWalk(t)
+	if strings.Contains(body, "_spill_") {
+		t.Fatalf("lower_walk still spills:\n%s", body)
+	}
+}

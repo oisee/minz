@@ -1443,6 +1443,14 @@ func deadConstsWith(f *Func, ar *AllocResult, width func(Ty) int) map[Reg]bool {
 					if operand == 1 {
 						foldedUses[src]++
 					}
+				case OpPtrAdd:
+					// tryPtrAddSmallConst: a base advanced in its own pair by
+					// 1..3 is INC rr, which reads no home of the offset.
+					_, constBase := constVal[inst.Src[0]]
+					if dst := physName(inst.Dst); operand == 1 && cv >= 1 && cv <= 3 && !constBase &&
+						isPairReg(dst) && physName(inst.Src[0]) == dst {
+						foldedUses[src]++
+					}
 				}
 			}
 		}
