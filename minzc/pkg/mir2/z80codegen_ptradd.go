@@ -149,9 +149,11 @@ func (g *z80cg) ptrAddHLFree(inst *Inst) bool {
 // (LD BC,2 / ADD HL,BC, plus saves of a live scratch pair). INC rr changes no
 // flags and, in ADL, carries into the upper byte like the 24-bit ADD it
 // replaces; only a positive offset is taken, so its zero or sign extension
-// agree.
+// agree. The dead-constant inventory (deadConstsWith) mirrors the gate.
 func (g *z80cg) tryPtrAddSmallConst(inst *Inst) bool {
-	if g.ptrAddPushHL == inst.Dst {
+	// eZ80 only: on the Z80 the form changes products that pinned
+	// measurements (profile-guided word fusion, byte packing) compare against.
+	if !g.pairs24() || g.ptrAddPushHL == inst.Dst {
 		return false
 	}
 	if sym, _ := g.ptrAddImmediateBase(inst); sym != "" {
