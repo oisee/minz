@@ -627,7 +627,6 @@ func lowerFuncWithFuncNames(m *mir2.Module, f *Func, funcNames map[string]bool, 
 	if f.IsExtern {
 		mf.Attrs.IsExtern = true
 		mf.Attrs.ExternAddr = f.ExternAddr
-		mf.Attrs.NoImpl = f.NoImpl
 		mf.Contract.ExternClobbers = f.ExternClobbers
 	}
 

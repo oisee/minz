@@ -167,7 +167,6 @@ type Func struct {
 	ExternClobbers []string  // nil = unknown; non-nil = explicit Z80 write contract
 	IsExtern       bool
 	ExternAddr     uint16 // non-zero → @extern(addr) — call via CALL/RST to fixed address
-	NoImpl         bool   // extern with no implementation anywhere (host hook); Z80 emits a zero-return stub
 	IsIO           bool   // true = effectful (IO); false = pure (compile-time safe)
 }
 

@@ -1417,23 +1417,10 @@ func (g *z80cg) genFunc(f *Func) {
 				g.emitf("%s: DS %d", locs[p.Reg].Name, ByteWidth(p.Ty))
 			}
 		}
-		// A host-only extern (Attrs.NoImpl) has no implementation anywhere.
-		// The bare label alone made a CALL fall through into whatever
-		// function follows; emit a defined stub that returns zeroes.
-		// Plain externs keep the bare label: their bodies may be linked in
-		// later or live at ExternAddr.
-		if f.Attrs.NoImpl {
-			switch {
-			case len(f.Contract.Returns) > 0 && ByteWidth(f.Contract.Returns[0].Ty) >= 2:
-				g.emit("    LD HL, 0")
-				g.emit("    RET")
-			case len(f.Contract.Returns) > 0 && ByteWidth(f.Contract.Returns[0].Ty) == 1:
-				g.emit("    XOR A")
-				g.emit("    RET")
-			default:
-				g.emit("    RET")
-			}
-		}
+		// Deliberately no stub body: externs are provided by the platform,
+		// host, or a later link step, and a silent zero-return stub would
+		// change real programs. The assert sandbox (RunAssertsZ80) appends
+		// its own stubs for undefined call targets when executing asserts.
 		return
 	}
 	var frameErr error

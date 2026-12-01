@@ -1072,11 +1072,6 @@ func (p *parser) parseModule() (*hir.Module, error) {
 				}
 				f.ExternAddr = externAddr
 				f.ExternClobbers = externClobbers
-				if externAddr == 0 {
-					// An addressless @extern is a host hook (e.g. the mir2
-					// canvas_* hosts): it has no implementation anywhere.
-					f.NoImpl = true
-				}
 				m.Funcs = append(m.Funcs, f)
 			} else if attr.kind == tokIdent && attr.val == "screen" && p.metaFuncs["screen"] == "" {
 				// Built-in @screen metafunction (only if no user-defined @screen)
