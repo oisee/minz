@@ -48,7 +48,7 @@ func fusedExtWordPair(loc string) bool {
 // tryFuseExt suppresses a single-use zero-extension whose consumer reads the
 // source byte directly.  It reports whether the extension was absorbed.
 func (g *z80cg) tryFuseExt(ext *Inst) bool {
-	if ext.Op != OpExt || ext.SrcTy != TyU8 || ext.Ty == nil || ext.Ty.Width() != 16 || ext.ClsHard ||
+	if ext.Op != OpExt || ext.SrcTy != TyU8 || ext.Ty == nil || regWidth(ext.Ty) != 16 || ext.ClsHard ||
 		g.fn == nil || g.curBlock == nil || ext.Src[0] == g.pendingFlagReg {
 		return false
 	}
@@ -114,7 +114,7 @@ func (g *z80cg) fusedExtCmpReady(cmp *Inst, ext Reg, src string) bool {
 	default:
 		return false
 	}
-	if cmp.SrcTy != nil && cmp.SrcTy.Width() != 16 || cmp.Src[0] == cmp.Src[1] {
+	if cmp.SrcTy != nil && regWidth(cmp.SrcTy) != 16 || cmp.Src[0] == cmp.Src[1] {
 		return false
 	}
 	other := cmp.Src[0]
@@ -153,7 +153,7 @@ func (g *z80cg) fusedExtCmpReady(cmp *Inst, ext Reg, src string) bool {
 // pair: the result is c<<(k-8) in the high half and 0 in the low half.  Only
 // k = 8 is lowered (two LDs, no flags); other counts keep the generic path.
 func (g *z80cg) fusedExtShlReady(shl *Inst) bool {
-	if shl.Ty == nil || shl.Ty.Width() != 16 || shl.ClsHard {
+	if shl.Ty == nil || regWidth(shl.Ty) != 16 || shl.ClsHard {
 		return false
 	}
 	if k, ok := g.wordConstant(shl.Src[1]); !ok || k != 8 {
@@ -167,7 +167,7 @@ func (g *z80cg) fusedExtShlReady(shl *Inst) bool {
 // then the byte move lo(dst) = b, hi(dst) = hi(w).  The ALU flags of the OR
 // are not produced, so they must be unobserved.
 func (g *z80cg) fusedExtOrReady(or *Inst, ext Reg) bool {
-	if or.Ty == nil || or.Ty.Width() != 16 || or.ClsHard || or.Src[0] == or.Src[1] {
+	if or.Ty == nil || regWidth(or.Ty) != 16 || or.ClsHard || or.Src[0] == or.Src[1] {
 		return false
 	}
 	w := or.Src[0]
@@ -199,7 +199,7 @@ func (g *z80cg) lowByteZeroWord(w Reg) bool {
 			}
 		}
 	}
-	if def == nil || def.Op != OpShl || def.Ty == nil || def.Ty.Width() != 16 {
+	if def == nil || def.Op != OpShl || def.Ty == nil || regWidth(def.Ty) != 16 {
 		return false
 	}
 	k, ok := g.wordConstant(def.Src[1])

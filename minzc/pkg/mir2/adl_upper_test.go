@@ -1,6 +1,7 @@
 package mir2
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -292,5 +293,48 @@ func TestADLUpperExchangeAloneInRound(t *testing.T) {
 	out := adlUpperPass(hdr + "    PUSH HL\n    PUSH DE\n    PUSH DE\n    PUSH DE\n    POP HL\n    POP DE\n    OR A\n    SBC HL, DE\n    POP DE\n    POP HL\n    JR Z, .f_x\n    LD (HL), A\n.f_x:\n    LD (DE), A\n    RET\n")
 	if strings.Contains(out, "EX DE, HL\n    OR A\n    SBC HL, DE") {
 		t.Errorf("exchange broke the compare of DE with itself:\n%s", out)
+	}
+}
+
+// With the module's representations (adlSignatures) a parameter's width
+// does not depend on how its type prints: a 16-bit value under another name
+// (an alias) is narrow, a pointer is not, and a header whose parameter count
+// differs from the signature falls back to the type names.
+func TestADLUpperCallUsesFromReprs(t *testing.T) {
+	hdr := "; fun g(p: Score = DE) -> Score = HL ; clobbers: A, F, H, HL, L\ng:\n    EX DE, HL\n    RET\n" +
+		"; fun w(p: Cell = DE) -> u8 = A ; clobbers: A, F\nw:\n    LD A, (DE)\n    RET\n" +
+		"; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	body := func(callee string) string {
+		return hdr + "    PUSH BC\n    POP DE\n    CALL " + callee + "\n    LD (x), BC\n    RET\n"
+	}
+	sigs := map[string]adlSig{"g": {params: []bool{true}, single: true, retNarrow: true}, "w": {params: []bool{false}, single: true, retNarrow: true}}
+	if out := adlUpperPassWith(body("g"), sigs); !strings.Contains(out, "LD D, B") || strings.Contains(out, "POP DE") {
+		t.Errorf("narrow (by representation) argument copy not rewritten:\n%s", out)
+	}
+	if out := adlUpperPass(body("g")); !strings.Contains(out, "POP DE") {
+		t.Errorf("by type name an alias is not narrow:\n%s", out)
+	}
+	if out := adlUpperPassWith(body("w"), sigs); !strings.Contains(out, "POP DE") {
+		t.Errorf("pointer argument copy rewritten:\n%s", out)
+	}
+	bad := map[string]adlSig{"g": {params: []bool{true, true}}}
+	if out := adlUpperPassWith(body("g"), bad); !strings.Contains(out, "POP DE") {
+		t.Errorf("a signature with another parameter count was used:\n%s", out)
+	}
+}
+
+func TestADLSignatures(t *testing.T) {
+	m := &Module{PointerBits: 24}
+	f := &Func{Name: "f", Contract: Contract{
+		Params:  []Param{{Name: "a", Ty: TyU8, Reg: 1}, {Name: "b", Ty: TyU16, Reg: 2}, {Name: "p", Ty: PointerToFor(24, TyU16), Reg: 3}, {Name: "l", Ty: TyU32, Reg: 4}},
+		Returns: []Return{{Ty: PtrFor(24)}},
+	}}
+	m.Funcs = []*Func{f}
+	s := adlSignatures(m, TargetEZ80)["f"]
+	if want := []bool{true, true, false, false}; !slices.Equal(s.params, want) || !s.single || s.retNarrow || !s.retPointer {
+		t.Fatalf("adlSignatures = %+v, want params %v and a pointer return", s, want)
+	}
+	if adlSignatures(m, TargetZ80) != nil {
+		t.Fatal("signatures on a 16-bit-pair target")
 	}
 }

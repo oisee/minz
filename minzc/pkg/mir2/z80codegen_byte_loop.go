@@ -48,7 +48,7 @@ func (g *z80cg) genScanZero(x *Inst) {
 		// a 24-bit pointer walk, as HL and BC count 24 bits).
 		g.emitf("    JP NZ, .byte_scan_%d", label)
 	}
-	if x.Ty == TyPtr {
+	if IsPointer(x.Ty) {
 		g.emit("    DEC HL")
 	} else {
 		// BC = -(length+1) modulo 65536. This is HL-1-base without

@@ -82,7 +82,7 @@ func scanTSMCSpillPairs(f *Func, ar *AllocResult) []tsmcSpillPair {
 			spillRegs = append(spillRegs, r)
 			w := 8
 			if info, ok := collectRegInfo(f)[r]; ok {
-				w = info.Ty.Width()
+				w = regWidth(info.Ty)
 			}
 			spillWidth[r] = w
 		}

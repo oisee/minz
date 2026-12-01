@@ -46,7 +46,7 @@ func (g *z80cg) genWideArithmetic(inst *Inst) {
 				g.emitf("    LD (IX+%d), A", offset+i)
 			}
 		} else if isSpill(loc) {
-			for i := 0; i < (inst.Ty.Width()+7)/8; i++ {
+			for i := 0; i < (regWidth(inst.Ty)+7)/8; i++ {
 				g.emitNativeSpillf(loc, i, 1, false, "    LD A, (%s+%d)", loc, i)
 				g.emitf("    LD (IX+%d), A", offset+i)
 			}
@@ -81,7 +81,7 @@ func (g *z80cg) genWideArithmetic(inst *Inst) {
 		}
 	}
 	signed := inst.Op == OpSDiv || inst.Op == OpSMod
-	if inst.Ty.Width() == 24 {
+	if regWidth(inst.Ty) == 24 {
 		// Canonicalize the unused fourth byte. Signed division uses a sign-
 		// extended 32-bit magnitude internally, then stores the low 24 bits.
 		for _, offset := range []int{0, 4} {
@@ -184,7 +184,7 @@ func (g *z80cg) genWideArithmetic(inst *Inst) {
 		negate(result)
 		g.emit(label("positive_result") + ":")
 	}
-	if inst.Ty.Width() == 24 {
+	if regWidth(inst.Ty) == 24 {
 		g.emitf("    LD (IX+%d), 0", result+3)
 	}
 	dst := g.loc(inst.Dst)
@@ -194,7 +194,7 @@ func (g *z80cg) genWideArithmetic(inst *Inst) {
 			g.emitf("    LD (IX+%d), A", slot)
 		}
 	} else if isSpill(dst) {
-		width := (inst.Ty.Width() + 7) / 8
+		width := (regWidth(inst.Ty) + 7) / 8
 		for i := 0; i < width; i++ {
 			g.emitf("    LD A, (IX+%d)", result+i)
 			g.emitNativeSpillf(dst, i, 1, true, "    LD (%s+%d), A", dst, i)

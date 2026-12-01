@@ -21,14 +21,14 @@ func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
 	switch inst.Cond {
 	case CmpUlt, CmpUge, CmpUgt, CmpUle:
 	case CmpLt, CmpGe, CmpGt, CmpLe:
-		if !isSignedOrdering(inst) || inst.SrcTy.Width() != 16 {
+		if !isSignedOrdering(inst) || regWidth(inst.SrcTy) != 16 {
 			return false
 		}
 		signed = true
 	default:
 		return false
 	}
-	if inst.SrcTy != nil && inst.SrcTy.Width() != 16 {
+	if inst.SrcTy != nil && regWidth(inst.SrcTy) != 16 {
 		return false
 	}
 	if inst.Dst == NoReg || !g.branchOnlyCmp(inst) {
@@ -91,7 +91,7 @@ func (g *z80cg) bytewiseCmpOperand(r Reg) (lo, hi string, ok bool) {
 		v := uint16(cv)
 		return strconv.Itoa(int(v & 255)), strconv.Itoa(int(v >> 8)), true
 	}
-	if info, known := g.regInfo[r]; !known || info.Ty == nil || info.Ty.Width() != 16 {
+	if info, known := g.regInfo[r]; !known || info.Ty == nil || regWidth(info.Ty) != 16 {
 		return "", "", false
 	}
 	switch loc := g.loc(r); loc {

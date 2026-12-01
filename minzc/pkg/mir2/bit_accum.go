@@ -68,7 +68,7 @@ func (g *z80cg) scanBitAccumPatterns(b *Block) {
 		return false
 	}
 	for ai, add := range b.Insts {
-		if add.Op != OpAdd || add.Ty == nil || add.Ty.Width() != 16 || len(add.Src) != 2 || add.Dst == NoReg {
+		if add.Op != OpAdd || add.Ty == nil || regWidth(add.Ty) != 16 || len(add.Src) != 2 || add.Dst == NoReg {
 			continue
 		}
 		for k := 0; k < 2; k++ {
@@ -77,7 +77,7 @@ func (g *z80cg) scanBitAccumPatterns(b *Block) {
 			// Nanz masks the byte before widening: ext(and(v, 1)). Unwrap
 			// that ext the same way as the C form's and(ext(v), 1).
 			var widen *Inst
-			if and != nil && and.Op == OpExt && uses[m] == 1 && and.SrcTy != nil && and.SrcTy.Width() == 8 {
+			if and != nil && and.Op == OpExt && uses[m] == 1 && and.SrcTy != nil && regWidth(and.SrcTy) == 8 {
 				widen, m = and, and.Src[0]
 				and = def(m)
 			}
@@ -93,21 +93,21 @@ func (g *z80cg) scanBitAccumPatterns(b *Block) {
 			}
 			v, ext := src, def(src)
 			if ext != nil && ext.Op == OpExt {
-				if uses[src] != 1 || ext.SrcTy == nil || ext.SrcTy.Width() != 8 {
+				if uses[src] != 1 || ext.SrcTy == nil || regWidth(ext.SrcTy) != 8 {
 					continue
 				}
 				v = ext.Src[0]
 			} else {
 				ext = nil
 			}
-			if info, ok := g.regInfo[v]; !ok || info.Ty == nil || info.Ty.Width() != 8 {
+			if info, ok := g.regInfo[v]; !ok || info.Ty == nil || regWidth(info.Ty) != 8 {
 				continue
 			}
 			// The single shift of v must come after the add, and nothing
 			// else may read v: the fused SRL replaces v early.
 			var shr *Inst
 			for _, i := range b.Insts[ai+1:] {
-				if i.Op == OpShr && len(i.Src) == 2 && i.Src[0] == v && isOne(i.Src[1]) && i.Ty != nil && i.Ty.Width() == 8 {
+				if i.Op == OpShr && len(i.Src) == 2 && i.Src[0] == v && isOne(i.Src[1]) && i.Ty != nil && regWidth(i.Ty) == 8 {
 					shr = i
 					break
 				}

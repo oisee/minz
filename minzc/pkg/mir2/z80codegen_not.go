@@ -5,7 +5,7 @@ import "fmt"
 // CPL only complements A. Explicitly stage each byte from its allocated home
 // and write it to the result; bool has one significant bit and uses XOR 1.
 func (g *z80cg) genNot(inst *Inst) {
-	width := inst.Ty.Width()
+	width := regWidth(inst.Ty)
 	// XOR 1 writes flags; CPL leaves S, Z, P/V and C as they were. Without
 	// the PUSH AF / POP AF below, a pending predicate live after the NOT
 	// must be saved first.

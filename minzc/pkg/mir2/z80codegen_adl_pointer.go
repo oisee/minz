@@ -1,9 +1,6 @@
 package mir2
 
-import (
-	"fmt"
-	"slices"
-)
+import "fmt"
 
 // ADL pointer memory access (ADR 0054 §2): a 24-bit pointer occupies three
 // bytes in memory and is loaded and stored whole with the eZ80 forms
@@ -132,64 +129,6 @@ func (g *z80cg) genADLPointerStore(inst *Inst) {
 	}
 	if len(after) > 0 {
 		g.invalidate(val)
-	}
-}
-
-// NarrowADLPointerTypes prepares a module with the 24-bit pointer ABI for the
-// Z80 emitter in ADL mode (ADR 0054). The emitter's register representation
-// of a pointer is one pair whatever its width, and in ADL every pair copy,
-// spill and pointer memory access already moves 24 bits; its width tests
-// (Ty.Width() == 16 / >= 24) instead select the main+shadow "wide" paths
-// for anything wider than 16. So the types of values (instructions, block
-// parameters, function parameters and returns) are relabelled to 16-bit
-// pointers with the same pointee. Storage — globals, struct and array
-// layouts, sizeof, static-data relocations — keeps the 24-bit types and
-// 3-byte pointers; Module.PointerBits stays 24 and records that pointers in
-// memory are 3 bytes (adlPointerMemory). Idempotent.
-//
-// ADR 0056 Stage C: the emitter's value-width decisions read the value's
-// representation (Func.Reprs, recorded by AssignValueReprs before this
-// relabelling), and the conversions that do not change a value's bits are
-// moves already (LowerADLConversions). What remains here is the relabelling
-// for the emitter's Ty.Width() paths; it goes when those read the
-// representation.
-func NarrowADLPointerTypes(m *Module) {
-	if m.PointerBits != 24 {
-		return
-	}
-	narrow := func(t Ty) Ty {
-		if p, ok := t.(*ptrTy); ok && p.width == 24 {
-			return PointerToFor(16, p.elem)
-		}
-		return t
-	}
-	for _, f := range m.Funcs {
-		for i := range f.Contract.Params {
-			f.Contract.Params[i].Ty = narrow(f.Contract.Params[i].Ty)
-		}
-		for i := range f.Contract.Returns {
-			f.Contract.Returns[i].Ty = narrow(f.Contract.Returns[i].Ty)
-		}
-		for _, b := range f.Blocks {
-			for i := range b.Params {
-				b.Params[i].Ty = narrow(b.Params[i].Ty)
-			}
-			for _, inst := range b.Insts {
-				inst.Ty = narrow(inst.Ty)
-				if inst.SrcTy != nil {
-					inst.SrcTy = narrow(inst.SrcTy)
-				}
-				for k := range inst.IndirectParamTys {
-					inst.IndirectParamTys[k] = narrow(inst.IndirectParamTys[k])
-				}
-				for k := range inst.IndirectReturnTys {
-					inst.IndirectReturnTys[k] = narrow(inst.IndirectReturnTys[k])
-				}
-				for k := range inst.ExtraRetTys {
-					inst.ExtraRetTys[k] = narrow(inst.ExtraRetTys[k])
-				}
-			}
-		}
 	}
 }
 
@@ -427,7 +366,7 @@ func (g *z80cg) genADLPointerSub(inst *Inst) {
 	} else {
 		off := g.loc(inst.Src[1])
 		w := 16
-		if info, ok := g.regInfo[inst.Src[1]]; ok && info.Ty != nil && info.Ty.Width() <= 8 {
+		if info, ok := g.regInfo[inst.Src[1]]; ok && info.Ty != nil && regWidth(info.Ty) <= 8 {
 			w = 8
 		}
 		if off != "DE" {
@@ -455,59 +394,4 @@ func (g *z80cg) genADLPointerSub(inst *Inst) {
 		g.emit("    POP HL")
 	}
 	g.invalidate(dst)
-}
-
-// SnapshotADLPointerTypes records every field NarrowADLPointerTypes may
-// change and returns a function that restores them, so that a trial emission
-// (the allocator's call-clobber prediction) can narrow a module that is then
-// allocated again with its 24-bit types.
-func SnapshotADLPointerTypes(m *Module) (restore func()) {
-	type instState struct {
-		op            Op
-		ty, srcTy     Ty
-		src           [2]Reg
-		ip, ir, extra []Ty
-	}
-	insts := map[*Inst]instState{}
-	blockParams := map[*Block][]Ty{}
-	params := map[*Func][]Ty{}
-	returns := map[*Func][]Ty{}
-	for _, f := range m.Funcs {
-		for _, p := range f.Contract.Params {
-			params[f] = append(params[f], p.Ty)
-		}
-		for _, r := range f.Contract.Returns {
-			returns[f] = append(returns[f], r.Ty)
-		}
-		for _, b := range f.Blocks {
-			for _, p := range b.Params {
-				blockParams[b] = append(blockParams[b], p.Ty)
-			}
-			for _, x := range b.Insts {
-				insts[x] = instState{x.Op, x.Ty, x.SrcTy, x.Src, slices.Clone(x.IndirectParamTys), slices.Clone(x.IndirectReturnTys), slices.Clone(x.ExtraRetTys)}
-			}
-		}
-	}
-	return func() {
-		for _, f := range m.Funcs {
-			for i := range f.Contract.Params {
-				f.Contract.Params[i].Ty = params[f][i]
-			}
-			for i := range f.Contract.Returns {
-				f.Contract.Returns[i].Ty = returns[f][i]
-			}
-			for _, b := range f.Blocks {
-				for i := range b.Params {
-					b.Params[i].Ty = blockParams[b][i]
-				}
-				for _, x := range b.Insts {
-					s := insts[x]
-					x.Op, x.Ty, x.SrcTy, x.Src = s.op, s.ty, s.srcTy, s.src
-					copy(x.IndirectParamTys, s.ip)
-					copy(x.IndirectReturnTys, s.ir)
-					copy(x.ExtraRetTys, s.extra)
-				}
-			}
-		}
-	}
 }

@@ -693,7 +693,7 @@ func (g *z80cg) setCmpBranchCC(r Reg, cc string) {
 
 // Native pairs allow a sign test without touching A or the operand.
 func (g *z80cg) tryWordSignZero(inst *Inst) bool {
-	if !isSignedOrdering(inst) || inst.SrcTy.Width() != 16 || !g.flagOnlyCmp(inst) {
+	if !isSignedOrdering(inst) || regWidth(inst.SrcTy) != 16 || !g.flagOnlyCmp(inst) {
 		return false
 	}
 	cv, ok := g.constVals[inst.Src[1]]
@@ -730,7 +730,7 @@ func (g *z80cg) normalizeSignedCmp(inst *Inst) {
 	if !isSignedOrdering(inst) {
 		return
 	}
-	if inst.SrcTy.Width() == 16 && g.branchOnlyCmp(inst) {
+	if regWidth(inst.SrcTy) == 16 && g.branchOnlyCmp(inst) {
 		g.setCmpBranchCC(inst.Dst, "signed")
 		return
 	}
@@ -902,7 +902,7 @@ func (g *z80cg) genCmp16(inst *Inst) {
 	lhs := g.loc(inst.Src[0])
 	rhs := g.loc(inst.Src[1])
 	if cv, ok := g.constVals[inst.Src[1]]; ok && cv == 0 && isSignedOrdering(inst) &&
-		inst.SrcTy.Width() == 16 && g.flagOnlyCmp(inst) && (isPairReg(lhs) || isIXY(lhs)) {
+		regWidth(inst.SrcTy) == 16 && g.flagOnlyCmp(inst) && (isPairReg(lhs) || isIXY(lhs)) {
 		hi := highByte(lhs)
 		if isIXY(lhs) {
 			g.emitf("    LD A, %s", hi)
@@ -1168,7 +1168,7 @@ func (g *z80cg) accumulatorLiveBesides(inst *Inst) bool {
 // bit 7 of A is S; on overflow the true sign is its complement; RLA moves it
 // into carry. LD, JP, CPL and RLA leave Z as SBC set it (<= and > need it).
 func (g *z80cg) signedCarryFromDifference(inst *Inst, hi string) bool {
-	if !isSignedOrdering(inst) || inst.SrcTy.Width() != 16 || g.branchOnlyCmp(inst) || g.accumulatorLiveBesides(inst) {
+	if !isSignedOrdering(inst) || regWidth(inst.SrcTy) != 16 || g.branchOnlyCmp(inst) || g.accumulatorLiveBesides(inst) {
 		return false
 	}
 	idx := g.trampIdx
@@ -1192,22 +1192,22 @@ func (g *z80cg) signedCarryFromDifference(inst *Inst, hi string) bool {
 // bytes: a register of at most 8 bits, or a constant whose stored value is in
 // 0..255 (a u16 constant 255 still is; 256 is not — CP takes its low byte).
 // computeDeadConsts shares this with genCmp through its own maps.
-func byteComparison(inst *Inst, info map[Reg]RegInfo, consts map[Reg]int64) bool {
+func byteComparison(inst *Inst, info map[Reg]RegInfo, consts map[Reg]int64, width func(Ty) int) bool {
 	if inst.SrcTy != nil {
-		return inst.SrcTy.Width() <= 8
+		return width(inst.SrcTy) <= 8
 	}
 	for _, r := range inst.Src {
 		ri, known := info[r]
 		if cv, constant := consts[r]; constant {
-			if known && ri.Ty != nil && ri.Ty.Width() > 0 && ri.Ty.Width() < 64 {
-				cv &= int64(1)<<ri.Ty.Width() - 1
+			if known && ri.Ty != nil && width(ri.Ty) > 0 && width(ri.Ty) < 64 {
+				cv &= int64(1)<<width(ri.Ty) - 1
 			}
 			if cv < 0 || cv > 0xFF {
 				return false
 			}
 			continue
 		}
-		if known && ri.Ty != nil && ri.Ty.Width() > 8 {
+		if known && ri.Ty != nil && width(ri.Ty) > 8 {
 			return false
 		}
 	}
@@ -1222,7 +1222,7 @@ func byteComparison(inst *Inst, info map[Reg]RegInfo, consts map[Reg]int64) bool
 // (Src[1] a constant 0..255) is compared with CP n whatever its home.
 func (g *z80cg) cmpBytePath(inst *Inst, lhs, rhs string) bool {
 	if g.wideComparisonOperand(inst, inst.Src[0]) || g.wideComparisonOperand(inst, inst.Src[1]) ||
-		!byteComparison(inst, g.regInfo, g.constVals) || isPairReg(lhs) {
+		!byteComparison(inst, g.regInfo, g.constVals, regWidth) || isPairReg(lhs) {
 		return false
 	}
 	cv, immediate := g.constVals[inst.Src[1]]
@@ -1232,10 +1232,10 @@ func (g *z80cg) cmpBytePath(inst *Inst, lhs, rhs string) bool {
 
 // wideComparisonOperand includes semantic widths for memory-backed u32 values.
 func (g *z80cg) wideComparisonOperand(inst *Inst, r Reg) bool {
-	if inst.SrcTy != nil && inst.SrcTy.Width() > 16 {
+	if inst.SrcTy != nil && regWidth(inst.SrcTy) > 16 {
 		return true
 	}
-	if info, ok := g.regInfo[r]; ok && info.Ty != nil && info.Ty.Width() > 16 {
+	if info, ok := g.regInfo[r]; ok && info.Ty != nil && regWidth(info.Ty) > 16 {
 		return true
 	}
 	return g.isDWord(r)
@@ -1250,14 +1250,14 @@ func (g *z80cg) genCmp32(inst *Inst) {
 	g.emit("    PUSH AF")
 	comparisonWidth := 32
 	if isSignedOrdering(inst) && inst.SrcTy != nil {
-		comparisonWidth = inst.SrcTy.Width()
+		comparisonWidth = regWidth(inst.SrcTy)
 	}
 	pushedBytes := 0
 	for _, r := range inst.Src {
 		loc := g.loc(r)
 		width := 32
 		if info, ok := g.regInfo[r]; ok && info.Ty != nil {
-			width = info.Ty.Width()
+			width = regWidth(info.Ty)
 		}
 		for i := 0; i < 4; i++ {
 			if isSignedOrdering(inst) && i*8 >= comparisonWidth {
@@ -1451,7 +1451,7 @@ func (g *z80cg) publishShiftCarry(inst *Inst) {
 // SCF / SBC A, b. The borrow of a − b − 1 is a ≤ b, so the predicate is C (≤)
 // or NC (>), materializable without branches. Z does not carry equality.
 func (g *z80cg) tryCarryUnsignedLeA(inst *Inst, rhs string) bool {
-	if isSignedOrdering(inst) || (inst.SrcTy != nil && inst.SrcTy.Width() > 8) {
+	if isSignedOrdering(inst) || (inst.SrcTy != nil && regWidth(inst.SrcTy) > 8) {
 		return false
 	}
 	cc := "C"

@@ -24,7 +24,7 @@ func (g *z80cg) scanAddCarryPattern(b *Block) {
 	}
 	add, cmp := b.Insts[len(b.Insts)-2], b.Insts[len(b.Insts)-1]
 	if cmp.Op != OpCmp || cmp.Dst != term.Cond || add.Op != OpAdd || add.Dst == NoReg ||
-		add.Ty == nil || add.Ty.Width() != 16 || len(add.Src) != 2 || len(cmp.Src) != 2 {
+		add.Ty == nil || regWidth(add.Ty) != 16 || len(add.Src) != 2 || len(cmp.Src) != 2 {
 		return
 	}
 	if _, ok := addCarryCond(cmp, add); !ok {

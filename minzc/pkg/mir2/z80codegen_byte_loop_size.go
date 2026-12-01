@@ -9,25 +9,25 @@ func (g *z80cg) genCompactByteLoop(x *Inst) {
 		g.genScanZero(x)
 	} else if x.Sym == scanZeroIntrinsic {
 		pairs := []string{"AF", "HL"}
-		if x.Ty != TyPtr {
+		if !IsPointer(x.Ty) {
 			pairs = append(pairs, "BC")
 		}
 		restore := g.saveByteLoopScratch(x, pairs...)
 		g.emitParallelCopy([]parallelCopy{{srcName: g.loc(x.Args[0]), dstName: "HL", ty: TyPtr}})
-		if x.Ty != TyPtr {
+		if !IsPointer(x.Ty) {
 			g.emit("    LD BC, 65535")
 		}
 		label := g.trampIdx
 		g.trampIdx++
 		g.emitf(".byte_scan_scalar_%d:", label)
-		if x.Ty != TyPtr {
+		if !IsPointer(x.Ty) {
 			g.emit("    INC BC")
 		}
 		g.emit("    LD A, (HL)")
 		g.emit("    INC HL")
 		g.emit("    OR A")
 		g.emitf("    JRS NZ, .byte_scan_scalar_%d", label)
-		if x.Ty == TyPtr {
+		if IsPointer(x.Ty) {
 			g.emit("    DEC HL")
 		} else {
 			g.emit("    LD H, B")

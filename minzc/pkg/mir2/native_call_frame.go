@@ -37,7 +37,7 @@ func (g *z80cg) beginNativeCallFrame(saved, pairs []string, results []parallelCo
 	id := fmt.Sprintf("f%d_b%d_cf%d", g.nativeFunctionIndex, g.nativeBlockIndex, len(*g.nativeCallFrameSink))
 	d := NativeCallFrameSnapshot{ID: id, Function: g.fn.Name, Block: g.fn.Blocks[g.nativeBlockIndex].Label, CallerSaved: append([]string{}, saved...), SnapshotPairs: append([]string{}, pairs...)}
 	for _, r := range results {
-		d.Results = append(d.Results, NativeCallFrameResult{r.srcName, r.dstName, r.ty.Width()})
+		d.Results = append(d.Results, NativeCallFrameResult{r.srcName, r.dstName, regWidth(r.ty)})
 	}
 	*g.nativeCallFrameSink = append(*g.nativeCallFrameSink, d)
 	g.nativeCallFrameActive = &(*g.nativeCallFrameSink)[len(*g.nativeCallFrameSink)-1]

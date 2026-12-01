@@ -466,8 +466,8 @@ func fixOrphanedTSMCStores(sb *strings.Builder, funcLabel string) {
 func (g *z80cg) genExt(inst *Inst) {
 	dst := g.loc(inst.Dst)
 	src := g.loc(inst.Src[0])
-	srcW := inst.SrcTy.Width()
-	dstW := inst.Ty.Width()
+	srcW := regWidth(inst.SrcTy)
+	dstW := regWidth(inst.Ty)
 	if (inst.SrcTy == TyBool || src == "F" || inst.Src[0] == g.pendingFlagReg) && (dstW == 1 || dstW == 8 || dstW == 16 || dstW == 24 || dstW == 32) {
 		if src == "F" || inst.Src[0] == g.pendingFlagReg {
 			// F carries a predicate, not a byte; materialize the full condition.
@@ -649,7 +649,7 @@ func (g *z80cg) genSext(inst *Inst) {
 // genSext owns the outer AF save, so both arithmetic flags and live A survive.
 func (g *z80cg) genSextValue(inst *Inst) {
 	dst, src := g.loc(inst.Dst), g.loc(inst.Src[0])
-	sw, dw := inst.SrcTy.Width(), inst.Ty.Width()
+	sw, dw := regWidth(inst.SrcTy), regWidth(inst.Ty)
 	if (sw != 8 && sw != 16 && sw != 24) || dw <= sw || dw > 32 {
 		g.err = fmt.Errorf("unsupported sign extension %s to %s", inst.SrcTy, inst.Ty)
 		return

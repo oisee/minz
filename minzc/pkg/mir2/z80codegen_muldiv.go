@@ -20,7 +20,7 @@ func (g *z80cg) genMul(inst *Inst) {
 	dst := g.loc(inst.Dst)
 	lhs := g.loc(inst.Src[0])
 
-	if inst.Ty.Width() >= 24 {
+	if regWidth(inst.Ty) >= 24 {
 		if inst.WideMul != nil && g.target.Has(FeatMLT|FeatWide24) {
 			g.genADLWideMulFull(inst)
 			return
@@ -28,7 +28,7 @@ func (g *z80cg) genMul(inst *Inst) {
 		g.genMul32(inst)
 		return
 	}
-	if inst.Ty.Width() > 8 {
+	if regWidth(inst.Ty) > 8 {
 		g.genMul16(inst)
 		return
 	}
@@ -320,10 +320,10 @@ func (g *z80cg) genMul16(inst *Inst) {
 	byteMultiplier := false
 	if _, lhsConst := g.constVals[inst.Src[0]]; !lhsConst {
 		if _, rhsConst := g.constVals[inst.Src[1]]; !rhsConst {
-			if g.provablyBelow256(inst.Src[1], inst.Ty.Width(), make(map[Reg]bool)) {
+			if g.provablyBelow256(inst.Src[1], regWidth(inst.Ty), make(map[Reg]bool)) {
 				byteMultiplier = true
 			} else if loc := g.loc(inst.Src[0]); loc != "HL" && loc != "H" && loc != "L" &&
-				g.provablyBelow256(inst.Src[0], inst.Ty.Width(), make(map[Reg]bool)) {
+				g.provablyBelow256(inst.Src[0], regWidth(inst.Ty), make(map[Reg]bool)) {
 				copy := *inst
 				copy.Src[0], copy.Src[1] = inst.Src[1], inst.Src[0]
 				inst = &copy
@@ -360,7 +360,7 @@ func (g *z80cg) genMul16(inst *Inst) {
 		}
 	}
 	loadSpilledOperand := func(reg Reg, spill, pair string) {
-		if info, ok := regInfo[reg]; ok && info.Ty != nil && info.Ty.Width() <= 8 {
+		if info, ok := regInfo[reg]; ok && info.Ty != nil && regWidth(info.Ty) <= 8 {
 			// Promoted byte operands retain one-byte spill slots. Loading a
 			// word would accidentally include the neighbouring spill value.
 			g.emit("    PUSH AF")
@@ -854,7 +854,7 @@ func (g *z80cg) mulAccumulate(inst *Inst) *Inst {
 		return nil
 	}
 	add := g.curBlock.Insts[g.curInstIdx+1]
-	if add.Op != OpAdd || add.Ty == nil || add.Ty.Width() != 16 || add.ClsHard || g.fusedExtSkipped(add) {
+	if add.Op != OpAdd || add.Ty == nil || regWidth(add.Ty) != 16 || add.ClsHard || g.fusedExtSkipped(add) {
 		return nil
 	}
 	acc := NoReg
@@ -1015,7 +1015,7 @@ func (g *z80cg) mulByteOperand(r Reg) bool {
 			return false
 		}
 	}
-	isU8 := func(t Ty) bool { return t != nil && t.Width() == 8 && !IsSigned(t) }
+	isU8 := func(t Ty) bool { return t != nil && regWidth(t) == 8 && !IsSigned(t) }
 	seen := map[Reg]bool{}
 	var proven func(Reg) bool
 	proven = func(a Reg) bool {
@@ -1049,7 +1049,7 @@ func (g *z80cg) mulByteOperand(r Reg) bool {
 // either operand is not a loadable unsigned byte, leaving genMul16's general
 // paths in charge.
 func (g *z80cg) genMul16Bytes(inst *Inst, pairLive func(string) bool) bool {
-	if inst.Ty == nil || inst.Ty.Width() != 16 || !g.mulByteOperand(inst.Src[0]) || !g.mulByteOperand(inst.Src[1]) {
+	if inst.Ty == nil || regWidth(inst.Ty) != 16 || !g.mulByteOperand(inst.Src[0]) || !g.mulByteOperand(inst.Src[1]) {
 		return false
 	}
 	// Z80N: one MUL D,E is cheaper than either Z80 form below.
@@ -1098,7 +1098,7 @@ func (g *z80cg) mul16QuarterSquareAdmissible(inst *Inst) bool {
 		if _, isConst := g.constVals[src]; isConst {
 			return false
 		}
-		if !g.provablyBelow256(src, inst.Ty.Width(), make(map[Reg]bool)) {
+		if !g.provablyBelow256(src, regWidth(inst.Ty), make(map[Reg]bool)) {
 			return false
 		}
 	}
@@ -1116,7 +1116,7 @@ func (g *z80cg) mul16QuarterSquareAdmissible(inst *Inst) bool {
 
 func (g *z80cg) genDivMod(inst *Inst) {
 	g.materializePendingFlag(inst)
-	w := inst.Ty.Width()
+	w := regWidth(inst.Ty)
 	defer g.saveWrittenScratch(inst)()
 
 	// Positive powers of two have cheap unsigned and signed implementations.
@@ -1479,11 +1479,11 @@ func (g *z80cg) nonNegative(r Reg, width int, seen map[Reg]bool) bool {
 	}
 	seen[r] = true
 	return g.provenForEveryDefinition(r,
-		func(p Param) bool { return p.Ty.Width() < width && !IsSigned(p.Ty) },
+		func(p Param) bool { return regWidth(p.Ty) < width && !IsSigned(p.Ty) },
 		func(i *Inst) bool {
 			switch i.Op {
 			case OpExt:
-				return i.SrcTy != nil && i.Ty != nil && i.SrcTy.Width() < i.Ty.Width() && i.SrcTy.Width() < width
+				return i.SrcTy != nil && i.Ty != nil && regWidth(i.SrcTy) < regWidth(i.Ty) && regWidth(i.SrcTy) < width
 			case OpConst:
 				return i.Imm >= 0 && i.Imm < (int64(1)<<(width-1))
 			case OpMove:
@@ -1509,14 +1509,14 @@ func (g *z80cg) provablyBelow256(r Reg, width int, seen map[Reg]bool) bool {
 	}
 	seen[r] = true
 	return g.provenForEveryDefinition(r,
-		func(p Param) bool { return p.Ty.Width() < width && !IsSigned(p.Ty) },
+		func(p Param) bool { return regWidth(p.Ty) < width && !IsSigned(p.Ty) },
 		func(i *Inst) bool {
 			switch i.Op {
 			case OpExt:
-				return i.SrcTy != nil && i.SrcTy.Width() <= 8
+				return i.SrcTy != nil && regWidth(i.SrcTy) <= 8
 			case OpSext:
 				// The extension is below 256 only when the byte's own sign bit is clear.
-				return i.SrcTy != nil && i.SrcTy.Width() <= 8 && g.nonNegative(i.Src[0], i.SrcTy.Width(), seen)
+				return i.SrcTy != nil && regWidth(i.SrcTy) <= 8 && g.nonNegative(i.Src[0], regWidth(i.SrcTy), seen)
 			case OpConst:
 				return i.Imm >= 0 && i.Imm < 256
 			case OpMove:
@@ -1524,14 +1524,14 @@ func (g *z80cg) provablyBelow256(r Reg, width int, seen map[Reg]bool) bool {
 			}
 			// Any other unsigned byte result: its value is 0..255 and a wider
 			// operation zero-extends it implicitly.
-			return i.Ty != nil && i.Ty.Width() == 8 && !IsSigned(i.Ty) && width > 8
+			return i.Ty != nil && regWidth(i.Ty) == 8 && !IsSigned(i.Ty) && width > 8
 		},
 		func(a Reg) bool { return g.provablyBelow256(a, width, seen) })
 }
 
 func (g *z80cg) genPow2DivMod(inst *Inst, k int64, signed bool) {
 	dst, lhs := g.loc(inst.Dst), g.loc(inst.Src[0])
-	w := inst.Ty.Width()
+	w := regWidth(inst.Ty)
 	wantMod := inst.Op == OpMod || inst.Op == OpSMod
 	if !signed && !wantMod && w <= 8 && !isSpill(dst) && !isIXY(dst) {
 		if isPairReg(lhs) {

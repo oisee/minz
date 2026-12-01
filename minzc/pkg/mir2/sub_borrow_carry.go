@@ -64,12 +64,12 @@ func (g *z80cg) publishSubBorrow(sub *Inst, start int) {
 	last := writers[n-1]
 	ok := false
 	switch {
-	case sub.Ty.Width() <= 8 && strings.HasPrefix(last, "SUB "):
+	case regWidth(sub.Ty) <= 8 && strings.HasPrefix(last, "SUB "):
 		ok = true
-	case sub.Ty.Width() <= 8 && last == "CCF" && n >= 3 &&
+	case regWidth(sub.Ty) <= 8 && last == "CCF" && n >= 3 &&
 		strings.HasPrefix(writers[n-2], "ADC A,") && writers[n-3] == "SCF":
 		ok = true
-	case sub.Ty.Width() == 16 && strings.HasPrefix(last, "SBC HL,") && n >= 2 &&
+	case regWidth(sub.Ty) == 16 && strings.HasPrefix(last, "SBC HL,") && n >= 2 &&
 		(writers[n-2] == "OR A" || writers[n-2] == "AND A"):
 		ok = true
 	}
@@ -90,7 +90,7 @@ func (g *z80cg) genSubCarryCmp(inst *Inst) {
 	}
 	r, b := g.loc(inst.Src[0]), g.loc(inst.Src[1])
 	cv, bConst := g.constVals[inst.Src[1]]
-	byteCmp := inst.SrcTy == nil || inst.SrcTy.Width() <= 8
+	byteCmp := inst.SrcTy == nil || regWidth(inst.SrcTy) <= 8
 	if byteCmp && g.holdsValue("A", r) && (bConst || (isSimpleReg(b) && b != "A" && b != "F" && !isPairReg(b))) {
 		g.materializePendingFlag(inst)
 		g.lastFlagsLhs, g.lastFlagsRhs = "", ""

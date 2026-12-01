@@ -26,9 +26,9 @@ package mir2
 // global (the same test the codegen's direct-store path applies).  With
 // ar == nil the value-location condition cannot be checked and nothing is
 // returned.
-func directStoreAddressConstants(f *Func, ar *AllocResult) map[Reg]bool {
+func directStoreAddressConstants(f *Func, ar *AllocResult, width func(Ty) int) map[Reg]bool {
 	out := map[Reg]bool{}
-	for r := range directStoreAddressValues(f, ar) {
+	for r := range directStoreAddressValues(f, ar, width) {
 		out[r] = true
 	}
 	if len(out) == 0 {
@@ -43,7 +43,7 @@ func directStoreAddressConstants(f *Func, ar *AllocResult) map[Reg]bool {
 func contestedDirectStores(f *Func, ar *AllocResult, costs map[Reg][]int, locs []PhysLoc) map[Reg]bool {
 	idx := locIndex(locs)
 	var out map[Reg]bool
-	for addr, value := range directStoreAddressValues(f, ar) {
+	for addr, value := range directStoreAddressValues(f, ar, typeWidth) {
 		cv := costs[value]
 		i, ok1 := idx[ar.Locs[addr]]
 		j, ok2 := idx[ar.Locs[value]]
@@ -60,7 +60,7 @@ func contestedDirectStores(f *Func, ar *AllocResult, costs map[Reg][]int, locs [
 
 // directStoreAddressValues maps each address directStoreAddressConstants
 // reports to the value its store writes.
-func directStoreAddressValues(f *Func, ar *AllocResult) map[Reg]Reg {
+func directStoreAddressValues(f *Func, ar *AllocResult, width func(Ty) int) map[Reg]Reg {
 	if f == nil || f.mod == nil || ar == nil {
 		return nil
 	}
@@ -105,7 +105,7 @@ func directStoreAddressValues(f *Func, ar *AllocResult) map[Reg]Reg {
 			if inst.Op == OpAddrOf && inst.Dst != NoReg {
 				local[inst.Dst] = inst
 			}
-			if inst.Op != OpStore || inst.Volatile || inst.Ty == nil || inst.Ty.Width() != 16 || len(inst.Src) < 2 {
+			if inst.Op != OpStore || inst.Volatile || inst.Ty == nil || width(inst.Ty) != 16 || len(inst.Src) < 2 {
 				continue
 			}
 			addr, value := inst.Src[0], inst.Src[1]

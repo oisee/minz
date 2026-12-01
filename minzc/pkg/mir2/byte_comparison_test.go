@@ -24,7 +24,7 @@ func TestByteComparisonOperandWidths(t *testing.T) {
 		{1, 1, TyI16, false}, // likewise
 	} {
 		inst := &Inst{Op: OpCmp, Dst: 9, Src: [2]Reg{tc.lhs, tc.rhs}, Ty: TyBool, SrcTy: tc.srcTy, Cond: CmpUlt}
-		if got := byteComparison(inst, info, consts); got != tc.want {
+		if got := byteComparison(inst, info, consts, regWidth); got != tc.want {
 			t.Errorf("cmp r%d, r%d (SrcTy %v): byte=%t, want %t", tc.lhs, tc.rhs, tc.srcTy, got, tc.want)
 		}
 	}

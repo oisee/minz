@@ -202,9 +202,10 @@ a spill and an address add must preserve. `ReprPtr24` is moved whole (PUSH/POP,
 `LD rr,(IX+d)`, 3-byte homes) and computed with 24-bit arithmetic (no `.S`);
 a `ReprWord` joining a `ReprPtr24` (an offset) is widened first
 (`emitADLExtendPair`); `ReprWide` takes the main+alternate pair paths.
-`NarrowADLPointerTypes` exists only because the emitter's paths are chosen
-by `Ty.Width()`: once those read the representation (`ReprPtr24` → the pair
-paths), the relabelling and its snapshot/restore can go (part 2).
+`NarrowADLPointerTypes` existed only because the emitter's paths were chosen
+by `Ty.Width()`; they now read the representation width (`regWidth`: every
+pointer is one pair), and the relabelling and its snapshot/restore are gone
+(part 2).
 
 ### The 37 `wide24()` uses in the emitter (plus its definition), by meaning
 
@@ -300,3 +301,47 @@ types take the main+alternate pair paths. Steps, each eZ80 byte-identical:
   `adlMarkNoWrap`): `.S` is decided by `addrMode`, which reads representations;
   the self-load drop is an encoding rule. Inline asm is never rewritten (#370's
   masking stays).
+
+### Status after part 2 (2026-12-01)
+
+- **Steps 1–2.** The emitter picks a value's path by width class through
+  `regWidth(ty)` (8 = byte register, 16 = one pair, wider = main+alternate
+  pair), which is 16 for every pointer; `z80ValueWidth` has the same pointer
+  case. In the files that hold `z80cg` methods, `Ty.Width()` uses fell from 154
+  to 8 (`PackBytePairs`, `byteLaneType`, `isZ80WideInt`, the module pointer
+  type check, and the two width helpers). `wide24()` is unchanged at 14 uses
+  plus its definition (groups S and I).
+- Helpers that the allocator and the emitter both call (`computeDeadConsts`,
+  `directStoreAddressValues`, `callArgumentAddressConstants`,
+  `cmpOperandIsWord`, `byteComparison`, `verifySignedWordOperands`) take the
+  width test as a parameter. The allocator passes `typeWidth`, the emitter
+  and the codegen-time remat repair pass `regWidth`. Each side keeps what it
+  saw before: the allocator ran on 24-bit types and the emitter on relabelled
+  ones. Making the allocator use `regWidth` too is a follow-up that changes
+  output: it was measured at 6 corpus files better by 1 byte
+  (`LD (nn),HL` for `LD (nn),DE`) and 12 more files changed, some worse
+  (extra `PUSH IY`), so it needs its own measurement.
+- Byte-loop codegen asks `IsPointer` instead of comparing with `TyPtr`.
+- Sites were found by tracing every `Width()` call on a 24-bit pointer type
+  during emission, over the corpus, the player, the large program, the C
+  benchmark, the eZ80 assert sweep and fuzz seeds. Type identity comparisons
+  were checked by grep.
+- **Assert judging (plan item 4).** With 24-bit contract types,
+  `AssertValueMatches` masks a pointer result to 24 bits instead of 16.
+  `readEZ80Return` already read 24 bits, so a result with a non-zero bank
+  could only fail before. The eZ80 sweep gives the same verdicts as main.
+- **Step 3.** `NarrowADLPointerTypes` and `SnapshotADLPointerTypes` are deleted.
+  `LowerADLConversions` runs once, after the last MIR rewrite and before
+  allocation, so no trial emission has to undo it. One eZ80 product changed:
+  `examples/c89/func_ptr.c`, where a function-pointer copy coalesces and the
+  image goes from 171 to 166 bytes. The 61 products that changed when the
+  relabelling was simply skipped are now 0.
+- **Step 6.** For module functions, `adlCallUses` and `adlReturnUses` take
+  parameter and return widths from the representations (`adlSignatures`).
+  Register homes and clobbers still come from the header text. A function
+  outside the module falls back to its type names. No measured product
+  changed.
+- Left: items 4, 5, 7 and 8 of the part 2 plan (representations recorded at
+  HIR→MIR lowering, widened words as MIR conversions, `pairs24()` as value
+  queries, the target asked by `affinePointerProfitable`, the inliner and the
+  splitter), and the allocator follow-up above.

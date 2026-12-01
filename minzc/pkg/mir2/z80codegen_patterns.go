@@ -75,7 +75,7 @@ func (g *z80cg) scanLUTPatterns(b *Block) {
 	chains := make(map[Reg][3]Reg)
 	for _, inst := range b.Insts {
 		// Looking for: dst = Load(ptr, u8)
-		if inst.Volatile || inst.Op != OpLoad || inst.Ty.Width() != 8 || inst.Dst == NoReg {
+		if inst.Volatile || inst.Op != OpLoad || regWidth(inst.Ty) != 8 || inst.Dst == NoReg {
 			continue
 		}
 		ptrReg := inst.Src[0]
@@ -103,7 +103,7 @@ func (g *z80cg) scanLUTPatterns(b *Block) {
 		if !ok || extInst.Op != OpExt {
 			continue
 		}
-		if extInst.SrcTy == nil || extInst.SrcTy.Width() != 8 || extInst.Ty.Width() != 16 {
+		if extInst.SrcTy == nil || regWidth(extInst.SrcTy) != 8 || regWidth(extInst.Ty) != 16 {
 			continue
 		}
 		src8Reg := extInst.Src[0]
@@ -248,7 +248,7 @@ func (g *z80cg) scanBitStorePatterns(b *Block) {
 	}
 
 	for _, inst := range b.Insts {
-		if inst.Volatile || inst.Op != OpStore || (inst.Ty.Width() != 8 && inst.Ty.Width() != 16) {
+		if inst.Volatile || inst.Op != OpStore || (regWidth(inst.Ty) != 8 && regWidth(inst.Ty) != 16) {
 			continue
 		}
 		valReg := inst.Src[1]
@@ -262,9 +262,9 @@ func (g *z80cg) scanBitStorePatterns(b *Block) {
 
 		var loadReg Reg = NoReg
 		var mask byte
-		width := inst.Ty.Width()
+		width := regWidth(inst.Ty)
 		for _, src := range valInst.Src {
-			if def, ok := defInst[src]; ok && !def.Volatile && def.Op == OpLoad && def.Ty.Width() == width && def.Src[0] == inst.Src[0] {
+			if def, ok := defInst[src]; ok && !def.Volatile && def.Op == OpLoad && regWidth(def.Ty) == width && def.Src[0] == inst.Src[0] {
 				loadReg = src
 			} else if def, ok := defInst[src]; ok && def.Op == OpConst {
 				mask = byte(def.Imm)
@@ -275,7 +275,7 @@ func (g *z80cg) scanBitStorePatterns(b *Block) {
 				continue
 			}
 			loadReg = valInst.Src[0]
-			if def, ok := defInst[loadReg]; !ok || def.Volatile || def.Op != OpLoad || def.Ty.Width() != width || def.Src[0] != inst.Src[0] || useCount[loadReg] != 1 {
+			if def, ok := defInst[loadReg]; !ok || def.Volatile || def.Op != OpLoad || regWidth(def.Ty) != width || def.Src[0] != inst.Src[0] || useCount[loadReg] != 1 {
 				continue
 			}
 		}
@@ -445,7 +445,7 @@ func (g *z80cg) scanBitCmpPatterns(b *Block) {
 			pat.bit = totalBit % 8
 			pat.byteOffset = totalBit / 8
 			baseReg := testInst.Src[0]
-			if loadInst, ok := defInst[baseReg]; ok && !loadInst.Volatile && loadInst.Op == OpLoad && (loadInst.Ty.Width() == 8 || loadInst.Ty.Width() == 16) && useCount[baseReg] == 1 {
+			if loadInst, ok := defInst[baseReg]; ok && !loadInst.Volatile && loadInst.Op == OpLoad && (regWidth(loadInst.Ty) == 8 || regWidth(loadInst.Ty) == 16) && useCount[baseReg] == 1 {
 				pat.ptrReg = loadInst.Src[0]
 				pat.useMem = true
 				skipRegs = []Reg{baseReg, testReg}
@@ -485,7 +485,7 @@ func (g *z80cg) scanBitCmpPatterns(b *Block) {
 					pat.bit = totalBit % 8
 					pat.byteOffset = totalBit / 8
 					baseReg := shrInst.Src[0]
-					if loadInst, ok := defInst[baseReg]; ok && !loadInst.Volatile && loadInst.Op == OpLoad && (loadInst.Ty.Width() == 8 || loadInst.Ty.Width() == 16) && useCount[baseReg] == 1 {
+					if loadInst, ok := defInst[baseReg]; ok && !loadInst.Volatile && loadInst.Op == OpLoad && (regWidth(loadInst.Ty) == 8 || regWidth(loadInst.Ty) == 16) && useCount[baseReg] == 1 {
 						pat.ptrReg = loadInst.Src[0]
 						pat.useMem = true
 						skipRegs = []Reg{baseReg, otherReg, testReg}
@@ -516,7 +516,7 @@ func (g *z80cg) scanBitCmpPatterns(b *Block) {
 			totalBit := bits.TrailingZeros16(maskConst)
 			pat.bit = totalBit % 8
 			pat.byteOffset = totalBit / 8
-			if loadInst, ok := defInst[otherReg]; ok && !loadInst.Volatile && loadInst.Op == OpLoad && (loadInst.Ty.Width() == 8 || loadInst.Ty.Width() == 16) && useCount[otherReg] == 1 {
+			if loadInst, ok := defInst[otherReg]; ok && !loadInst.Volatile && loadInst.Op == OpLoad && (regWidth(loadInst.Ty) == 8 || regWidth(loadInst.Ty) == 16) && useCount[otherReg] == 1 {
 				pat.ptrReg = loadInst.Src[0]
 				pat.useMem = true
 				skipRegs = []Reg{otherReg, testReg}
@@ -817,7 +817,7 @@ func (g *z80cg) scanGlobalFieldPatterns(b *Block) {
 	//      If an intermediate is shared (e.g., base ptr reused for multiple fields),
 	//      we must not skip it or the other consumer will see a dead register.
 	for _, inst := range b.Insts {
-		if inst.Op == OpLoad && inst.Ty.Width() == 8 && inst.Dst != NoReg {
+		if inst.Op == OpLoad && regWidth(inst.Ty) == 8 && inst.Dst != NoReg {
 			if g.bitCmpSkip[inst.Dst] {
 				continue
 			} // BIT (HL) still needs its pointer materialized
@@ -888,7 +888,7 @@ func (g *z80cg) scanGlobalFieldPatterns(b *Block) {
 		return ok
 	}
 	for _, inst := range b.Insts {
-		if inst.Op != OpStore || inst.Ty.Width() != 8 || fusedBitStore(inst) {
+		if inst.Op != OpStore || regWidth(inst.Ty) != 8 || fusedBitStore(inst) {
 			continue
 		}
 		addrReg := inst.Src[0]
@@ -965,7 +965,7 @@ func (g *z80cg) scanGlobalFieldPatterns(b *Block) {
 	// Both the base and derived address must have one use across the entire
 	// function; otherwise skipping their materialization would lose a live pointer.
 	for _, inst := range b.Insts {
-		if inst.Op != OpLoad || inst.Ty.Width() != 16 || inst.Dst == NoReg || g.bitCmpSkip[inst.Dst] {
+		if inst.Op != OpLoad || regWidth(inst.Ty) != 16 || inst.Dst == NoReg || g.bitCmpSkip[inst.Dst] {
 			continue
 		}
 		dst := g.ar.Loc(inst.Dst).Name
@@ -1018,7 +1018,7 @@ func (g *z80cg) scanGlobalFieldPatterns(b *Block) {
 		}
 		info, eligible := g.globalFieldStore[inst.Src[0]]
 		value := g.ar.Loc(inst.Src[1]).Name
-		if inst.Op != OpStore || inst.Ty.Width() != 8 || !eligible || value == "H" || value == "L" || value == "HL" {
+		if inst.Op != OpStore || regWidth(inst.Ty) != 8 || !eligible || value == "H" || value == "L" || value == "HL" {
 			flushChain()
 			continue
 		}
@@ -1037,7 +1037,7 @@ func (g *z80cg) scanGlobalFieldPatterns(b *Block) {
 	// Enables LD (sym),HL (16T) or adjacent single-use LD (sym),DE/BC
 	// (20T). The latter suppresses AddrOf without changing any register or flags.
 	for i, inst := range b.Insts {
-		if inst.Op != OpStore || inst.Ty.Width() != 16 || fusedBitStore(inst) {
+		if inst.Op != OpStore || regWidth(inst.Ty) != 16 || fusedBitStore(inst) {
 			continue
 		}
 		addrReg := inst.Src[0]
@@ -1076,7 +1076,7 @@ func (g *z80cg) scanGlobalFieldPatterns(b *Block) {
 	// Only fires when addrReg is used solely by this load (useCount==1) so we
 	// can safely skip the AddrOf instruction (suppress LD HL,sym).
 	for _, inst := range b.Insts {
-		if inst.Op != OpLoad || inst.Ty.Width() != 16 || inst.Dst == NoReg || g.bitCmpSkip[inst.Dst] {
+		if inst.Op != OpLoad || regWidth(inst.Ty) != 16 || inst.Dst == NoReg || g.bitCmpSkip[inst.Dst] {
 			continue
 		}
 		dst := g.ar.Loc(inst.Dst).Name
@@ -1255,7 +1255,7 @@ func (g *z80cg) scanShiftCarryPattern(b *Block) {
 			}
 		}
 	}
-	if base == NoReg || bit < 0 || td.inst.Op == OpAnd && (td.inst.Ty == nil || bit >= td.inst.Ty.Width()) {
+	if base == NoReg || bit < 0 || td.inst.Op == OpAnd && (td.inst.Ty == nil || bit >= regWidth(td.inst.Ty)) {
 		return
 	}
 	// Identity includes the reaching definition, since preallocation coalescing
@@ -1271,12 +1271,12 @@ func (g *z80cg) scanShiftCarryPattern(b *Block) {
 				return valueID{r, -1}
 			}
 			i := d.inst
-			if i.Ty == nil || bit >= i.Ty.Width() {
+			if i.Ty == nil || bit >= regWidth(i.Ty) {
 				return valueID{r, d.index}
 			}
 			copy := i.Op == OpMove
 			if i.Op == OpTrunc || i.Op == OpExt {
-				copy = i.SrcTy != nil && bit < i.SrcTy.Width()
+				copy = i.SrcTy != nil && bit < regWidth(i.SrcTy)
 			}
 			if !copy {
 				return valueID{r, d.index}
@@ -1290,7 +1290,7 @@ func (g *z80cg) scanShiftCarryPattern(b *Block) {
 		if shift.Op != OpShl && shift.Op != OpShr || shift.Ty == nil {
 			continue
 		}
-		w := shift.Ty.Width()
+		w := regWidth(shift.Ty)
 		if w != 8 && w != 16 || shift.Op == OpShl && bit != w-1 || shift.Op == OpShr && bit != 0 {
 			continue
 		}
@@ -1319,7 +1319,7 @@ func (g *z80cg) scanShiftCarryPattern(b *Block) {
 			}
 			// The byte trunc/move in a narrowed low-bit predicate is an LD. It
 			// neither modifies carry nor delays reading a source beyond allocation.
-			if (i.Op == OpMove || i.Op == OpTrunc) && i.Ty != nil && i.Ty.Width() <= 16 && g.regInfo[i.Src[0]].Ty != nil && g.regInfo[i.Src[0]].Ty.Width() <= 16 && g.loc(i.Dst) != "F" && g.loc(i.Src[0]) != "F" && !isSpill(g.loc(i.Dst)) && !isSpill(g.loc(i.Src[0])) && !isIXYReg(g.loc(i.Dst)) && !isIXYReg(g.loc(i.Src[0])) {
+			if (i.Op == OpMove || i.Op == OpTrunc) && i.Ty != nil && regWidth(i.Ty) <= 16 && g.regInfo[i.Src[0]].Ty != nil && regWidth(g.regInfo[i.Src[0]].Ty) <= 16 && g.loc(i.Dst) != "F" && g.loc(i.Src[0]) != "F" && !isSpill(g.loc(i.Dst)) && !isSpill(g.loc(i.Src[0])) && !isIXYReg(g.loc(i.Dst)) && !isIXYReg(g.loc(i.Src[0])) {
 				continue
 			}
 			legal = false
@@ -1339,7 +1339,7 @@ func (g *z80cg) scanShiftCarryPattern(b *Block) {
 				break
 			}
 			i := d.inst
-			copy := i.Op == OpMove || (i.Op == OpTrunc || i.Op == OpExt) && i.SrcTy != nil && bit < i.SrcTy.Width()
+			copy := i.Op == OpMove || (i.Op == OpTrunc || i.Op == OpExt) && i.SrcTy != nil && bit < regWidth(i.SrcTy)
 			if !copy {
 				break
 			}
