@@ -166,6 +166,7 @@
     "TestEZ80PtrAddConstantFoldWraps",
     "TestEZ80NoWrapFoldRefusedWhenIndexWraps",
     "TestEZ80NoWrapFoldMadeWithProof",
+    "TestFoldedAddIsNotFusedIntoWideningByteAdd",
     "TestEZ80ADLWordAccess",
     "TestEZ80ADLWordFlagsAndExtensions",
     "TestEZ80AssertModeRunsInProcess",
