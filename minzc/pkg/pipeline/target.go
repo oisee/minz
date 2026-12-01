@@ -35,6 +35,15 @@ func (o Options) target() *mir2.Target {
 	return mir2.TargetZ80
 }
 
+// wide24 reports whether the compile targets 24-bit pairs and pointers (the
+// eZ80 in ADL mode, ADR 0054): pointer-type repair and verification, the
+// 16-bit relabelling before emission, and the ADL emitter mode.
+func (o Options) wide24() bool { return o.target().Has(mir2.FeatWide24) }
+
+// z80Backend reports whether the compile uses the Z80 emitter at 16 bits
+// (Z80 or Z80N), as opposed to another backend ("c", ...) or the eZ80.
+func (o Options) z80Backend() bool { return o.Backend == "" || o.Backend == "z80" }
+
 // asmTarget is the pipeline.Assemble target of a Z80-family product.
 func (o Options) asmTarget() string {
 	if o.z80n {
@@ -67,6 +76,9 @@ func newZ80Assembler(z80n bool) *z80asm.Assembler {
 
 // target is the processor description the product was compiled for.
 func (s Steps) target() *mir2.Target {
+	if s.tgt != nil {
+		return s.tgt
+	}
 	if s.z80n {
 		return mir2.TargetZ80N
 	}

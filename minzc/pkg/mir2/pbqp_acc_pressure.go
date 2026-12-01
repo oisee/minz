@@ -32,7 +32,7 @@ func applyAccumulatorPressureCosts(f *Func, lr *LivenessResult, states map[Reg]*
 	pressure := accumulatorPressure(f, lr)
 	if weights := loopWeightsFor(f, ct); weights != nil {
 		perUse := 8
-		if z, ok := ct.(Z80CostTable); ok && z.AccPressurePerUse > 0 {
+		if z, ok := AllocKnobs(ct); ok && z.AccPressurePerUse > 0 {
 			perUse = z.AccPressurePerUse
 		}
 		pressure = accumulatorPressureWith(f, lr, func(b *Block) int { return weights[b.Label] }, perUse, accLiveThrough)

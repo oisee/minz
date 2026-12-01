@@ -21,7 +21,7 @@ func (g *z80cg) genMul(inst *Inst) {
 	lhs := g.loc(inst.Src[0])
 
 	if inst.Ty.Width() >= 24 {
-		if g.adl && inst.WideMul != nil {
+		if inst.WideMul != nil && g.target.Has(FeatMLT|FeatWide24) {
 			g.genADLWideMulFull(inst)
 			return
 		}
@@ -214,7 +214,7 @@ func (g *z80cg) genMul(inst *Inst) {
 			{srcName: g.loc(inst.Src[1]), dstName: "B", ty: TyU8},
 		})
 	}
-	if g.adl {
+	if g.target.Has(FeatMLT) {
 		// eZ80: B*C in hardware; the low byte of the product is a*b mod 256.
 		g.emit("    LD C, A")
 		g.emit("    MLT BC")
@@ -267,7 +267,7 @@ func (g *z80cg) genMul(inst *Inst) {
 // layout of research/c89-benchmark/fusion/hand-asm/fusion_dot_product.a80.
 func (g *z80cg) genMul16(inst *Inst) {
 	// eZ80 ADL: widening multiplies (adl_wide_mul.go, z80codegen_mlt_wide.go).
-	if g.adl && inst.WideMul != nil {
+	if inst.WideMul != nil && g.target.Has(FeatMLT|FeatWide24) {
 		g.genADLWideMul(inst)
 		return
 	}
@@ -283,7 +283,7 @@ func (g *z80cg) genMul16(inst *Inst) {
 		return false
 	}
 	// eZ80 ADL: hardware MLT (z80codegen_mlt.go).
-	if g.adl && g.genMul16MLT(inst, pairLive) {
+	if g.target.Has(FeatMLT) && g.genMul16MLT(inst, pairLive) {
 		return
 	}
 	// Two unsigned byte operands (NarrowWideningByteMul) need no widening.
@@ -300,7 +300,7 @@ func (g *z80cg) genMul16(inst *Inst) {
 	// strength reduction below reads it; on the left it reached the
 	// 16-iteration loop unless the other operand happened to sit in HL.
 	// ADL only, so the Z80 output stays as it was.
-	if _, lhsConstant := g.constVals[inst.Src[0]]; g.adl && lhsConstant {
+	if _, lhsConstant := g.constVals[inst.Src[0]]; g.wide24() && lhsConstant {
 		if _, c := g.constVals[inst.Src[1]]; !c {
 			copy := *inst
 			copy.Src[0], copy.Src[1] = inst.Src[1], inst.Src[0]
@@ -770,7 +770,7 @@ func (g *z80cg) genMul16QuarterSquare(inst *Inst, pairLive func(string) bool) {
 		g.stageMulBytes(inst.Src[0], inst.Src[1], "C")
 
 		posLbl := fmt.Sprintf(".%s_qsq_%d_pos", sanitizeIdent(g.fn.Name), int(inst.Dst))
-		if g.adl {
+		if g.wide24() {
 			g.genMul16QuarterSquareADL(posLbl)
 			return
 		}
@@ -1780,7 +1780,7 @@ func (g *z80cg) saveWrittenScratch(inst *Inst) func() {
 	}
 	return func() {
 		g.sb = outer
-		writes := scratchSequenceWrites(body.String(), g.adl)
+		writes := scratchSequenceWrites(body.String(), g.wide24())
 		// A primary word store temporarily advances HL and restores it itself.
 		// Counting both INC and DEC as lasting writes would add a redundant
 		// PUSH/POP around every store through a loop-carried pointer.

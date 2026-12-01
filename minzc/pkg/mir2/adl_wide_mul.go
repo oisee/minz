@@ -443,18 +443,27 @@ func countRegUsesExcept(f *Func, skip map[*Inst]bool) map[Reg]int {
 // Z80 cost scale of the table).
 const ADLWideMulClobberCost = 21
 
+// mltStagedMul reports a word multiply the eZ80 emitter computes with MLT
+// through emitByteProduct (genMul16MLT): a 16-bit OpMul with no WideMul mark.
+func mltStagedMul(in *Inst) bool {
+	return in.Op == OpMul && in.WideMul == nil && in.Ty != nil && in.Ty.Width() == 16
+}
+
 // applyADLWideMulClobberCosts nudges values live across the instructions
 // marked by RecognizeADLWideMul away from the registers their code writes
 // (A, DE, HL; BC for 16 x 16), so the allocator weighs the emitter's saves.
-// Only functions with marked instructions (eZ80 ADL) are affected.
-func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc, weights map[string]int) {
+// Only functions with marked instructions (eZ80 ADL) are affected. stage is
+// the price of one save/restore; plainMul (the target-cost experiment) also
+// counts the word multiplies the emitter stages through MLT with
+// emitByteProduct, which saves A, DE, HL and BC when live across it.
+func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*regState, locs []PhysLoc, weights map[string]int, stage int, plainMul bool) {
 	if lr == nil {
 		return
 	}
 	marked := false
 	for _, b := range f.Blocks {
 		for _, in := range b.Insts {
-			if in.WideMul != nil {
+			if in.WideMul != nil || plainMul && mltStagedMul(in) {
 				marked = true
 			}
 		}
@@ -482,9 +491,9 @@ func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*re
 			for _, r := range in.ExtraRets {
 				live.Remove(r)
 			}
-			if in.WideMul != nil {
+			if in.WideMul != nil || plainMul && mltStagedMul(in) {
 				names := map[string]bool{"A": true, "D": true, "E": true, "H": true, "L": true, "DE": true, "HL": true}
-				if in.Op == OpMul && !in.WideMul.Acc24 && !in.WideMul.Full && in.Src[1] != NoReg && info[in.Src[1]].Ty != nil && info[in.Src[1]].Ty.Width() == 16 {
+				if in.WideMul == nil || in.Op == OpMul && !in.WideMul.Acc24 && !in.WideMul.Full && in.Src[1] != NoReg && info[in.Src[1]].Ty != nil && info[in.Src[1]].Ty.Width() == 16 {
 					names["B"], names["C"], names["BC"] = true, true, true
 				}
 				live.Each(func(r Reg) {
@@ -494,7 +503,7 @@ func applyADLWideMulClobberCosts(f *Func, lr *LivenessResult, states map[Reg]*re
 					}
 					for i, loc := range locs {
 						if loc.Kind == LocReg && names[loc.Name] && st.costs[i] < InfCost {
-							st.costs[i] = min(st.costs[i]+ADLWideMulClobberCost*bw, InfCost-1)
+							st.costs[i] = min(st.costs[i]+stage*bw, InfCost-1)
 						}
 					}
 				})

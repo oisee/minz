@@ -42,6 +42,8 @@ type Steps struct {
 	// z80n records that the product targets the Z80N (ADR 0056): its text
 	// assembles and runs only with the Z80N extensions enabled.
 	z80n bool
+	// tgt is the processor description the product was compiled for.
+	tgt *mir2.Target
 
 	VariantDecisions []VariantDecision
 	VariantSearch    VariantSearchStats
@@ -211,6 +213,13 @@ type Options struct {
 	// Spectrum Next: Z80 plus the Z80N instructions, ADR 0056), "ez80".
 	// When "ez80", the pipeline generates eZ80 ADL assembly instead of Z80.
 	Backend string
+	// TargetAllocCosts makes the speed-profile allocator price memory homes,
+	// pair copies, call-site saves and multiply staging in the target's own
+	// cycles (only the eZ80 has them). By default only multiply staging is
+	// (Target.AllocCostParts): the other parts made the large eZ80
+	// benchmark program slower in ADR 0056 stage B (MZ_W51_TCOST=15 is the
+	// same switch).
+	TargetAllocCosts bool
 	// EZ80Bare selects the bare eZ80 output shape (flat image at EZ80Origin,
 	// main called once, exit through OUT ($00),A) instead of an Agon MOS
 	// executable. Only meaningful with Backend "ez80".
@@ -255,10 +264,10 @@ func CompileHIRSteps(hm *hir.Module, opts ...Options) (Steps, error) {
 		opts = []Options{DefaultOptions()}
 	}
 	opts = normalizeTarget(opts)
-	if opts[0].Backend == "ez80" && hm.PointerBits == 24 {
+	if opts[0].wide24() && hm.PointerBits == opts[0].target().PointerBits {
 		hm.NarrowAddressOffsets = true // ADR 0054: 16-bit offsets, widened at the pointer add
 	}
-	if opts[0].AssertMode == "ez80" && opts[0].Backend != "ez80" {
+	if opts[0].AssertMode == "ez80" && opts[0].target().CPU != "ez80" {
 		return Steps{}, fmt.Errorf("eZ80 assertions (--asserts-force ez80) need the eZ80 backend (-b ez80)")
 	}
 	if !opts[0].unrollDecided {
@@ -440,13 +449,13 @@ func compileMIRSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[string]
 	}
 	if !opt.SkipZ80Emission || NeedsZ80Asserts(hm, opt.AssertMode) {
 		// Z80 binary assertion checks (skip for eZ80 — different encoding).
-		if opt.Backend != "ez80" && opt.AssertMode != "mir2" && opt.AssertMode != "none" && opt.AssertMode != "wasm" {
+		if opt.target().CPU != "ez80" && opt.AssertMode != "mir2" && opt.AssertMode != "none" && opt.AssertMode != "wasm" {
 			if err := RunAssertsZ80Target(hm, m, s.Allocation, s.Assembly, opt.target()); err != nil {
 				return s, err
 			}
 		}
 		// eZ80 ADL assertion checks: only when forced (--asserts-force ez80).
-		if opt.Backend == "ez80" && opt.AssertMode == "ez80" {
+		if opt.target().CPU == "ez80" && opt.AssertMode == "ez80" {
 			if err := RunAssertsEZ80(hm, m, s.Allocation, s.ez80Body); err != nil {
 				return s, err
 			}
@@ -475,6 +484,7 @@ func compileMIRSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[string]
 func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[string]hir.SplitResult, m *mir2.Module) (Steps, error) {
 	initialSteps := s
 	s.z80n = opt.z80n
+	s.tgt = opt.target()
 	inlineStats := &mir2.SingleCallInlineStats{DisableExportCopies: opt.disableExportCopies || opt.Backend != "" && opt.Backend != "z80" || opt.SkipZ80Emission}
 	inlineStats.InlinedCallers = opt.variantInlinedCallers
 	inlineStats.KeepCallers = map[string]bool{}
@@ -486,7 +496,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	// more as a CALL than as code; pointer operations are fine in ADL. Before
 	// the per-function passes, so the inlined copies are optimised in place.
 	// Not under --Osize, and not on Z80 (see InlineSmall).
-	if opt.Backend == "ez80" && !opt.OptSize && !opt.DisableSmallInline {
+	if opt.target().Applies(mir2.PolicySmallInline) && !opt.OptSize && !opt.DisableSmallInline {
 		mir2.InlineSmall(m, 5, 12, 48, true, inlineStats.KeepCallers, opt.variantInlinedCallers)
 	}
 	for _, f := range m.Funcs {
@@ -601,7 +611,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		if mir2.FuseByteAbsDiffCFG(f) {
 			tr.FuseAbsDiff++
 		}
-		if (opt.Backend == "" || opt.Backend == "z80" || opt.Backend == "ez80") && opt.Runtime == "" && !opt.CPMApplicationEntry && !opt.ZXApplicationEntry {
+		if (opt.z80Backend() || opt.wide24()) && opt.Runtime == "" && !opt.CPMApplicationEntry && !opt.ZXApplicationEntry {
 			tr.PtrThreading += mir2.RecognizeByteLoops(f)
 		}
 		n := mir2.StrengthReduceCountedPointersWithOptions(f, mir2.PointerWalkOptions{DisableAffine: opt.disableAffinePointers || variantFor(opt, f.Name).IndexedPointers})
@@ -674,7 +684,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	m.RenumberRegs()
 	// eZ80 ADL: pointer-typed addresses and typed pointer adds before the
 	// allocator chooses homes (ADR 0054 §2).
-	if opt.Backend == "ez80" {
+	if opt.wide24() {
 		if err := mir2.RepairADLPointerTypes(m); err != nil {
 			return s, err
 		}
@@ -722,7 +732,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	// spilled invariant is stored once, not on every iteration.
 	// MZ_W46_Z80=1 applies it to the Z80 speed profile too, to measure
 	// whether it pays there (it is not enabled for Z80).
-	if (opt.Backend == "ez80" || (opt.Backend == "" || opt.Backend == "z80") && w39Int("MZ_W46_Z80", 0) != 0) && !opt.OptSize && w39Int("MZ_W46_INV", 1) != 0 {
+	if (opt.target().Applies(mir2.PolicyInvariantParams) || opt.z80Backend() && w39Int("MZ_W46_Z80", 0) != 0) && !opt.OptSize && w39Int("MZ_W46_INV", 1) != 0 {
 		for _, f := range m.Funcs {
 			mir2.EliminateInvariantBlockParams(f)
 		}
@@ -732,7 +742,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	}
 	// eZ80 ADL speed: share index arithmetic across blocks and address
 	// adjacent elements from one scaled index (adl_index_share.go).
-	if opt.Backend == "ez80" && !opt.OptSize && w39Int("MZ_W46_IDX", 1) != 0 {
+	if opt.wide24() && !opt.OptSize && w39Int("MZ_W46_IDX", 1) != 0 {
 		for _, f := range m.Funcs {
 			mir2.ShareADLIndexArithmetic(f, w39Int("MZ_W46_IDX", 1) == 1)
 		}
@@ -743,7 +753,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	// eZ80 ADL: widening multiplies whose product is shifted and truncated
 	// become MLT forms (adl_wide_mul.go). The last MIR rewrite before
 	// allocation: no other pass sees the marked instructions.
-	if opt.Backend == "ez80" {
+	if opt.wide24() && opt.target().Has(mir2.FeatMLT) {
 		for _, f := range m.Funcs {
 			mir2.RecognizeADLWideMul(f)
 		}
@@ -763,12 +773,12 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		for _, f := range funcs {
 			lr := mir2.ComputeLiveness(f)
 			allocationCost := allocationTable(opt, ct, f.Name)
-			if z, ok := allocationCost.(mir2.Z80CostTable); ok && calls != nil {
+			if z, ok := mir2.AllocKnobs(allocationCost); ok && calls != nil {
 				z.Calls = calls
 				allocationCost = z
 			}
 			var ar *mir2.AllocResult
-			if z, ok := allocationCost.(mir2.Z80CostTable); ok && final && spillRewriteEnabled(opt) {
+			if z, ok := mir2.AllocKnobs(allocationCost); ok && final && spillRewriteEnabled(opt) {
 				var st mir2.SpillRewriteStats
 				ar, st = mir2.AllocateWithSpillRewrite(m, f, z, w39Int("MZ_W39_SPILLROUNDS", 8))
 				if st.Err != nil && spillErr == nil {
@@ -818,7 +828,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		if err != nil {
 			return s, err
 		}
-		if opt.Backend == "ez80" {
+		if opt.wide24() {
 			if err := mir2.VerifyADLPointers(m, combined); err != nil {
 				return s, err
 			}
@@ -833,7 +843,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			FullABI:                   fullABI,
 			OptimizeForSize:           opt.OptSize,
 			FunctionOptions:           variantCodegenOptions(opt),
-			CalledMain:                opt.Backend == "ez80" || opt.CPMApplicationEntry || opt.Runtime == mir2.Z80RuntimeAgonZ80,
+			CalledMain:                opt.wide24() || opt.CPMApplicationEntry || opt.Runtime == mir2.Z80RuntimeAgonZ80,
 			CPMApplicationEntry:       opt.CPMApplicationEntry,
 			ZXApplicationEntry:        opt.ZXApplicationEntry,
 			Runtime:                   opt.Runtime,
@@ -843,7 +853,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			NoExactClobbers:           opt.NoExactClobbers,
 			DisableLoopRotation:       s.DisableLoopRotation,
 			ValidationLog:             validationLog,
-			ADL:                       opt.Backend == "ez80",
+			ADL:                       opt.wide24(),
 			Target:                    opt.target(),
 		})
 		if codegenErr != nil {
@@ -892,7 +902,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		s.Assembly = dedupAsmLabels(s.Assembly)
 
 		// eZ80: place the ADL body in the selected output shape.
-		if opt.Backend == "ez80" {
+		if opt.target().CPU == "ez80" {
 			s.ez80Body = s.Assembly
 			s.Assembly = ez80Wrap(s.Assembly, m, opt)
 		}
@@ -987,7 +997,7 @@ func w39Target(opt Options) bool {
 	if opt.OptSize {
 		return false
 	}
-	return opt.Backend == "ez80" || (opt.Backend == "" || opt.Backend == "z80") && w39Int("MZ_W39_Z80", 0) != 0
+	return opt.target().Applies(mir2.PolicyLoopAwareAlloc) || opt.z80Backend() && w39Int("MZ_W39_Z80", 0) != 0
 }
 
 // spillRewriteEnabled reports whether memory-homed values are rewritten into
@@ -1013,7 +1023,7 @@ func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Ste
 	if err != nil {
 		return nil, false
 	}
-	if opt.Backend == "ez80" {
+	if opt.wide24() {
 		restore := mir2.SnapshotADLPointerTypes(m)
 		defer restore()
 		mir2.NarrowADLPointerTypes(m)
@@ -1022,7 +1032,7 @@ func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Ste
 		FullABI:                   fullABI,
 		OptimizeForSize:           opt.OptSize,
 		FunctionOptions:           variantCodegenOptions(opt),
-		CalledMain:                opt.Backend == "ez80" || opt.CPMApplicationEntry || opt.Runtime == mir2.Z80RuntimeAgonZ80,
+		CalledMain:                opt.wide24() || opt.CPMApplicationEntry || opt.Runtime == mir2.Z80RuntimeAgonZ80,
 		CPMApplicationEntry:       opt.CPMApplicationEntry,
 		ZXApplicationEntry:        opt.ZXApplicationEntry,
 		Runtime:                   opt.Runtime,
@@ -1030,7 +1040,7 @@ func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Ste
 		UnsignedPairComparePolicy: s.UnsignedPairComparePolicy,
 		NoExactClobbers:           opt.NoExactClobbers,
 		DisableLoopRotation:       s.DisableLoopRotation,
-		ADL:                       opt.Backend == "ez80",
+		ADL:                       opt.wide24(),
 		Target:                    opt.target(),
 	})
 	return writes, err == nil
@@ -1043,26 +1053,43 @@ func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Ste
 func allocationTable(opt Options, ct mir2.CostTable, name string) mir2.CostTable {
 	allocationCost := ct
 	if variantFor(opt, name).SizeAllocation {
-		allocationCost = mir2.Z80CostTable{OptimizeForSize: true}
+		allocationCost = mir2.Z80CostTable{OptimizeForSize: true, Target: mir2.AllocTarget(ct)}
 	}
 	// eZ80 has no variant search (it is Z80-measured), so the accumulator
 	// pressure term that the search picks per function on Z80 is on for
 	// every eZ80 function in the speed profile.
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && (variantFor(opt, name).AccPressure || opt.Backend == "ez80" && !opt.OptSize && !opt.disableEZ80AccPressure && w39Int("MZ_W39_NOACC", 0) == 0) {
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && (variantFor(opt, name).AccPressure || opt.target().Applies(mir2.PolicyAccPressure) && !opt.OptSize && !opt.disableEZ80AccPressure && w39Int("MZ_W39_NOACC", 0) == 0) {
 		z.AccumulatorPressure = true
 		allocationCost = z
 	}
 	// Execution-frequency weights (W39 stage 1, pbqp_frequency.go).
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && w39Target(opt) {
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && w39Target(opt) {
 		z.LoopWeightCap = w39Int("MZ_W39_LOOPCAP", 3)
 		z.LoopWeightBase = w39Int("MZ_W39_LOOPBASE", 8)
 		z.AccPressurePerUse = w39Int("MZ_W39_ACCUSE", 8)
 		z.CopyAffinity = w39Int("MZ_W39_AFF", 1) != 0
 		allocationCost = z
 	}
-	if z, ok := allocationCost.(mir2.Z80CostTable); ok && !opt.OptSize && !opt.disableShiftCarryPreference && !z.OptimizeForSize {
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && !opt.OptSize && !opt.disableShiftCarryPreference && !z.OptimizeForSize {
 		z.ShiftCarryPreference = true
 		allocationCost = z
+	}
+	// The target's own allocator prices (ADR 0056 decision 3), speed profile
+	// only: the parts the target was measured to gain from by default, all
+	// parts under TargetAllocCosts; MZ_W51_TCOST=N selects the parts for
+	// measurement (a mir2.TargetCostParts mask).
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && !opt.OptSize && !z.OptimizeForSize {
+		parts := opt.target().AllocCostParts
+		if opt.TargetAllocCosts {
+			parts = mir2.CostAllParts
+		}
+		if v := w39Int("MZ_W51_TCOST", -1); v >= 0 {
+			parts = mir2.TargetCostParts(v)
+		}
+		if parts != 0 {
+			z.TargetCosts = parts
+			allocationCost = z
+		}
 	}
 	return allocationCost
 }
@@ -1214,7 +1241,7 @@ func CompileHIRWithOptions(hm *hir.Module, opts Options) (string, error) {
 		return "", fmt.Errorf("MIR2 verify: %w", err)
 	}
 
-	ct := mir2.Z80CostTable{}
+	ct := opts.target().AllocCostTable()
 
 	// Phase 6f: inline trivial functions (≤4 instructions, single block, leaf).
 	if mir2.InlineTrivial(m, 4) {
