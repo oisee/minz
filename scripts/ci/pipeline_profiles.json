@@ -168,6 +168,7 @@
     "TestEZ80ADLWordFlagsAndExtensions",
     "TestEZ80AssertModeRunsInProcess",
     "TestEZ80AssertPoisonsUpperBytes",
+    "TestADLNarrowIntegerAsPointerIsZeroExtended",
     "TestEZ80GlobalAddressInitializer",
     "TestEmitterKeepsBlockOrderNative",
     "TestErrorABIRejectsUnimplementedBackend",
