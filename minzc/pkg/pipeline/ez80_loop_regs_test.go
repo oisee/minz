@@ -87,3 +87,22 @@ func TestEZ80WordCompareKeepsLiveA(t *testing.T) {
 		t.Fatalf("word compare still saves A:\n%s", body)
 	}
 }
+
+// An i16 store through HL is LD (HL),lo / INC HL / LD (HL),hi / DEC HL,
+// which leaves HL as it found it. saveWrittenScratch exempted that sequence
+// only for u16 stores, so a live i16 pointer in HL was also saved around it.
+func TestEZ80WordStoreRestoresHLItself(t *testing.T) {
+	body := checkLoopRegsWalk(t)
+	lines := strings.Split(body, "\n")
+	prev := ""
+	for _, l := range lines {
+		s := strings.TrimSpace(strings.SplitN(l, ";", 2)[0])
+		if s == "" || strings.HasSuffix(s, ":") {
+			continue
+		}
+		if s == "LD (HL), E" && prev == "PUSH HL" {
+			t.Fatalf("i16 store still saves HL:\n%s", body)
+		}
+		prev = s
+	}
+}
