@@ -21,7 +21,6 @@ type lowerer struct {
 	typedefs       map[string]mir2.Ty
 	structs        map[string]*mir2.StructTy
 	cStructs       map[cc.Type]string // C struct type → MIR2 struct name
-	externProtos   map[string]bool    // prototypes already registered as extern decls
 
 	// ObjC: class info from @interface declarations.
 	objcClasses   map[string]*objcClassInfo
@@ -164,16 +163,6 @@ func (l *lowerer) isFunction(name string) bool {
 	return false
 }
 
-// moduleFunc returns the module function with the given symbol name, or nil.
-func (l *lowerer) moduleFunc(name string) *hir.Func {
-	for _, f := range l.hm.Funcs {
-		if f.Name == name {
-			return f
-		}
-	}
-	return nil
-}
-
 // ── Top-level declarations ──────────────────────────────────────────────────
 
 func (l *lowerer) lowerTopDecl(d *cc.Declaration) error {
@@ -237,14 +226,8 @@ func (l *lowerer) lowerTopDecl(d *cc.Declaration) error {
 			continue
 		}
 
-		// Function declarations (prototypes): register as extern functions so
-		// the backend emits a defined stub for the symbol. Without this, a
-		// call to a prototype-only function (e.g. the canvas_* VM hosts in
-		// the objc examples) assembles to a reference with no definition.
+		// Skip function declarations (prototypes).
 		if ty.Kind() == cc.Function {
-			if ft, ok := ty.(*cc.FunctionType); ok && !ft.IsVariadic() {
-				l.registerExternPrototype(name, ft)
-			}
 			continue
 		}
 
@@ -555,47 +538,6 @@ func (l *lowerer) evalConstInit(init *cc.Initializer) (int64, bool) {
 
 // ── Function lowering ───────────────────────────────────────────────────────
 
-// registerExternPrototype records a file-scope function declaration without a
-// body as an extern hir.Func. The Z80 backend then emits a defined stub for
-// the symbol instead of leaving its calls pointing at nothing; on the mir2 VM
-// the host table is consulted before module functions, so registered hosts
-// (canvas_*, …) keep working.
-func (l *lowerer) registerExternPrototype(name string, ft *cc.FunctionType) {
-	sym := l.symbolName(name)
-	if l.externProtos == nil {
-		l.externProtos = make(map[string]bool)
-	}
-	if l.externProtos[sym] {
-		return
-	}
-	for _, f := range l.hm.Funcs {
-		if f.Name == sym {
-			return // already defined (or declared) in the module
-		}
-	}
-	l.externProtos[sym] = true
-	retTy := l.mapType(ft.Result())
-	var params []hir.Param
-	for _, p := range ft.Parameters() {
-		if p.Type() != nil && p.Type().Kind() == cc.Void {
-			continue
-		}
-		pname := p.Name()
-		if pname == "" {
-			pname = fmt.Sprintf("_p%d", len(params))
-		}
-		params = append(params, hir.Param{Name: pname, Ty: l.mapType(p.Type())})
-	}
-	// NoImpl: a prototype has no implementation in this compilation, so the
-	// Z80 backend emits a defined zero-return stub — a dropped prototype
-	// left its CALL referencing a symbol nothing defined (the objc examples'
-	// canvas_* VM hosts failed to assemble; asserted functions that call
-	// them ran off into whatever code followed the bare label). The mir2 VM
-	// resolves the same calls through its host table, which still wins over
-	// module functions.
-	l.hm.Funcs = append(l.hm.Funcs, &hir.Func{Name: sym, IsExtern: true, NoImpl: true, Params: params, RetTy: retTy})
-}
-
 func (l *lowerer) lowerFunc(fd *cc.FunctionDefinition) (*hir.Func, error) {
 	decl := fd.Declarator
 	name := decl.Name()
@@ -606,15 +548,6 @@ func (l *lowerer) lowerFunc(fd *cc.FunctionDefinition) (*hir.Func, error) {
 	ft, ok := decl.Type().(*cc.FunctionType)
 	if !ok {
 		return nil, fmt.Errorf("function %s: expected function type", name)
-	}
-	// A prototype registered this name earlier: drop the extern placeholder
-	// so the module keeps exactly one function per symbol.
-	sym := l.symbolName(name)
-	for i, f := range l.hm.Funcs {
-		if f.Name == sym && f.IsExtern {
-			l.hm.Funcs = append(l.hm.Funcs[:i], l.hm.Funcs[i+1:]...)
-			break
-		}
 	}
 	if ft.IsVariadic() {
 		return nil, fmt.Errorf("function %s: variadic definitions require an unsupported Z80 varargs ABI", name)
@@ -1930,15 +1863,7 @@ func (fl *funcLow) lowerCall(pf *cc.PostfixExpression) (*exprResult, error) {
 			return indirect(fnPtr), nil
 		}
 		// Function name → direct call.
-		callTy := retTy
-		if f := fl.low.moduleFunc(fl.low.symbolName(name)); f != nil && f.RetTy != retTy {
-			// The parse may fall back to the C89 implicit-int rule for calls
-			// it does not link to their declaration; the declared prototype
-			// wins (e.g. void canvas_* hosts called from int-returning
-			// ObjC methods).
-			callTy = f.RetTy
-		}
-		return wrapExpr(hir.Call(fl.low.symbolName(name), callTy, args...)), nil
+		return wrapExpr(hir.Call(fl.low.symbolName(name), retTy, args...)), nil
 	}
 
 	// Callee is a complex expression → lower it and do indirect call.
