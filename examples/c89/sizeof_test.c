@@ -18,7 +18,8 @@ int test_sizeof_long(void) {
 int test_sizeof_ptr(void) {
     return sizeof(int *);
 }
-// assert test_sizeof_ptr() == 2 via mir2
+// A pointer is 2 bytes on the Z80, 3 under the eZ80 ADL ABI (ADR 0054 §2).
+// assert test_sizeof_ptr() == 2 via mir2 ez80 = 3
 
 int test_sizeof_expr(void) {
     int x = 42;

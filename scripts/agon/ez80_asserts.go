@@ -814,8 +814,14 @@ func verdict(a hir.Assert, mf *mir2.Func, hfuncs map[string]*hir.Func, d []byte)
 	if !ok {
 		return false, "unreadable return"
 	}
-	if !hir.AssertValueMatches(got, a.Expected, ret.Ty) {
-		return false, fmt.Sprintf("got %s want %d (upper byte %02X)", hir.FormatAssertValue(got, ret.Ty), a.Expected, up)
+	// The eZ80 expectation overrides the target-independent one when the
+	// assert declares one (24-bit pointer ABI facts).
+	want := a.Expected
+	if a.ExpectedEZ80 != nil {
+		want = *a.ExpectedEZ80
+	}
+	if !hir.AssertValueMatches(got, want, ret.Ty) {
+		return false, fmt.Sprintf("got %s want %d (upper byte %02X)", hir.FormatAssertValue(got, ret.Ty), want, up)
 	}
 	return true, ""
 }

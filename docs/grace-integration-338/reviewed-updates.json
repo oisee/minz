@@ -604,11 +604,11 @@
   },
   {
     "path": "examples/nanz/30_stream_test.nanz",
-    "source_sha256": "c5da58c9e90049f1ac63b9d01dcec856a41bc0a62b111f4a7ffe2c008cb73fc2",
+    "source_sha256": "e83f40930a5d42b683ba6209c314880870f357a2bbf8a56a071499096f4a33f3",
     "native_behavior": "executed-independent-vm-z80",
     "workload": "bufstream_init/write: capacities 0,1,3,63,64; 70 sequential writes each",
     "independent_model": "All 64 buffer bytes and 6 descriptor bytes; host min(capacity,writes) model with relocated pointer",
-    "boundary": "HIR driver and explicit initial globals; original source functions unchanged. Does not claim importing stdlib streams or whole source sandbox.",
+    "boundary": "HIR driver and explicit initial globals; original source functions unchanged. Does not claim importing stdlib streams or whole source sandbox. 2026-12-01: the two first/seq-byte asserts gained target-aware `ez80 = 0` expectations and comments (24-bit ADL pointer stored in a u16 cell truncates to bank 0; ADR 0054); function bodies unchanged.",
     "evidence": {
       "minzc/pkg/pipeline/showcase_stream_oracle_test.go": "bc3284dd649caaee3d72b6888ce4b40e315175755f3dd256d52eb89c4ea8bb1e"
     }

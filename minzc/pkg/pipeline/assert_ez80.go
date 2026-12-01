@@ -421,9 +421,15 @@ func checkEZ80AssertResult(c *ez80emu.CPU, a hir.Assert, mf *mir2.Func, hirFuncs
 	if err != nil {
 		return fmt.Errorf("line %d: assert %q [ez80]: %w", a.Line, a.Source, err)
 	}
-	if !hir.AssertValueMatches(got, a.Expected, ret.Ty) {
+	// The eZ80 expectation overrides the target-independent one when the
+	// assert declares one (24-bit pointer ABI facts).
+	want := a.Expected
+	if a.ExpectedEZ80 != nil {
+		want = *a.ExpectedEZ80
+	}
+	if !hir.AssertValueMatches(got, want, ret.Ty) {
 		return fmt.Errorf("line %d: assert %q [ez80]: got %s, want %d",
-			a.Line, a.Source, hir.FormatAssertValue(got, ret.Ty), a.Expected)
+			a.Line, a.Source, hir.FormatAssertValue(got, ret.Ty), want)
 	}
 	return nil
 }
