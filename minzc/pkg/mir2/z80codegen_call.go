@@ -833,7 +833,7 @@ func (g *z80cg) emitCallArgsForInst(args []Reg, callee *Func, call *Inst) {
 	// removes a stack snapshot. Keep aliases/mixed halves on the old path.
 	original := append([]parallelCopy(nil), copies...)
 	for i, c := range original {
-		if c.srcName == c.dstName || c.ty.Width() > 8 {
+		if c.srcName == c.dstName || regWidth(c.ty) > 8 {
 			continue
 		}
 		cur := c.dstName
@@ -846,7 +846,7 @@ func (g *z80cg) emitCallArgsForInst(args []Reg, callee *Func, call *Inst) {
 			}
 			next := ""
 			for j, other := range original {
-				if i != j && other.ty.Width() <= 8 && other.srcName == cur && other.srcName != other.dstName {
+				if i != j && regWidth(other.ty) <= 8 && other.srcName == cur && other.srcName != other.dstName {
 					next = other.dstName
 					break
 				}
@@ -871,7 +871,7 @@ func (g *z80cg) callArgumentLiteral(arg Reg, ty Ty, dst string, call *Inst) (int
 	if ty != TyU8 && ty != TyI8 && ty != TyU16 && ty != TyI16 {
 		return 0, false
 	}
-	if ty.Width() <= 8 {
+	if regWidth(ty) <= 8 {
 		if dst != "A" && dst != "B" && dst != "C" && dst != "D" && dst != "E" && dst != "H" && dst != "L" &&
 			dst != "IXH" && dst != "IXL" && dst != "IYH" && dst != "IYL" {
 			return 0, false

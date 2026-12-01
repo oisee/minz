@@ -38,7 +38,7 @@ func adlMulConstCheap(k int64) bool {
 // genMul16MLT emits a word multiply with MLT. It reports false (emitting
 // nothing) for operand homes it does not stage.
 func (g *z80cg) genMul16MLT(inst *Inst, pairLive func(string) bool) bool {
-	if !g.target.Has(FeatMLT|FeatWide24) || inst.Ty == nil || inst.Ty.Width() != 16 {
+	if !g.target.Has(FeatMLT|FeatWide24) || inst.Ty == nil || regWidth(inst.Ty) != 16 {
 		return false
 	}
 	if g.mulByteOperand(inst.Src[0]) && g.mulByteOperand(inst.Src[1]) {
@@ -65,7 +65,7 @@ func (g *z80cg) genMul16MLT(inst *Inst, pairLive func(string) bool) bool {
 	}
 	stageable := func(r Reg) bool {
 		loc := g.loc(r)
-		if info, ok := g.regInfo[r]; !ok || info.Ty == nil || info.Ty.Width() != 16 {
+		if info, ok := g.regInfo[r]; !ok || info.Ty == nil || regWidth(info.Ty) != 16 {
 			return false
 		}
 		return loc == "HL" || loc == "DE" || loc == "BC" || loc == "IX" || loc == "IY" || isSpill(loc) && g.spillWidths[loc] >= 2

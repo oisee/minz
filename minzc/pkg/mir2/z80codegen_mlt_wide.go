@@ -62,7 +62,7 @@ import "fmt"
 // adlRegWidth returns the width of r's type (16 when unknown).
 func (g *z80cg) adlRegWidth(r Reg) int {
 	if info, ok := g.regInfo[r]; ok && info.Ty != nil {
-		return info.Ty.Width()
+		return regWidth(info.Ty)
 	}
 	return 16
 }

@@ -35,9 +35,29 @@ func (g *z80cg) spillBytes(ty Ty) int {
 // layout. HIR lowers struct/array values to addresses; even a one-byte object
 // therefore needs a full 16-bit address in copies, calls and spill homes.
 // Tuple and slice products are not single aggregate addresses.
+//
+// A pointer is one pair whatever its width (ReprPtr16, or ReprPtr24 on a
+// 24-bit-pair target, ADR 0056 Stage C): 16 here means "one pair", not 16
+// significant bits.
 func z80ValueWidth(ty Ty) int {
 	switch BaseOf(ty).(type) {
 	case *StructTy, *ArrayTy:
+		return 16
+	}
+	return regWidth(ty)
+}
+
+// typeWidth is a type's own width (a 24-bit pointer type is 24).
+func typeWidth(ty Ty) int { return ty.Width() }
+
+// regWidth is the width class by which the emitter picks a value's path:
+// 8 or less = one byte register, 16 = one pair, wider = a main+alternate
+// pair (ReprWide). A pointer is one pair on every target (ReprPtr16, or
+// ReprPtr24 whose pair holds all 24 bits), so it is 16 here; what a copy,
+// spill or address add of a 24-bit pointer must preserve is decided by its
+// representation (repr, ptr24, address24, pairs24), not by this width.
+func regWidth(ty Ty) int {
+	if IsPointer(ty) {
 		return 16
 	}
 	return ty.Width()
@@ -89,7 +109,7 @@ func (g *z80cg) genWideSpills(inst *Inst) bool {
 		if r != inst.Dst || inst.Src[0] == r || inst.Src[1] == r {
 			g.emitf("    LD %s, (%s)", pair, labels[r])
 			g.emit("    EXX")
-			if info[r].Ty.Width() == 24 {
+			if regWidth(info[r].Ty) == 24 {
 				g.emitLD8(lowByte(pair), labels[r]+"+2")
 				g.emitLD8(highByte(pair), "0")
 			} else {
@@ -104,7 +124,7 @@ func (g *z80cg) genWideSpills(inst *Inst) bool {
 		pair := g.loc(inst.Dst)
 		g.emit(g.wordStore(label, pair))
 		g.emit("    EXX")
-		if info[inst.Dst].Ty.Width() == 24 {
+		if regWidth(info[inst.Dst].Ty) == 24 {
 			g.emitLD8(label+"+2", lowByte(pair))
 		} else {
 			g.emit(g.wordStore(label+"+2", pair))

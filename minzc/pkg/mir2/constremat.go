@@ -65,7 +65,8 @@ func repairRematerialisedConstants(m *Module, ar *AllocResult) *AllocResult {
 		if !funcHasRematLoc(f, ar) {
 			continue
 		}
-		dead := computeDeadConsts(f, ar)
+		// The promise is about what the emitter folds: its width classes.
+		dead := deadConstsWith(f, ar, regWidth)
 		for r := range collectRegInfo(f) {
 			if ar.Locs[r].Kind == LocRemat && !dead[r] {
 				broken[r] = true

@@ -370,7 +370,11 @@ func reachableDominators(f *Func) map[string]map[string]bool {
 // or comparison. HIR emits sext for signed values and types negative literals
 // in context. Physical byte moves such as
 // promote8toPair/loadSpill16 must not guess the semantic conversion.
-func verifySignedWordOperands(f *Func) error {
+func verifySignedWordOperands(f *Func) error { return verifySignedWordOperandsWith(f, typeWidth) }
+
+// verifySignedWordOperandsWith takes the width test: the emitter checks with
+// its width classes (regWidth, a pointer is one pair; see deadConstsWith).
+func verifySignedWordOperandsWith(f *Func, tyWidth func(Ty) int) error {
 	info := collectRegInfo(f)
 	for _, b := range f.Blocks {
 		for _, i := range b.Insts {
@@ -392,15 +396,15 @@ func verifySignedWordOperands(f *Func) error {
 			width := 0
 			if i.Op == OpCmp {
 				for _, r := range i.Src {
-					if t := info[r].Ty; t != nil && t.Width() > width {
-						width = t.Width()
+					if t := info[r].Ty; t != nil && tyWidth(t) > width {
+						width = tyWidth(t)
 					}
 				}
 			} else if i.Ty != nil {
-				width = i.Ty.Width()
+				width = tyWidth(i.Ty)
 			}
 			for _, r := range i.Src {
-				if t := info[r].Ty; t != nil && IsSigned(t) && t.Width() < width {
+				if t := info[r].Ty; t != nil && IsSigned(t) && tyWidth(t) < width {
 					return fmt.Errorf("mir2: func @%s: %s signed operand %d requires explicit extension to %d bits", f.Name, i.Op, r, width)
 				}
 			}

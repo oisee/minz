@@ -20,7 +20,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// A pointer converted to a 24/32-bit integer keeps bits 16-23: they
 		// are captured before the 16-bit conversion and written into the
 		// wide value's third byte after it.
-		if (inst.Op == OpExt || inst.Op == OpSext) && inst.SrcTy != nil && IsPointer(inst.SrcTy) && !IsPointer(inst.Ty) && inst.Ty.Width() > 16 {
+		if (inst.Op == OpExt || inst.Op == OpSext) && inst.SrcTy != nil && IsPointer(inst.SrcTy) && !IsPointer(inst.Ty) && regWidth(inst.Ty) > 16 {
 			g.adlCapturePointerUpper(g.loc(inst.Src[0]))
 			defer g.adlStorePointerUpper(g.loc(inst.Dst))
 		}
@@ -175,7 +175,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			return
 		}
 		if !g.deadConsts[inst.Dst] {
-			w := inst.Ty.Width()
+			w := regWidth(inst.Ty)
 			if isZ80WideInt(inst.Ty) {
 				// 24/32-bit constant via shadow pair.
 				//   LD rr, lo16   (10T)
@@ -302,7 +302,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// Only track 8-bit subs; 16-bit uses SBC which sets different flags.
 		// DEC preserves carry, so its flags cannot implement a later unsigned
 		// comparison of the original subtraction operands.
-		if inst.Ty.Width() <= 8 && !byteStep {
+		if regWidth(inst.Ty) <= 8 && !byteStep {
 			rhsP := g.loc(inst.Src[1])
 			if cv, ok := g.constVals[inst.Src[1]]; ok {
 				rhsP = fmt.Sprintf("%d", cv)
@@ -362,7 +362,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		bitInByte := bit % 8
 		target := selectBitReg(src, byteOffset)
 		if isSpill(src) {
-			if inst.SrcTy != nil && inst.SrcTy.Width() > 8 {
+			if inst.SrcTy != nil && regWidth(inst.SrcTy) > 8 {
 				g.loadSpill16("HL", src)
 				target = selectBitReg("HL", byteOffset)
 			} else {
@@ -396,7 +396,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			op = "RES"
 		}
 		if dst != src {
-			g.emitMov(dst, src, inst.Ty.Width())
+			g.emitMov(dst, src, regWidth(inst.Ty))
 		}
 		target := selectBitReg(dst, byteOffset)
 		if g.emitBitRegOp(op, bitInByte, target) {
@@ -404,7 +404,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			g.invalidate(target)
 			break
 		}
-		if isSpill(dst) && inst.Ty.Width() > 8 {
+		if isSpill(dst) && regWidth(inst.Ty) > 8 {
 			g.loadSpill16("HL", dst)
 			target = selectBitReg("HL", byteOffset)
 			g.emitLDA(target)
@@ -440,9 +440,9 @@ func (g *z80cg) genInst(inst *Inst) {
 		g.materializePendingFlag(inst)
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
-		if inst.Ty.Width() >= 24 {
+		if regWidth(inst.Ty) >= 24 {
 			g.genWideArithmetic(inst)
-		} else if inst.Ty.Width() == 16 {
+		} else if regWidth(inst.Ty) == 16 {
 			defer g.saveWrittenScratch(inst)()
 			// The allocator may place either operand in a pair or a spill.
 			// NEG's fixed HL sequence must consume the actual source and
@@ -544,7 +544,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		g.genSext(inst)
 
 	case OpTrunc:
-		if inst.SrcTy != nil && isZ80WideInt(inst.SrcTy) && inst.Ty.Width() == 16 {
+		if inst.SrcTy != nil && isZ80WideInt(inst.SrcTy) && regWidth(inst.Ty) == 16 {
 			// Wide integers carry their low word in the main pair. Preserve
 			// both bytes, including overlapping allocated destinations.
 			g.genUnsignedExtBytes(dst, g.loc(inst.Src[0]), 16, 16)
@@ -605,7 +605,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// preserve A in their own branch below and must not be saved twice.
 		_, lutLoad := g.lutLoadPat[inst.Dst]
 		loadPtr := g.loc(inst.Src[0])
-		if inst.Ty.Width() <= 8 && dst != "A" && g.accumulatorHoldsLiveValue(inst) &&
+		if regWidth(inst.Ty) <= 8 && dst != "A" && g.accumulatorHoldsLiveValue(inst) &&
 			((loadPtr == "BC" || loadPtr == "DE") || !isSpill(dst) && (lutLoad || isIXYReg(dst))) {
 			g.emit("    EX AF, AF'      ; preserve byte-load scratch")
 			defer func() {
@@ -691,7 +691,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			break
 		}
 		// A checked single-use literal displacement needs no address pair or A scratch.
-		if inst.Ty.Width() == 16 && (dst == "HL" || dst == "DE" || dst == "BC") {
+		if regWidth(inst.Ty) == 16 && (dst == "HL" || dst == "DE" || dst == "BC") {
 			if info, ok := g.globalFieldAddr[inst.Src[0]]; ok && g.globalFieldSkip[inst.Src[0]] {
 				g.emitNativeMemoryf(inst, 0, 2, "    LD %s, (%s)    ; literal word load, no scratch clobber", dst, globalFieldLabel(info.sym, info.offset, info.fieldName))
 				g.invalidate(dst)
@@ -702,7 +702,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// The matcher accepts only a single-use AddrOf(global) and HL/DE/BC.
 		// Avoids the INC/DEC trick (LD A,(HL)/INC HL/LD H,(HL)/LD L,A) that
 		// uses A as scratch and corrupts loop counters stored in A.
-		if inst.Ty.Width() == 16 {
+		if regWidth(inst.Ty) == 16 {
 			if sym, ok := g.globalU16LoadSym[inst.Src[0]]; ok && (dst == "HL" || dst == "DE" || dst == "BC") {
 				if dst == "HL" {
 					g.emitNativeMemoryf(inst, 0, 2, "    LD HL, (%s)    ; u16 direct load (20T, no A clobber)", sanitizeIdent(sym))
@@ -714,7 +714,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			}
 		}
 		ptr := g.loc(inst.Src[0])
-		w := inst.Ty.Width()
+		w := regWidth(inst.Ty)
 		// If the POINTER value itself is spilled to a memory slot ($Fxxx), reload it
 		// into HL first. Z80 supports LD HL,(nn) for this (3 bytes, 16T).
 		// After this, ptr=="HL" and the rest of the OpLoad path works unchanged.
@@ -972,7 +972,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			g.genADLPointerStore(inst)
 			break
 		}
-		if isSpill(g.loc(inst.Src[0])) || inst.Ty.Width() == 16 {
+		if isSpill(g.loc(inst.Src[0])) || regWidth(inst.Ty) == 16 {
 			defer g.saveWrittenScratch(inst)()
 		}
 		if g.ptrAddPushHL == inst.Src[0] {
@@ -984,7 +984,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// Byte stores through BC/DE and index-register encodings use A
 		// as an implicit scratch. A may still hold the next loop index or
 		// another live value, even when it is not an operand of this store.
-		if inst.Ty.Width() <= 8 {
+		if regWidth(inst.Ty) <= 8 {
 			ptr, val := g.loc(inst.Src[0]), g.loc(inst.Src[1])
 			_, constant := g.constVals[inst.Src[1]]
 			indexedScratch := isIXY(ptr) && !constant && (val == "H" || val == "L" || isIXYReg(val) || isSpill(val) || isPairReg(val) && (lowByte(val) == "H" || lowByte(val) == "L" || isIXYReg(lowByte(val))))
@@ -1003,7 +1003,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			}
 		}
 		addrReg := inst.Src[0]
-		if info, ok := g.globalFieldStore[addrReg]; ok && inst.Ty.Width() == 8 {
+		if info, ok := g.globalFieldStore[addrReg]; ok && regWidth(inst.Ty) == 8 {
 			if info.hlChain {
 				// HL-chain: adjacent field stores share one address load.
 				//   head:  LD HL, sym+offset   ; 10T
@@ -1099,7 +1099,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// Fires when the address register traces back to OpAddrOf(global) and the
 		// value is allocated to HL, or an admitted DE/BC adjacent single-use pair.
 		// Avoids byte-by-byte stores and their scratch registers.
-		if inst.Ty.Width() == 16 {
+		if regWidth(inst.Ty) == 16 {
 			if sym, ok := g.globalU16StoreSym[inst.Src[0]]; ok {
 				value := g.loc(inst.Src[1])
 				if value == "HL" {
@@ -1114,11 +1114,11 @@ func (g *z80cg) genInst(inst *Inst) {
 		}
 		ptr := g.loc(inst.Src[0])
 		val := g.loc(inst.Src[1])
-		w := inst.Ty.Width()
+		w := regWidth(inst.Ty)
 		wordValue := isPairReg(val)
 		if isSpill(val) {
 			if info, ok := g.regInfo[inst.Src[1]]; ok && info.Ty != nil {
-				wordValue = info.Ty.Width() >= 16
+				wordValue = regWidth(info.Ty) >= 16
 			}
 		}
 		// If ptr is spilled to a memory slot ($Fxxx), reload it into HL first.
@@ -1710,7 +1710,7 @@ func (g *z80cg) genInst(inst *Inst) {
 
 	case OpPatchSlot:
 		// Mutable immediate: emit initial value; the byte(s) after LD are patchable.
-		w := inst.Ty.Width()
+		w := regWidth(inst.Ty)
 		var restore func()
 		if inst.Sym != "" && isSpill(dst) {
 			restore = g.saveLiveScratch(inst, "HL")
@@ -1749,7 +1749,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// Emit a move; the codegen may elide this if dst == slot.
 		slot := g.loc(inst.Src[0])
 		if dst != slot {
-			g.emitMov(dst, slot, inst.Ty.Width())
+			g.emitMov(dst, slot, regWidth(inst.Ty))
 		}
 
 	case OpPatch:
@@ -1899,7 +1899,7 @@ func (g *z80cg) readsRelocatedLastUse(inst *Inst, r Reg, loc string, liveAfter m
 func (g *z80cg) byteResultStaysInA(inst *Inst) bool {
 	b := g.curBlock
 	i := g.curInstIdx
-	if b == nil || i < 0 || i+1 >= len(b.Insts) || b.Insts[i] != inst || inst.Dst == NoReg || inst.Ty == nil || inst.Ty.Width() != 8 {
+	if b == nil || i < 0 || i+1 >= len(b.Insts) || b.Insts[i] != inst || inst.Dst == NoReg || inst.Ty == nil || regWidth(inst.Ty) != 8 {
 		return false
 	}
 	next := b.Insts[i+1]

@@ -99,6 +99,12 @@ func MaterializeAddressMoves(f *Func) int {
 // not be allocated yet when the caller is; its contract's canonical home is
 // used then, and codegen re-checks against the final allocation.
 func callArgumentAddressConstants(f *Func, ar *AllocResult) map[Reg]string {
+	return callArgumentAddressConstantsWith(f, ar, typeWidth)
+}
+
+// callArgumentAddressConstantsWith takes the parameter width test (see
+// deadConstsWith).
+func callArgumentAddressConstantsWith(f *Func, ar *AllocResult, width func(Ty) int) map[Reg]string {
 	if f == nil || f.mod == nil || ar == nil {
 		return nil
 	}
@@ -163,7 +169,7 @@ func callArgumentAddressConstants(f *Func, ar *AllocResult) map[Reg]string {
 					continue
 				}
 				param := callee.Contract.Params[i]
-				if param.Ty == nil || param.Ty.Width() != 16 {
+				if param.Ty == nil || width(param.Ty) != 16 {
 					continue
 				}
 				home := ""

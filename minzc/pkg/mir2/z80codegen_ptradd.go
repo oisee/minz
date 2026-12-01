@@ -456,7 +456,7 @@ func ptrAddConstantFolds(f *Func, constVal map[Reg]int64) map[*Inst]ptrAddFold {
 		for idx := 1; idx < len(b.Insts); idx++ {
 			p, add := b.Insts[idx], b.Insts[idx-1]
 			if p.Op != OpPtrAdd || !deadAddr[p.Src[0]] || add.Op != OpAdd || add.Dst != p.Src[1] ||
-				add.ClsHard || add.Ty == nil || add.Ty.Width() != 16 || add.Src[0] == add.Src[1] {
+				add.ClsHard || add.Ty == nil || regWidth(add.Ty) != 16 || add.Src[0] == add.Src[1] {
 				continue
 			}
 			// A block parameter merged with a constant's vreg is not constant.
@@ -475,7 +475,7 @@ func ptrAddConstantFolds(f *Func, constVal map[Reg]int64) map[*Inst]ptrAddFold {
 			if kv < 1 || kv > 255 {
 				continue
 			}
-			if ri, ok := info[i]; !ok || ri.Ty == nil || ri.Ty.Width() != 16 {
+			if ri, ok := info[i]; !ok || ri.Ty == nil || regWidth(ri.Ty) != 16 {
 				continue
 			}
 			if uses == nil {

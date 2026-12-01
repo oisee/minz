@@ -87,7 +87,7 @@ func (g *z80cg) genBinOp(mnem string, inst *Inst) {
 	lhs := g.loc(inst.Src[0])
 	rhs := g.loc(inst.Src[1])
 	rhsReg := inst.Src[1]
-	w := inst.Ty.Width()
+	w := regWidth(inst.Ty)
 
 	if w == 16 {
 		defer g.saveWrittenScratch(inst)()
@@ -907,18 +907,18 @@ func (g *z80cg) emit8ALUImm(mnem string, imm int64) {
 
 func (g *z80cg) genShift(mnem string, inst *Inst) {
 	g.materializePendingFlag(inst)
-	if dst := g.loc(inst.Dst); isSpill(dst) && inst.Ty.Width() <= 16 {
+	if dst := g.loc(inst.Dst); isSpill(dst) && regWidth(inst.Ty) <= 16 {
 		// Z80 shifts accept registers or indirect memory, never absolute
 		// spill labels. Stage the result without disturbing a live HL/A.
 		pair, scratch := "HL", "HL"
-		if inst.Ty.Width() <= 8 {
+		if regWidth(inst.Ty) <= 8 {
 			pair, scratch = "AF", "A"
 		}
 		g.emitf("    PUSH %s", pair)
 		g.physOverride[inst.Dst] = scratch
 		g.genShift(mnem, inst)
 		delete(g.physOverride, inst.Dst)
-		g.emitMov(dst, scratch, inst.Ty.Width())
+		g.emitMov(dst, scratch, regWidth(inst.Ty))
 		g.emitf("    POP %s", pair)
 		g.invalidate(scratch)
 		return
@@ -928,7 +928,7 @@ func (g *z80cg) genShift(mnem string, inst *Inst) {
 		return
 	}
 
-	w := inst.Ty.Width()
+	w := regWidth(inst.Ty)
 	if w >= 24 {
 		g.genShift32(mnem, inst)
 		return
@@ -1088,7 +1088,7 @@ func (g *z80cg) genShift(mnem string, inst *Inst) {
 // before moving the value also handles count registers overlapping the result.
 func (g *z80cg) genVariableShift(mnem string, inst *Inst) {
 	dst, src := g.loc(inst.Dst), g.loc(inst.Src[0])
-	w := inst.Ty.Width()
+	w := regWidth(inst.Ty)
 	pair, counter := "", ""
 	for _, p := range []string{"BC", "DE", "HL"} {
 		overlaps := func(loc string) bool { return loc == p || loc == highByte(p) || loc == lowByte(p) }
@@ -1110,7 +1110,7 @@ func (g *z80cg) genVariableShift(mnem string, inst *Inst) {
 	countLoc := g.loc(inst.Src[1])
 	countWidth := 8
 	if info, ok := g.regInfo[inst.Src[1]]; ok && info.Ty != nil {
-		countWidth = info.Ty.Width()
+		countWidth = regWidth(info.Ty)
 	}
 	for byteIndex := 1; byteIndex < (countWidth+7)/8; byteIndex++ {
 		part := highByte(countLoc)
@@ -1280,7 +1280,7 @@ func (g *z80cg) genShift32(mnem string, inst *Inst) {
 		// Logical right shift: EXX / SRL H / RR L / EXX / RR H / RR L  (× count)
 		for i := int64(0); i < count; i++ {
 			g.emit("    EXX")
-			if inst.Ty.Width() == 24 {
+			if regWidth(inst.Ty) == 24 {
 				g.emitf("    SRL %s", lo)
 			} else {
 				g.emitf("    SRL %s", hi)
@@ -1294,7 +1294,7 @@ func (g *z80cg) genShift32(mnem string, inst *Inst) {
 		// Arithmetic right shift: sign bit preserved via SRA on high byte.
 		for i := int64(0); i < count; i++ {
 			g.emit("    EXX")
-			if inst.Ty.Width() == 24 {
+			if regWidth(inst.Ty) == 24 {
 				g.emitf("    SRA %s", lo)
 			} else {
 				g.emitf("    SRA %s", hi)
@@ -1341,7 +1341,7 @@ func smallWordStep(value int64) bool {
 // byteSmallStep is shared by emission and constant-load suppression. Cross-home
 // copies use directly encodable byte moves, without scratch A.
 func byteSmallStep(f *Func, inst *Inst, cv int64, lhs, dst string) bool {
-	if (inst.Op != OpAdd && inst.Op != OpSub) || inst.Ty == nil || inst.Ty.Width() != 8 || cv < 1 || cv > 3 || !wordMaskFlagsUnobserved(f, inst.Dst) {
+	if (inst.Op != OpAdd && inst.Op != OpSub) || inst.Ty == nil || regWidth(inst.Ty) != 8 || cv < 1 || cv > 3 || !wordMaskFlagsUnobserved(f, inst.Dst) {
 		return false
 	}
 	primary := func(s string) bool {

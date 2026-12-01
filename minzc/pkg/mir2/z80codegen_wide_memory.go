@@ -16,12 +16,12 @@ func (g *z80cg) genWideMemory(inst *Inst) bool {
 		valueReg = inst.Src[1]
 		value = g.loc(valueReg)
 	}
-	valueWidth := inst.Ty.Width()
+	valueWidth := regWidth(inst.Ty)
 	if info, ok := g.regInfo[valueReg]; ok {
-		valueWidth = info.Ty.Width()
+		valueWidth = regWidth(info.Ty)
 	}
 	if inst.Op == OpLoad {
-		valueWidth = inst.Ty.Width()
+		valueWidth = regWidth(inst.Ty)
 	}
 	if valueWidth > 16 && !isSpill(value) && value != "HL" && value != "DE" && value != "BC" {
 		g.err = fmt.Errorf("wide memory %s %s: invalid value home %s (src=%v dst=%d)", g.fn.Name, inst.Op, value, inst.Src, inst.Dst)

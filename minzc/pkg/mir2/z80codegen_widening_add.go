@@ -8,7 +8,7 @@ import (
 // genWideningByteAdd selects adjacent add16(acc,ext_u8(x)) without ever
 // materializing the word temporary. The MIR keeps its ordinary value semantics.
 func (g *z80cg) genWideningByteAdd(ext *Inst) bool {
-	if ext.Op != OpExt || ext.SrcTy != TyU8 || ext.Ty == nil || ext.Ty.Width() != 16 || ext.ClsHard || g.curBlock == nil || g.pendingFlagReg != NoReg {
+	if ext.Op != OpExt || ext.SrcTy != TyU8 || ext.Ty == nil || regWidth(ext.Ty) != 16 || ext.ClsHard || g.curBlock == nil || g.pendingFlagReg != NoReg {
 		return false
 	}
 	i := g.curInstIdx + 1

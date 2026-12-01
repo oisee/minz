@@ -31,7 +31,7 @@ func adlNoWrapIncrements(f *Func) map[*Inst]bool {
 			continue
 		}
 		for _, iv := range l.Inductions {
-			if iv.Step != 1 || iv.Param.Ty == nil || iv.Param.Ty.Width() != 16 {
+			if iv.Step != 1 || iv.Param.Ty == nil || regWidth(iv.Param.Ty) != 16 {
 				continue
 			}
 			low, high, ok := affinePointerIndexRange(l, iv, defs, types)

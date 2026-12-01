@@ -326,7 +326,7 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 		return "", fmt.Errorf("Z80 backend requires a 16-bit pointer ABI (got %d)", w)
 	}
 	for _, f := range m.Funcs {
-		if err := verifySignedWordOperands(f); err != nil {
+		if err := verifySignedWordOperandsWith(f, regWidth); err != nil {
 			return "", err
 		}
 	}
@@ -851,8 +851,8 @@ func (g *z80cg) wide24() bool { return g.target.Has(FeatWide24) }
 func (g *z80cg) pairs24() bool { return g.target != nil && g.target.PairBits > 16 }
 
 // repr is the register representation of value r (ADR 0056 Stage C): the
-// one the target lowering recorded (Func.Reprs, from the 24-bit types before
-// NarrowADLPointerTypes), else the one its type gives.
+// one the target lowering recorded (Func.Reprs), else the one its type
+// gives.
 func (g *z80cg) repr(r Reg) ValueRepr {
 	if r == NoReg {
 		return ReprNone
@@ -1283,6 +1283,15 @@ func (g *z80cg) comment(s string)            { g.emitf("    ; %s", s) }
 // RHS paths (bitwise, division, store, multiply and shifts) are checked below.
 // Constants with zero uses are also suppressed.
 func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
+	return deadConstsWith(f, ar, typeWidth)
+}
+
+// deadConstsWith is computeDeadConsts with the width test of its folding
+// rules given: the allocator tests type widths (typeWidth: a 24-bit pointer
+// type is 24) and the emitter its own width classes (regWidth: every pointer
+// is one pair), which is what it has always seen (until ADR 0056 Stage C
+// part 2 the emitter's pointer types were relabelled 16-bit).
+func deadConstsWith(f *Func, ar *AllocResult, width func(Ty) int) map[Reg]bool {
 	// Collect all OpConst dsts and their immediate values.
 	constVal := make(map[Reg]int64)
 	for _, b := range f.Blocks {
@@ -1295,8 +1304,8 @@ func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
 	if len(constVal) == 0 {
 		// Without value constants only the direct-store addresses (which need
 		// no constant table) can be dead here.
-		dead := directStoreAddressConstants(f, ar)
-		for r := range callArgumentAddressConstants(f, ar) {
+		dead := directStoreAddressConstants(f, ar, width)
+		for r := range callArgumentAddressConstantsWith(f, ar, width) {
 			if dead == nil {
 				dead = map[Reg]bool{}
 			}
@@ -1369,7 +1378,7 @@ func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
 					// eq/ne against 0 is recognised through the operand's own
 					// type — exactly what genCmp derives wordOperand from.
 					lhs := physName(inst.Src[0])
-					if operand == 1 && cv == 0 && cmpOperandIsWord(regInfo, inst) &&
+					if operand == 1 && cv == 0 && cmpOperandIsWord(regInfo, inst, width) &&
 						(isPairReg(lhs) || isIXY(lhs)) &&
 						(inst.Cond == CmpEq || inst.Cond == CmpNe ||
 							isSignedOrdering(inst) && comparisonBranchOnly(f, b, inst)) {
@@ -1383,7 +1392,7 @@ func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
 					// value and its allocation to determine operand width.
 					// The other operand must be a byte too (byteComparison):
 					// a u16 compared with a byte constant takes genCmp16.
-					if operand == 1 && cv >= 0 && cv <= 0xFF && byteComparison(inst, regInfo, constVal) {
+					if operand == 1 && cv >= 0 && cv <= 0xFF && byteComparison(inst, regInfo, constVal, width) {
 						// Also verify lhs is in an 8-bit register (not a pair).
 						lhsLoc := physName(inst.Src[0])
 						if lhsLoc == "A" || lhsLoc == "B" || lhsLoc == "C" ||
@@ -1393,7 +1402,7 @@ func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
 						}
 					}
 				case OpAdd, OpSub:
-					if operand == 1 && inst.Ty.Width() == 16 && smallWordStep(cv) &&
+					if operand == 1 && width(inst.Ty) == 16 && smallWordStep(cv) &&
 						wordMaskFlagsUnobserved(f, inst.Dst) {
 						foldedUses[src]++
 						break
@@ -1403,24 +1412,24 @@ func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
 					// byte path reads the constant's home. A constant merged
 					// with a block parameter is not in g.constVals (BUG-014), so
 					// its home is read and its load must stay.
-					if operand == 1 && (inst.Ty.Width() == 8 && !blockParam[src] ||
+					if operand == 1 && (width(inst.Ty) == 8 && !blockParam[src] ||
 						byteSmallStep(f, inst, cv, physName(inst.Src[0]), physName(inst.Dst))) {
 						foldedUses[src]++
 					}
 				case OpDiv, OpSDiv, OpMod, OpSMod:
 					signed := inst.Op == OpSDiv || inst.Op == OpSMod
-					if operand == 1 && cv > 0 && cv&(cv-1) == 0 && inst.Ty.Width() <= 16 && (!signed || cv < int64(1)<<(inst.Ty.Width()-1)) {
+					if operand == 1 && cv > 0 && cv&(cv-1) == 0 && width(inst.Ty) <= 16 && (!signed || cv < int64(1)<<(width(inst.Ty)-1)) {
 						foldedUses[src]++
 					}
 				case OpAnd, OpOr, OpXor:
 					// The 8/16-bit paths emit immediate bytes; wider paths read registers.
-					if operand == 1 && inst.Ty.Width() <= 16 {
+					if operand == 1 && width(inst.Ty) <= 16 {
 						foldedUses[src]++
 					}
 				case OpStore:
 					// LD (HL),n / LD (IX+d),n — 8-bit stores can take an immediate
 					// operand directly; no register needed for the value.
-					if operand == 1 && inst.Ty.Width() <= 8 {
+					if operand == 1 && width(inst.Ty) <= 8 {
 						foldedUses[src]++
 					}
 				case OpMul:
@@ -1475,10 +1484,10 @@ func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
 	for r := range deadAddressConstants(f) {
 		dead[r] = true
 	}
-	for r := range directStoreAddressConstants(f, ar) {
+	for r := range directStoreAddressConstants(f, ar, width) {
 		dead[r] = true
 	}
-	for r := range callArgumentAddressConstants(f, ar) {
+	for r := range callArgumentAddressConstantsWith(f, ar, width) {
 		dead[r] = true
 	}
 	return dead
@@ -1487,12 +1496,12 @@ func computeDeadConsts(f *Func, ar *AllocResult) map[Reg]bool {
 // cmpOperandIsWord reports whether an OpCmp's operands are 16-bit, mirroring
 // the wordOperand derivation in genCmp: an explicit SrcTy wins, otherwise the
 // operand vregs' own types decide (constants are skipped there and here).
-func cmpOperandIsWord(info map[Reg]RegInfo, inst *Inst) bool {
+func cmpOperandIsWord(info map[Reg]RegInfo, inst *Inst, width func(Ty) int) bool {
 	if inst.SrcTy != nil {
-		return inst.SrcTy.Width() == 16
+		return width(inst.SrcTy) == 16
 	}
 	for _, r := range inst.Src {
-		if ri, ok := info[r]; ok && ri.Ty != nil && ri.Ty.Width() > 8 {
+		if ri, ok := info[r]; ok && ri.Ty != nil && width(ri.Ty) > 8 {
 			return true
 		}
 	}
@@ -1552,11 +1561,11 @@ func (g *z80cg) genFunc(f *Func) {
 			g.blockParamRegs[p.Dst] = true
 		}
 	}
-	g.deadConsts = computeDeadConsts(f, g.ar)
+	g.deadConsts = deadConstsWith(f, g.ar, regWidth)
 	if g.wide24() {
 		g.adlNoWrap = adlNoWrapIncrements(f)
 	}
-	g.callAddrArgs = callArgumentAddressConstants(f, g.ar)
+	g.callAddrArgs = callArgumentAddressConstantsWith(f, g.ar, regWidth)
 	g.ptrAddFolds = ptrAddConstantFolds(f, functionConstants(f))
 	g.ptrAddFoldedAdd = make(map[*Inst]bool, len(g.ptrAddFolds))
 	for _, fold := range g.ptrAddFolds {
