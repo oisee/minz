@@ -1557,16 +1557,22 @@ func (g *z80cg) genInst(inst *Inst) {
 			}
 		}
 
+		// ADL: the base is a 24-bit pointer; the 16-bit offset's bits 16-23
+		// are unspecified and must be made its zero or sign extension. An
+		// immediate base is loaded into HL only afterwards, so the widening's
+		// HL save is not needed across it (the HL it saves is dead).
+		widened := false
+		if g.wide24() && baseSym != "" && (offPair == "BC" || offPair == "DE") {
+			g.emitADLExtendPair(offPair, g.adlOffsetSigned(inst, offReg))
+			widened = true
+		}
 		// Get base into HL.
 		if baseSym != "" {
 			g.emitf("    LD HL, %s", baseSym)
 		} else if base != "HL" {
 			g.emitMov("HL", base, 16)
 		}
-
-		// ADL: the base is a 24-bit pointer; the 16-bit offset's bits 16-23
-		// are unspecified and must be made its zero or sign extension.
-		if g.wide24() && (offPair == "BC" || offPair == "DE") {
+		if g.wide24() && !widened && (offPair == "BC" || offPair == "DE") {
 			g.emitADLExtendPair(offPair, g.adlOffsetSigned(inst, offReg))
 		}
 		// ADD HL, offPair — only BC/DE/HL/SP valid.
