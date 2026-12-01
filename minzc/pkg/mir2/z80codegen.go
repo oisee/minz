@@ -551,9 +551,20 @@ func z80CodegenWithLeafWrites(m *Module, ar *AllocResult, leafWrites map[string]
 				fmt.Fprintf(&sb, "    ALIGN %d\n", at.Align)
 			}
 			sb.WriteString(sanitized + ":\n")
-			if len(g.Relocs) > 0 {
+			switch {
+			case len(g.Relocs) > 0:
 				emitRelocatedGlobalData(&sb, g, relocationBytes(m))
-			} else {
+			case len(g.VtableSyms) > 0:
+				// ObjC protocol vtables: each slot holds a function address
+				// (the VM patches the same syms into its heap at load).
+				for _, sym := range g.VtableSyms {
+					if sym == "" {
+						sb.WriteString("    DW 0\n")
+					} else {
+						fmt.Fprintf(&sb, "    DW %s\n", sanitizeIdent(sym))
+					}
+				}
+			default:
 				emitTypedGlobalData(&sb, g.Ty, g.Init)
 			}
 			if opt.ADL && adlWideGlobal(g) {
