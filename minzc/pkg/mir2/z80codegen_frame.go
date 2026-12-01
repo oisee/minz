@@ -148,13 +148,13 @@ func (g *z80cg) z80AddressInst(inst *Inst) bool {
 	case OpLoad, OpStore, OpAddrOf, OpAlloca, OpField, OpPtrAdd, OpPtrBump:
 		return true
 	}
-	if IsPointer(inst.Ty) || inst.SrcTy != nil && IsPointer(inst.SrcTy) {
+	if g.reprOfTy(inst.Ty).IsPointer() || g.reprOfTy(inst.SrcTy).IsPointer() {
 		return true
 	}
 	// An operation on pointer operands (a pointer compare, a pointer
 	// difference) is 24-bit too, whatever its result type.
 	for _, r := range inst.Src {
-		if info, ok := g.regInfo[r]; ok && r != NoReg && IsPointer(info.Ty) {
+		if g.repr(r).IsPointer() {
 			return true
 		}
 	}

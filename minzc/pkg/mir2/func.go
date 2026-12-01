@@ -30,6 +30,12 @@ type Func struct {
 	Attrs        FuncAttrs // boolean property flags
 	Blocks       []*Block  // first block = entry (label conventionally "entry")
 
+	// Reprs is the register representation of each value on the target
+	// (ADR 0056 Stage C, value_repr.go), recorded by AssignValueReprs
+	// before emission; nil when not recorded (the emitter then derives it
+	// from the types).
+	Reprs map[Reg]ValueRepr `json:"-"`
+
 	nextReg Reg     // next available virtual register
 	mod     *Module // parent module; non-nil when created via AddFunc
 
