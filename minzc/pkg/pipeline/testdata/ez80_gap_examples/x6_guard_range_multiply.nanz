@@ -1,0 +1,33 @@
+// x6: a 16x16 product whose operand ranges are fixed by the dominating guard
+// (0 <= rk < 16384, |v| <= 2047) still compiles to the generic signed 16x16 window
+// (four MLT, two sign corrections, 24-bit shift through A). Wanted: use the ranges -
+// with m = v + 2048 (1..4095) the product is unsigned, (v*rk) >> 10 = ((m*rk) >> 10) - 2rk,
+// and with mh <= 15, rh <= 63 every partial sum fits 16 bits.
+fun slow(v: i16, rk: i16) -> i16 {
+    return i16((i32(v) * i32(rk)) >> 10) + 1
+}
+fun axis(v: i16, rk: i16) -> i16 {
+    if u16(rk) >= 16384 || u16(v + 2047) > 4094 {
+        return slow(v, rk)
+    }
+    return 160 + (v as i32 * rk as i32 >> 10) as i16
+}
+global vin: [i16; 16] = [100, -300, 900, 5, -1000, 2000, 0, 77, 2047, -2047, 1024, -1024, 1500, -1999, 3, -7]
+global rin: [i16; 16] = [3000, 16383, 12000, 1, 0, 9000, 500, 12000, 7, 8191, 8192, 100, 16000, 4000, 600, 5]
+global vout: [i16; 16]
+fun main() -> void {
+    var j: u8 = 0
+    cyc_mark()
+    while j < 16 {
+        vout[j] = axis(vin[j], rin[j])
+        j = j + 1
+    }
+    cyc_show()
+    var s: i16 = 0
+    j = 0
+    while j < 16 {
+        s = s + vout[j] * i16(j + 1)
+        j = j + 1
+    }
+    show16(s)
+}

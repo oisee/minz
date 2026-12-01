@@ -1,0 +1,40 @@
+// x1: a leaf loop whose state fits in registers (pointer, i16 accumulator, step,
+// fraction byte, its step, counter) but is allocated with static spill slots and
+// PUSH/POP moves. Running minimum of a column buffer along a fixed-point line.
+global col: [i16; 128]
+fun lower_walk(p0: ^i16, n: u8, y0: i16, sh: i16, yf0: u8, sl: u8) -> void {
+    var p: ^i16 = p0
+    var cnt: u8 = n
+    var yh: i16 = y0
+    var yl: u8 = yf0
+    while cnt != 0 {
+        if yh < p^ {
+            p^ = yh
+        }
+        let t: u8 = yl + sl
+        yh = yh + sh
+        if t < yl {
+            yh = yh + 1
+        }
+        yl = t
+        p = p.bytes(2)
+        cnt = cnt - 1
+    }
+}
+global g_n: u8 = 100
+global g_y: i16 = 200
+global g_sh: i16 = -2
+global g_sl: u8 = 77
+fun main() -> void {
+    var i: u8 = 0
+    while i < 128 {
+        col[i] = 150
+        i = i + 1
+    }
+    cyc_mark()
+    lower_walk(&col[10], g_n, g_y, g_sh, 0, g_sl)
+    cyc_show()
+    show16(col[10])
+    show16(col[60])
+    show16(col[109])
+}
