@@ -993,6 +993,25 @@ func (p *parser) parseLoopBody() ([]hir.Stmt, error) {
 				p.lambdaCount++
 				body = append(body, &hir.VarDeclStmt{Name: dn, Ty: doE.ExprTy(), Init: doE})
 			}
+		} else if p.peek().kind == tokIdent && p.peek().text == "let" {
+			// let binding at the top of a loop body (flat scope, like
+			// parseBodyExpr). Without this the loop body ends early, the
+			// matching "end" is left in the token stream and is silently
+			// misparsed as a call to an unknown "end" function.
+			p.next() // consume "let"
+			nameTok := p.next()
+			if err := p.expect(tokEq, "="); err != nil {
+				return nil, err
+			}
+			val, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			if err := p.expect(tokIdent, "in"); err != nil {
+				return nil, err
+			}
+			body = append(body, &hir.VarDeclStmt{Name: nameTok.text, Ty: val.ExprTy(), Init: val})
+			p.varTypes[nameTok.text] = val.ExprTy()
 		} else if p.peek().kind == tokIdent && p.peek().text == "for" {
 			// Nested for loop
 			p.next()
