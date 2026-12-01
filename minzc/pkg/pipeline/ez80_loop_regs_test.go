@@ -1,8 +1,13 @@
 package pipeline
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/minz/minzc/pkg/c89"
+	"github.com/minz/minzc/pkg/hir"
 )
 
 // loopRegsWalk is the gap-map example x1: a leaf loop whose state (pointer,
@@ -124,5 +129,33 @@ func TestEZ80PointerStepConstantHasNoHome(t *testing.T) {
 	body := checkLoopRegsWalk(t)
 	if strings.Contains(body, "_spill_") {
 		t.Fatalf("lower_walk still spills:\n%s", body)
+	}
+}
+
+// The dead-constant inventory drops the home of a ptr_add offset 1..3 when the
+// allocation puts base and result in one pair, expecting INC rr. When the
+// emitter's homes at that point differ (a relocated base), the generic form
+// runs and must load the offset as an immediate: it read the dropped home
+// instead (C corpus, Z80: chain_length and test_ld_word returned garbage).
+func TestPtrAddDeadOffsetConstantLoadedOnZ80(t *testing.T) {
+	for file, want := range map[string]int{"dowhile_break.c": 19, "fatfs_lowlevel.c": 33} {
+		src, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "c89", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := c89.CompileWithOpts(string(src), file, c89.CompileOpts{NoLibc: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range h.Asserts {
+			h.Asserts[i].Via = "z80"
+		}
+		h.AssertStats = &hir.AssertStats{}
+		if _, err := CompileHIRSteps(h, DefaultOptions()); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if h.AssertStats.Executed != want || h.AssertStats.Passed != want {
+			t.Fatalf("%s: assert stats %+v, want %d passed", file, *h.AssertStats, want)
+		}
 	}
 }

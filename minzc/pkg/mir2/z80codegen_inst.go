@@ -1495,6 +1495,14 @@ func (g *z80cg) genInst(inst *Inst) {
 		baseSym, offReg := g.ptrAddImmediateBase(inst)
 		base := g.loc(inst.Src[0])
 		off := g.loc(offReg)
+		// An offset constant the dead-constant inventory gave no home (it
+		// expected tryPtrAddSmallConst, which the emitted homes did not
+		// allow) is loaded as an immediate here.
+		offImm, deadOff := g.constVals[offReg]
+		deadOff = deadOff && g.deadConsts[offReg]
+		if deadOff {
+			off = ""
+		}
 		// ADD uses HL as scratch even when the base/result live elsewhere.
 		// Preserve any unrelated live-through HL value (e.g. a loop offset).
 		preserveHL := false
@@ -1547,7 +1555,9 @@ func (g *z80cg) genInst(inst *Inst) {
 
 		// Place offset into offPair BEFORE moving the base (avoids clobbering
 		// the offset when base and off share a register like DE).
-		if off != offPair {
+		if deadOff {
+			g.emitf("    LD %s, %d", offPair, offImm)
+		} else if off != offPair {
 			if info, ok := g.regInfo[offReg]; ok && z80ValueWidth(info.Ty) <= 8 {
 				// Optimized ptr_add may consume a byte index directly. Its
 				// spill home is one byte, so never reload an adjacent byte.
