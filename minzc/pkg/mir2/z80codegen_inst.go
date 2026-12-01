@@ -287,7 +287,7 @@ func (g *z80cg) genInst(inst *Inst) {
 			break
 		}
 		// pointer - integer: a dedicated 24-bit form (ADR 0054 §3).
-		if g.wide24() && g.adlPointerOperand(inst.Src[0]) && !g.adlPointerOperand(inst.Src[1]) {
+		if g.ptr24(inst.Src[0]) && !g.ptr24(inst.Src[1]) {
 			g.genADLPointerSub(inst)
 			break
 		}
@@ -732,7 +732,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		// instruction. They read a third byte, which lands in bits 16-23 of
 		// the pair, unspecified for a 16-bit value (ADR 0054 §3); not used
 		// for a volatile access, whose extra read could be observable.
-		if g.wide24() && w == 16 && !inst.Volatile && (ptr == "HL" || ptr == "DE" || isIXY(ptr)) && (isWholePair(dst) || isSpill(dst) && ptr != "DE") {
+		if g.pairs24() && w == 16 && !inst.Volatile && (ptr == "HL" || ptr == "DE" || isIXY(ptr)) && (isWholePair(dst) || isSpill(dst) && ptr != "DE") {
 			switch {
 			case isSpill(dst):
 				g.emit("    PUSH HL")
@@ -1566,7 +1566,7 @@ func (g *z80cg) genInst(inst *Inst) {
 
 		// ADL: the base is a 24-bit pointer; the 16-bit offset's bits 16-23
 		// are unspecified and must be made its zero or sign extension.
-		if g.wide24() && (offPair == "BC" || offPair == "DE") {
+		if g.address24(inst.Src[0]) && (offPair == "BC" || offPair == "DE") {
 			g.emitADLExtendPair(offPair, g.adlOffsetSigned(inst, offReg))
 		}
 		// ADD HL, offPair — only BC/DE/HL/SP valid.
