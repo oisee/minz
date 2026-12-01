@@ -105,6 +105,33 @@ func RepairADLPointerTypes(m *Module) error {
 		for _, b := range f.Blocks {
 			for _, inst := range b.Insts {
 				switch inst.Op {
+				case OpMove:
+					// A narrow integer moved into a pointer (Nanz "ptr: u16"
+					// used as an address) is a conversion: its bits 16-23
+					// are unspecified and must be zero-extended like the
+					// explicit ext addressOperand inserts.
+					src := inst.Src[0]
+					if src != NoReg && IsPointer(inst.Ty) && !isPtr(src) && !isAddressAggregate(info[src].Ty) {
+						if d := defs[src]; d == nil || d.Op != OpConst {
+							ty := info[src].Ty
+							if ty != nil && IsInt(BaseOf(ty)) && ty.Width() <= 16 {
+								inst.Op, inst.SrcTy = OpExt, ty
+							}
+						}
+					}
+				case OpExt, OpSext, OpTrunc:
+					// A conversion that names a pointer source type while its
+					// source register is a narrow integer (the frontend folded
+					// "let p: ^u8 = a" into the use of a) converts from the
+					// integer: reading it as a pointer would take the
+					// unspecified bits 16-23 of the pair as the bank.
+					src := inst.Src[0]
+					if src != NoReg && inst.SrcTy != nil && IsPointer(inst.SrcTy) && !isPtr(src) && !isAddressAggregate(info[src].Ty) {
+						ty := info[src].Ty
+						if ty != nil && IsInt(BaseOf(ty)) && ty.Width() <= 16 {
+							inst.SrcTy = ty
+						}
+					}
 				case OpLoad, OpStore, OpField:
 					if err := addressOperand(inst, &inst.Src[0]); err != nil {
 						return err
