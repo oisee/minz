@@ -832,6 +832,10 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 			if err := mir2.VerifyADLPointers(m, combined); err != nil {
 				return s, err
 			}
+			mir2.AssignValueReprs(m, opt.target())
+			if err := mir2.VerifyValueReprs(m, opt.target()); err != nil {
+				return s, err
+			}
 			mir2.NarrowADLPointerTypes(m)
 		}
 		var codegenErr error
@@ -1026,6 +1030,7 @@ func predictCallWrites(m *mir2.Module, ar *mir2.AllocResult, opt Options, s *Ste
 	if opt.wide24() {
 		restore := mir2.SnapshotADLPointerTypes(m)
 		defer restore()
+		mir2.AssignValueReprs(m, opt.target())
 		mir2.NarrowADLPointerTypes(m)
 	}
 	writes, err := mir2.ProvenCallWrites(m, ar, mir2.Z80CodegenOptions{
