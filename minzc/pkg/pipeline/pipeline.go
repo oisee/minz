@@ -2184,7 +2184,7 @@ func withAssertSandboxStubs(asmSrc string, mir2Funcs map[string]*mir2.Func) stri
 			externNoBlocks[asmutil.SanitizeZ80Label(f.Name)] = true
 		}
 	}
-	hasBody := map[string]bool{} // label name → followed by an instruction or data
+	hasBody := map[string]bool{} // label name → defined with an instruction or data
 	seen := map[string]bool{}
 	var referenced []string
 	for i, line := range lines {
@@ -2193,8 +2193,14 @@ func withAssertSandboxStubs(asmSrc string, mir2Funcs map[string]*mir2.Func) stri
 		if code == "" {
 			continue
 		}
-		if name, ok := strings.CutSuffix(code, ":"); ok && !strings.ContainsAny(name, " \t") {
-			// A label has a body when the next significant line is an
+		if name, rest, ok := cutAsmLabelDef(code); ok {
+			if rest != "" {
+				// "name: DS 2, 0" — the definition carries its body on the
+				// same line; appending a stub would define the label twice.
+				hasBody[name] = true
+				continue
+			}
+			// A bare label has a body when the next significant line is an
 			// instruction or data; consecutive labels (the nanz @extern
 			// section) are empty.
 			body := ""
@@ -2208,6 +2214,12 @@ func withAssertSandboxStubs(asmSrc string, mir2Funcs map[string]*mir2.Func) stri
 				break
 			}
 			hasBody[name] = body != "" && !strings.HasSuffix(body, ":")
+			continue
+		}
+		// "name EQU expr" defines the symbol too (function aliases): never
+		// append a stub label for it.
+		if fields := strings.Fields(code); len(fields) >= 3 && strings.EqualFold(fields[1], "EQU") {
+			hasBody[fields[0]] = true
 			continue
 		}
 		fields := strings.Fields(code)
@@ -2233,8 +2245,8 @@ func withAssertSandboxStubs(asmSrc string, mir2Funcs map[string]*mir2.Func) stri
 		out = append(out, line)
 		code, _, _ := strings.Cut(line, ";")
 		code = strings.TrimSpace(code)
-		name, ok := strings.CutSuffix(code, ":")
-		if !ok || strings.ContainsAny(name, " \t") || hasBody[name] || !seen[name] || !externNoBlocks[name] {
+		name, _, ok := cutAsmLabelDef(code)
+		if !ok || hasBody[name] || !seen[name] || !externNoBlocks[name] {
 			continue
 		}
 		// Empty label of a referenced extern: insert the stub body in place
@@ -2268,6 +2280,22 @@ func withAssertSandboxStubs(asmSrc string, mir2Funcs map[string]*mir2.Func) stri
 		return asmSrc
 	}
 	return strings.Join(out, "\n")
+}
+
+// cutAsmLabelDef splits a leading "name:" label definition from the rest of
+// the line ("name: DS 2, 0" → name, "DS 2, 0", true). The name must be one
+// whitespace-free token; an instruction line (no colon, or a colon inside an
+// operand) is not a definition.
+func cutAsmLabelDef(code string) (name, rest string, ok bool) {
+	i := strings.IndexByte(code, ':')
+	if i < 0 {
+		return "", "", false
+	}
+	name = code[:i]
+	if name == "" || strings.ContainsAny(name, " \t") {
+		return "", "", false
+	}
+	return name, strings.TrimSpace(code[i+1:]), true
 }
 
 // isAsmSymbolTarget reports whether an operand field is a plausible label

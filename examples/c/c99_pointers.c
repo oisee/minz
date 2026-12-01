@@ -69,6 +69,7 @@ uint8_t test_fptr2(void) {
 // assert array_via_ptr() == 30 via z80
 // assert ptr_index() == 40 via z80
 // assert swap_test() == 20 via z80
-// assert ptr_size() == 2 via z80
+// A pointer is 2 bytes on the Z80, 3 under the eZ80 ADL ABI (ADR 0054 §2).
+// assert ptr_size() == 2 via z80 ez80 = 3
 // assert test_fptr() == 42 via z80
 // assert test_fptr2() == 42 via z80

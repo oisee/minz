@@ -48,6 +48,7 @@ type Assert struct {
 	FuncName      string         // function to call
 	Args          []int64        // literal integer arguments
 	Expected      int64          // expected return value (single-return)
+	ExpectedEZ80  *int64         `json:",omitempty"` // expectation on the eZ80 ADL backend (24-bit pointer ABI); nil uses Expected
 	ExpectedMulti []int64        // expected values for multi-return; non-nil overrides Expected
 	Source        string         // original source text (for error messages)
 	Line          int            // source line number
