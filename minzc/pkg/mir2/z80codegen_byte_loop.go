@@ -122,7 +122,7 @@ func (g *z80cg) genFillBytes(x *Inst) {
 		g.emit("    OR C")
 	}
 	g.emitf("    JRS Z, .byte_fill_done_%d", label)
-	if g.wide24() {
+	if g.pairs24() {
 		// ADL: DE is a 24-bit address and LDIR counts all 24 bits of BC.
 		g.emit("    PUSH HL")
 		g.emit("    POP DE")

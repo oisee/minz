@@ -1020,7 +1020,7 @@ func (g *z80cg) genCmp16(inst *Inst) {
 			lhs, rhs = "HL", "DE"
 		} else if rhs == "HL" {
 			// rhs is HL, lhs is BC or IX/IY.  Swap: save rhs(HL)→DE, load lhs→HL.
-			if g.wide24() {
+			if g.pairs24() {
 				g.emit("    PUSH HL") // ADL: all 24 bits of rhs
 				g.emit("    POP DE")
 			} else {
@@ -1037,7 +1037,7 @@ func (g *z80cg) genCmp16(inst *Inst) {
 				g.emit("    LD H, 0")
 			} else if isSpill(lhs) {
 				g.loadSpill16("HL", lhs)
-			} else if g.wide24() {
+			} else if g.pairs24() {
 				g.emitf("    PUSH %s", lhs)
 				g.emit("    POP HL")
 			} else {
@@ -1061,7 +1061,7 @@ func (g *z80cg) genCmp16(inst *Inst) {
 		} else if isSpill(lhs) {
 			g.loadSpill16("HL", lhs)
 			g.invalidate("HL")
-		} else if g.wide24() && isWholePair(lhs) {
+		} else if g.pairs24() && isWholePair(lhs) {
 			g.emitf("    PUSH %s", lhs)
 			g.emit("    POP HL")
 			g.invalidate("HL")
