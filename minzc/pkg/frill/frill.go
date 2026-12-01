@@ -66,7 +66,8 @@ func CompileWithOpts(src, name string, opts CompileOpts) (*hir.Module, error) {
 		src: src, pos: 0, line: 1, name: name,
 		adts: make(map[string]*adtDef), ctors: make(map[string]*adtCtor),
 		arities: make(map[string]int), returnTypes: make(map[string]mir2.Ty), classes: make(map[string][]string),
-		stringIdx: make(map[string]int), varTypes: make(map[string]mir2.Ty),
+		inferredRetTys: make(map[string]bool),
+		stringIdx:      make(map[string]int), varTypes: make(map[string]mir2.Ty),
 		polyFuncs: make(map[string]*polyFunc), polySpeced: make(map[string]bool),
 		ioFuncs: make(map[string]bool),
 		baseDir: opts.BaseDir,
@@ -115,28 +116,29 @@ type adtCtor struct {
 }
 
 type parser struct {
-	src         string
-	pos         int
-	line        int
-	name        string
-	peeked      *token
-	adts        map[string]*adtDef   // type name → definition
-	ctors       map[string]*adtCtor  // constructor name → ctor (for match + expr)
-	autoFuncs   []*hir.Func          // auto-generated helpers (__tag, __payload, lambdas)
-	lambdaCount int                  // counter for unique lambda names
-	strings     []string             // interned string literals
-	stringIdx   map[string]int       // dedup: content → index in strings[]
-	records     []*mir2.StructTy     // record type declarations
-	arities     map[string]int       // function name → param count (for partial application)
-	returnTypes map[string]mir2.Ty   // known function signatures, including Nanz imports
-	varTypes    map[string]mir2.Ty   // variable/param name → declared type (for VarRefExpr)
-	polyFuncs   map[string]*polyFunc // polymorphic function templates
-	polySpeced  map[string]bool      // already-specialized mangled names
-	ioFuncs     map[string]bool      // functions marked as IO (effectful)
-	baseDir     string               // for import resolution
-	lastTuple   []hir.Expr           // pending tuple elements from (e1, e2)
-	classes     map[string][]string  // class name → method names
-	warnings    []string             // linearity warnings
+	src            string
+	pos            int
+	line           int
+	name           string
+	peeked         *token
+	adts           map[string]*adtDef   // type name → definition
+	ctors          map[string]*adtCtor  // constructor name → ctor (for match + expr)
+	autoFuncs      []*hir.Func          // auto-generated helpers (__tag, __payload, lambdas)
+	lambdaCount    int                  // counter for unique lambda names
+	strings        []string             // interned string literals
+	stringIdx      map[string]int       // dedup: content → index in strings[]
+	records        []*mir2.StructTy     // record type declarations
+	arities        map[string]int       // function name → param count (for partial application)
+	returnTypes    map[string]mir2.Ty   // known function signatures, including Nanz imports
+	inferredRetTys map[string]bool      // functions whose return type was inferred, not annotated
+	varTypes       map[string]mir2.Ty   // variable/param name → declared type (for VarRefExpr)
+	polyFuncs      map[string]*polyFunc // polymorphic function templates
+	polySpeced     map[string]bool      // already-specialized mangled names
+	ioFuncs        map[string]bool      // functions marked as IO (effectful)
+	baseDir        string               // for import resolution
+	lastTuple      []hir.Expr           // pending tuple elements from (e1, e2)
+	classes        map[string][]string  // class name → method names
+	warnings       []string             // linearity warnings
 
 }
 
@@ -574,6 +576,35 @@ func (p *parser) parseModule() (*hir.Module, error) {
 	// Append auto-generated helper functions (__tag, __payload)
 	mod.Funcs = append(mod.Funcs, p.autoFuncs...)
 
+	// Forward references: a call to a function parsed later in the module
+	// defaults its result type to u8 (parseCall, callRetTy fallback) because
+	// p.returnTypes does not know the callee yet. The mir2 VM happens to
+	// return the full machine register regardless of that contract, so the
+	// wrong type only surfaces as wrong code on the Z80 backend, which reads
+	// exactly the contract register (A for u8). Now that every signature is
+	// known, adopt the declared return types. A second pass then re-derives
+	// the return types of functions whose annotation was *inferred* from a
+	// body that contained such a mistyped call, and fixes all bodies again.
+	for _, fn := range mod.Funcs {
+		if fn.Body != nil {
+			p.fixForwardCallTypes(fn)
+		}
+	}
+	for _, fn := range mod.Funcs {
+		if fn.Body == nil || !p.inferredRetTys[fn.Name] {
+			continue
+		}
+		if val := bodyReturnValue(fn.Body); val != nil && val.ExprTy() != fn.RetTy {
+			fn.RetTy = val.ExprTy()
+			p.returnTypes[fn.Name] = fn.RetTy
+		}
+	}
+	for _, fn := range mod.Funcs {
+		if fn.Body != nil {
+			p.fixForwardCallTypes(fn)
+		}
+	}
+
 	// Intern string literals as CStrings (null-terminated)
 	for i, s := range p.strings {
 		mod.Strings = append(mod.Strings, s)
@@ -582,6 +613,113 @@ func (p *parser) parseModule() (*hir.Module, error) {
 	}
 
 	return mod, nil
+}
+
+// bodyReturnValue returns the value expression of a function's trailing
+// return statement, or nil.
+func bodyReturnValue(b *hir.Block) hir.Expr {
+	if b == nil || len(b.Body) == 0 {
+		return nil
+	}
+	ret, ok := b.Body[len(b.Body)-1].(*hir.ReturnStmt)
+	if !ok || ret.Val == nil {
+		return nil
+	}
+	return ret.Val
+}
+
+// fixForwardCallTypes rewrites result types that were defaulted to u8 when a
+// call referenced a function parsed later in the module (forward reference).
+// The declared return type is now known, so the call, its let-binding and
+// references to the bound variable all adopt it.
+func (p *parser) fixForwardCallTypes(fn *hir.Func) {
+	fixed := map[string]mir2.Ty{}
+	var walkStmt func(s hir.Stmt)
+	var walkExpr func(e hir.Expr)
+	walkBlock := func(b *hir.Block) {
+		if b == nil {
+			return
+		}
+		for _, s := range b.Body {
+			walkStmt(s)
+		}
+	}
+	walkExpr = func(e hir.Expr) {
+		switch t := e.(type) {
+		case *hir.CallExpr:
+			for _, a := range t.Args {
+				walkExpr(a)
+			}
+			if declared, ok := p.returnTypes[t.Fn]; ok && t.Ty != declared {
+				t.Ty = declared
+			}
+		case *hir.BinExpr:
+			walkExpr(t.L)
+			walkExpr(t.R)
+		case *hir.UnaryExpr:
+			walkExpr(t.X)
+		case *hir.CastExpr:
+			walkExpr(t.X)
+		case *hir.LoadExpr:
+			walkExpr(t.Ptr)
+		case *hir.DerefExpr:
+			walkExpr(t.Ptr)
+		case *hir.CondExpr:
+			walkExpr(t.Cond)
+			walkExpr(t.Then)
+			walkExpr(t.Else)
+		case *hir.LetInExpr:
+			walkExpr(t.Init)
+			if t.Init != nil && t.Init.ExprTy() != t.Ty {
+				t.Ty = t.Init.ExprTy()
+				fixed[t.Name] = t.Ty
+			}
+			walkExpr(t.Body)
+		case *hir.VarRefExpr:
+			if ty, ok := fixed[t.Name]; ok {
+				t.Ty = ty
+			}
+		}
+	}
+	walkStmt = func(s hir.Stmt) {
+		switch t := s.(type) {
+		case *hir.ReturnStmt:
+			if t.Val != nil {
+				walkExpr(t.Val)
+			}
+			for _, v := range t.Vals {
+				walkExpr(v)
+			}
+		case *hir.VarDeclStmt:
+			walkExpr(t.Init)
+			if t.Init != nil && t.Init.ExprTy() != t.Ty {
+				t.Ty = t.Init.ExprTy()
+				fixed[t.Name] = t.Ty
+			}
+		case *hir.AssignStmt:
+			walkExpr(t.Target)
+			walkExpr(t.Val)
+		case *hir.ExprStmt:
+			walkExpr(t.Expr)
+		case *hir.StoreStmt:
+			walkExpr(t.Ptr)
+			walkExpr(t.Val)
+		case *hir.TupleLetStmt:
+			walkExpr(t.Call)
+		case *hir.IfStmt:
+			walkExpr(t.Cond)
+			walkBlock(t.Then)
+			walkBlock(t.Else)
+		case *hir.WhileStmt:
+			walkExpr(t.Cond)
+			walkBlock(t.Body)
+		case *hir.ForRangeStmt:
+			walkExpr(t.Start)
+			walkExpr(t.End)
+			walkBlock(t.Body)
+		}
+	}
+	walkBlock(fn.Body)
 }
 
 // parseTypeDecl: type Name = Ctor1 | Ctor2 of ty | Ctor3
@@ -1178,6 +1316,7 @@ func (p *parser) parseLet() (*hir.Func, error) {
 	if inferRetTy && body != nil {
 		fn.RetTy = body.ExprTy()
 		p.returnTypes[fn.Name] = fn.RetTy
+		p.inferredRetTys[fn.Name] = true
 	}
 
 	// where-bindings come BEFORE the let-in bindings and body
