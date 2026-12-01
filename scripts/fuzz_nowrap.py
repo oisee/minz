@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Differential fuzzer for narrow index arithmetic near the 16-bit wrap, -b ez80.
+
+Under the eZ80 ADL pointer ABI a 16-bit index is widened to 24 bits before
+the address add, so sym + (i + k) may be emitted as (sym + k) + i only when
+i + k provably does not wrap (#370; mir2 nowrap_range.go). Each seed
+generates one function f(p0, p1, ...) -> u16 of one to three statements over
+a 32-byte array arr and a 256-byte array tab, each accessing arr[i + K] (or
+tab[j + K] with a byte index) with i in a window that keeps the access in
+bounds: either 0 <= i + K < 32, or i in 65536-K .. 65535, where the 16-bit
+sum wraps to 0 .. K-1. The shapes:
+
+  - up:    i = start; while i < bound { s = s*3 + arr[i + K]; i += 1 },
+           bound a literal, a parameter, parameter & mask, a byte
+           (u8 of a parameter), or the clamped count of
+           "c = 0; if n > K0 { c = n - K0 }; if c > lim { c = lim }";
+           start a literal 0 (low window only) or a parameter;
+  - down:  i = start; while i > bound { s = s*3 + arr[i + K]; i -= 1 };
+  - guard: if i < C (or <=, >, >=, either branch) { s = s*3 + arr[i + K] };
+  - mask:  s = s*3 + arr[(i & M) + K];
+  - byte:  j: u8 = start; while j < bound { s = s*3 + tab[j] + tab[j + K] }
+           (the u8 index wraps at 256; adjacent elements, index sharing).
+
+Every statement's parameters get two value sets chosen by the generator (both
+keep every executed access in bounds); the oracle is a Python model of the
+16-bit arithmetic. The same function is emitted in C and Nanz with
+`assert f(...) == V` for both sets and compiled with mz -b ez80
+--asserts-force ez80 (pkg/ez80emu), default and --Osize. The number of folded
+addresses (arr+K / tab+K in the assembly) is reported to show how often the
+proven path is taken.
+
+  scripts/fuzz_nowrap.py --mz MZ --seed 0 --count 2000 -j 3 --output DIR
+"""
+import argparse, concurrent.futures, json, re, subprocess, sys, tempfile
+from pathlib import Path
+
+N = 32          # arr size
+SETS = 2        # assert value sets per program
+MAXIT = 48      # loop iterations at most
+
+
+def arr_val(k, mul, add):
+    return (k * mul + add) & 255
+
+
+class Gen:
+    def __init__(s, seed):
+        import random
+        s.r = random.Random(seed)
+        s.params = []          # names
+        s.vals = [[] for _ in range(SETS)]
+        s.stmts = []           # (c_lines, nanz_lines, eval_fn)
+        s.mul = s.r.randrange(1, 256, 2)
+        s.add = s.r.randrange(256)
+        s.tmul = s.r.randrange(1, 256, 2)
+        s.tadd = s.r.randrange(256)
+        s.locals = []          # (name, type) declared at the top
+
+    def param(s, values):
+        name = f"p{len(s.params)}"
+        s.params.append(name)
+        for n in range(SETS):
+            s.vals[n].append(values[n] & 0xFFFF)
+        return name
+
+    def window(s, k):
+        """A window of i values for which (i + k) & 0xFFFF < N."""
+        if s.r.random() < 0.5:
+            return (0, N - k - 1)
+        return (0x10000 - k, 0xFFFF)
+
+    def range_in(s, k, lo_hi=None):
+        """start, end (exclusive) inside one window, at most MAXIT apart; may be empty."""
+        lo, hi = lo_hi or s.window(k)
+        a = s.r.randint(lo, hi)
+        b = min(s.r.randint(a, min(hi, a + MAXIT - 1)) + 1, 0xFFFF)
+        if s.r.random() < 0.1 or b < a:
+            b = a  # empty
+        return a, b
+
+    def a(s, idx):  # arr element in the oracle
+        return arr_val(idx & 0xFFFF, s.mul, s.add)
+
+    def t(s, idx):
+        return arr_val(idx & 0xFF, s.tmul, s.tadd)
+
+    def up(s):
+        r = s.r
+        k = r.randint(1, 8)
+        kind = r.choice(['lit', 'param', 'mask', 'byte', 'clamp'])
+        lit_start = kind != 'lit' and r.random() < 0.3
+        s.m = r.choice([0xFFFF, 0x7FFF, 0x00FF, 0x003F, 0xFFF8, 0x0FFF])
+        s.k0 = r.randint(1, 8)
+        sets = []
+        for n in range(SETS):
+            for _ in range(200):
+                lohi = (0, N - k - 1) if lit_start else s.window(k)
+                st, en = s.range_in(k, lohi)
+                if lit_start:
+                    st = 0
+                    en = min(en, N - k)
+                ok, extra = s.realise_bound(kind, en, k)
+                if ok:
+                    sets.append((st, en, extra))
+                    break
+            else:
+                ok, extra = s.realise_bound(kind, 0, k)
+                if not ok:
+                    raise RuntimeError('bound 0 not realisable')
+                sets.append((0, 0, extra))
+        if kind == 'lit':
+            st, en, _ = sets[0]
+            sets = [(st, en, None)] * SETS
+        i = s.fresh('i')
+        cs, ns = [], []
+        if lit_start:
+            start_c = start_n = "0"
+        elif kind == 'lit':
+            start_c = start_n = str(sets[0][0])
+        else:
+            ps = s.param([x[0] for x in sets])
+            start_c = start_n = ps
+        bc, bn, bound_eval = s.bound_expr(kind, sets, k, cs, ns)
+        s.locals.append((i, 'u16'))
+        cs += [f"{i} = {start_c};", f"while ({i} < {bc}) {{ s = (unsigned short)(s * 3 + arr[{i} + {k}]); {i}++; }}"]
+        ns += [f"{i} = {start_n}", f"while {i} < {bn} {{", f"    s = s * 3 + u16(arr[{i} + {k}])", f"    {i} = {i} + 1", "}"]
+
+        def ev(s_, vals, n, st0=sets, lit=lit_start, kind=kind):
+            st = 0 if lit else (st0[0][0] if kind == 'lit' else None)
+            if st is None:
+                st = vals[s.params.index(ps)]
+            b = bound_eval(vals)
+            i_ = st
+            while i_ < b:
+                s_ = (s_ * 3 + s.a(i_ + k)) & 0xFFFF
+                i_ += 1
+            return s_
+        s.stmts.append((cs, ns, ev))
+
+    def realise_bound(s, kind, en, k):
+        """Parameter values giving the bound value en for this kind (ok, extra)."""
+        r = s.r
+        if kind in ('lit', 'param'):
+            return True, en
+        if kind == 'mask':
+            m = s.m
+            if en & ~m:
+                return False, None
+            x = en | (r.randrange(0x10000) & ~m & 0xFFFF)
+            return True, (x, m)
+        if kind == 'byte':
+            if en > 255:
+                return False, None
+            return True, (en | (r.randrange(256) << 8))
+        # clamp: c = n > K0 ? n - K0 : 0; c = min(c, lim); bound = c
+        k0 = s.k0
+        if r.random() < 0.5:   # the n side decides
+            nval = en + k0 if en > 0 else r.randint(0, k0)
+            if nval > 0xFFFF:
+                return False, None
+            lim = r.randint(en, 0xFFFF)
+        else:                  # lim decides
+            lim = en
+            nval = r.randint(min(en + k0, 0xFFFF), 0xFFFF)
+            if nval - k0 < en:
+                return False, None
+        return True, (nval, lim, k0)
+
+    def bound_expr(s, kind, sets, k, cs, ns):
+        if kind == 'lit':
+            v = sets[0][1]
+            return str(v), str(v), lambda vals: v
+        if kind == 'param':
+            p = s.param([x[1] for x in sets])
+            return p, p, lambda vals: vals[s.params.index(p)]
+        if kind == 'mask':
+            m = s.m
+            p = s.param([x[2][0] for x in sets])
+            return f"({p} & {m})", f"({p} & {m})", lambda v: v[s.params.index(p)] & m
+        if kind == 'byte':
+            p = s.param([x[2] for x in sets])
+            return f"(unsigned char){p}", f"u16(u8({p}))", lambda v: v[s.params.index(p)] & 0xFF
+        # clamp
+        k0 = s.k0
+        pn = s.param([x[2][0] for x in sets])
+        pl = s.param([x[2][1] for x in sets])
+        c = s.fresh('c')
+        s.locals.append((c, 'u16'))
+        cs += [f"{c} = 0;", f"if ({pn} > {k0}) {c} = {pn} - {k0};", f"if ({c} > {pl}) {c} = {pl};"]
+        ns += [f"{c} = 0", f"if {pn} > {k0} {{ {c} = {pn} - {k0} }}", f"if {c} > {pl} {{ {c} = {pl} }}"]
+
+        def ev(v):
+            n_, l_ = v[s.params.index(pn)], v[s.params.index(pl)]
+            cc = (n_ - k0) & 0xFFFF if n_ > k0 else 0
+            return l_ if cc > l_ else cc
+        return c, c, ev
+
+    def down(s):
+        r = s.r
+        k = r.randint(1, 8)
+        lit = r.random() < 0.3
+        sets = []
+        for n in range(SETS):
+            lo, hi = s.window(k)           # i runs start down to bound + 1, all >= max(lo, 1)
+            st = r.randint(max(lo, 1), hi)
+            bd = r.randint(max(lo, 1, st - MAXIT) - 1, st)
+            sets.append((st, bd))
+        if lit:
+            sets = [sets[0]] * SETS
+        i = s.fresh('i')
+        s.locals.append((i, 'u16'))
+        if lit:
+            st_c, bd_c = str(sets[0][0]), str(sets[0][1])
+            ps = pb = None
+        else:
+            ps = s.param([x[0] for x in sets])
+            pb = s.param([x[1] for x in sets])
+            st_c, bd_c = ps, pb
+        cs = [f"{i} = {st_c};", f"while ({i} > {bd_c}) {{ s = (unsigned short)(s * 3 + arr[{i} + {k}]); {i}--; }}"]
+        ns = [f"{i} = {st_c}", f"while {i} > {bd_c} {{", f"    s = s * 3 + u16(arr[{i} + {k}])", f"    {i} = {i} - 1", "}"]
+
+        def ev(s_, vals, n):
+            if lit:
+                st, bd = sets[0]
+            else:
+                st, bd = vals[s.params.index(ps)], vals[s.params.index(pb)]
+            i_ = st
+            while i_ > bd:
+                s_ = (s_ * 3 + s.a(i_ + k)) & 0xFFFF
+                i_ -= 1
+            return s_
+        s.stmts.append((cs, ns, ev))
+
+    def guard(s):
+        r = s.r
+        k = r.randint(1, 8)
+        op = r.choice(['<', '<=', '>', '>='])
+        c = r.choice([4, N - k - 1, N - k, 1000, 0x7FFF, 0xFFF0, 0x10000 - k - 1, 0xFFFE])
+        inside = r.random() < 0.7    # access on the branch where the compare holds
+        holds = {'<': lambda x: x < c, '<=': lambda x: x <= c, '>': lambda x: x > c, '>=': lambda x: x >= c}[op]
+        safe = lambda x: holds(x) != inside or (x + k) & 0xFFFF < N
+        vals = []
+        for n in range(SETS):
+            x = None
+            for _ in range(200):
+                lo, hi = s.window(k) if r.random() < 0.8 else (0, 0xFFFF)
+                y = r.randint(lo, hi)
+                if safe(y):
+                    x = y
+                    break
+            if x is None:
+                x = next((y for y in (0, 0xFFFF, c, c + 1, c - 1) if 0 <= y <= 0xFFFF and safe(y)), None)
+            if x is None:
+                return s.mask()
+            vals.append(x)
+        p = s.param(vals)
+        acc_c = f"s = (unsigned short)(s * 3 + arr[{p} + {k}]);"
+        acc_n = f"s = s * 3 + u16(arr[{p} + {k}])"
+        if inside:
+            cs = [f"if ({p} {op} {c}) {{ {acc_c} }} else {{ s = (unsigned short)(s + 1); }}"]
+            ns = [f"if {p} {op} {c} {{", f"    {acc_n}", "} else {", "    s = s + 1", "}"]
+        else:
+            cs = [f"if ({p} {op} {c}) {{ s = (unsigned short)(s + 1); }} else {{ {acc_c} }}"]
+            ns = [f"if {p} {op} {c} {{", "    s = s + 1", "} else {", f"    {acc_n}", "}"]
+
+        def ev(s_, v, n):
+            x = v[s.params.index(p)]
+            if holds(x) == inside:
+                return (s_ * 3 + s.a(x + k)) & 0xFFFF
+            return (s_ + 1) & 0xFFFF
+        s.stmts.append((cs, ns, ev))
+
+    def mask(s):
+        r = s.r
+        k = r.randint(1, 8)
+        m = r.choice([1, 3, 7, 15, N - k - 1, 0xFFFF])
+        vals = []
+        for n in range(SETS):
+            if m == 0xFFFF or ((m + k) >= N):
+                lo, hi = s.window(k)
+                vals.append(r.randint(lo, hi))
+            else:
+                vals.append(r.randrange(0x10000))
+        if any(((x & m) + k) & 0xFFFF >= N for x in vals):
+            m = 0xFFFF
+            vals = [r.randint(*s.window(k)) for _ in range(SETS)]
+        p = s.param(vals)
+        cs = [f"s = (unsigned short)(s * 3 + arr[({p} & {m}) + {k}]);"]
+        ns = [f"s = s * 3 + u16(arr[({p} & {m}) + {k}])"]
+
+        def ev(s_, v, n):
+            x = v[s.params.index(p)]
+            return (s_ * 3 + s.a((x & m) + k)) & 0xFFFF
+        s.stmts.append((cs, ns, ev))
+
+    def byte(s):
+        r = s.r
+        k = r.randint(1, 4)
+        lit = r.random() < 0.3
+        sets = []
+        for n in range(SETS):
+            a = r.randint(0, 255)
+            b = min(255, a + r.randint(0, MAXIT))
+            sets.append((a, b))
+        if lit:
+            sets = [sets[0]] * SETS
+        j = s.fresh('j')
+        s.locals.append((j, 'u8'))
+        if lit:
+            st_c, bd_c = str(sets[0][0]), str(sets[0][1])
+            ps = pb = None
+            st_n, bd_n = st_c, bd_c
+        else:
+            ps = s.param([x[0] for x in sets])
+            pb = s.param([x[1] for x in sets])
+            st_c, bd_c = f"(unsigned char){ps}", f"(unsigned char){pb}"
+            st_n, bd_n = f"u8({ps})", f"u8({pb})"
+        cs = [f"{j} = {st_c};",
+              f"while ({j} < {bd_c}) {{ s = (unsigned short)(s * 3 + tab[{j}] + tab[(unsigned char)({j} + {k})]); {j}++; }}"]
+        ns = [f"{j} = {st_n}", f"while {j} < {bd_n} {{", f"    s = s * 3 + u16(tab[{j}]) + u16(tab[{j} + {k}])", f"    {j} = {j} + 1", "}"]
+
+        def ev(s_, v, n):
+            if lit:
+                a, b = sets[0]
+            else:
+                a, b = v[s.params.index(ps)] & 255, v[s.params.index(pb)] & 255
+            j_ = a
+            while j_ < b:
+                s_ = (s_ * 3 + s.t(j_) + s.t(j_ + k)) & 0xFFFF
+                j_ += 1
+            return s_
+        s.stmts.append((cs, ns, ev))
+
+    def fresh(s, base):
+        s.ntmp = getattr(s, 'ntmp', 0) + 1
+        return f"{base}{s.ntmp}"
+
+    def program(s):
+        for _ in range(s.r.randint(1, 3)):
+            s.r.choice([s.up, s.up, s.down, s.guard, s.mask, s.byte])()
+        if not s.params:
+            s.param([s.r.randrange(0x10000) for _ in range(SETS)])
+
+    def expected(s):
+        out = []
+        for n in range(SETS):
+            acc = 0
+            for (_, _, ev) in s.stmts:
+                acc = ev(acc, s.vals[n], n)
+            out.append(acc)
+        return out
+
+
+def render(g, lang, want):
+    arr = ', '.join(str(arr_val(k, g.mul, g.add)) for k in range(N))
+    tab = ', '.join(str(arr_val(k, g.tmul, g.tadd)) for k in range(256))
+    if lang == 'c':
+        out = [f"unsigned char arr[{N}] = {{{arr}}};", f"unsigned char tab[256] = {{{tab}}};"]
+        sig = ', '.join(f"unsigned short {p}" for p in g.params)
+        out.append(f"unsigned short f({sig}) {{")
+        out.append("    unsigned short s = 0;")
+        for (name, ty) in g.locals:
+            out.append(f"    {'unsigned char' if ty == 'u8' else 'unsigned short'} {name};")
+        for (cs, _, _) in g.stmts:
+            out += ["    " + l for l in cs]
+        out += ["    return s;", "}"]
+        for n in range(SETS):
+            out.append(f"// assert f({', '.join(str(v) for v in g.vals[n])}) == {want[n]}")
+        return '\n'.join(out) + '\n'
+    out = [f"global arr: [u8; {N}] = [{arr}]", f"global tab: [u8; 256] = [{tab}]"]
+    sig = ', '.join(f"{p}: u16" for p in g.params)
+    out.append(f"fun f({sig}) -> u16 {{")
+    out.append("    var s: u16 = 0")
+    for (name, ty) in g.locals:
+        out.append(f"    var {name}: {ty} = 0")
+    for (_, ns, _) in g.stmts:
+        out += ["    " + l for l in ns]
+    out += ["    return s", "}"]
+    for n in range(SETS):
+        out.append(f"assert f({', '.join(str(v) for v in g.vals[n])}) == {want[n]}")
+    return '\n'.join(out) + '\n'
+
+
+def run(cmd, timeout):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=timeout)
+        return p.returncode, p.stdout
+    except subprocess.TimeoutExpired:
+        return None, 'timeout'
+
+
+FOLD = re.compile(r'\b(arr|tab)\+\d+')
+
+
+def fuzz_one(seed, mz, timeout, outdir):
+    g = Gen(seed)
+    g.program()
+    want = g.expected()
+    res = {'seed': seed, 'want': want, 'folds': 0}
+    failures = []
+    with tempfile.TemporaryDirectory(prefix='fuzz-nowrap-') as t:
+        t = Path(t)
+        for lang, ext in (('c', '.c'), ('nanz', '.nanz')):
+            src = render(g, lang, want)
+            path = t / ('case' + ext)
+            path.write_text(src)
+            for prof in ([], ['--Osize']):
+                asm = t / 'out.asm'
+                rc, out = run([mz, str(path), '-b', 'ez80', '--asserts-force', 'ez80', '--assert-receipt', '-o', str(asm)] + prof, timeout)
+                ok = rc == 0 and f'executed={SETS} passed={SETS}' in out
+                if ok and asm.exists():
+                    res['folds'] += len(FOLD.findall(asm.read_text(errors='replace')))
+                if not ok:
+                    err = next((l for l in out.splitlines() if 'rror' in l or 'got' in l), out.strip()[-200:])
+                    failures.append({'lang': lang, 'profile': prof[0] if prof else 'default', 'error': err})
+                    (outdir / f"seed-{seed}{ext}").write_text(src)
+    res['status'] = 'pass' if not failures else 'fail'
+    res['failures'] = failures
+    return res
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    a.add_argument('--mz', required=True)
+    a.add_argument('--seed', type=int, default=0)
+    a.add_argument('--count', type=int, default=200)
+    a.add_argument('-j', type=int, default=3)
+    a.add_argument('--timeout', type=float, default=60)
+    a.add_argument('--output', type=Path, required=True)
+    a.add_argument('--print', action='store_true', help='print the Nanz and C programs of --seed and exit')
+    o = a.parse_args()
+    o.output.mkdir(parents=True, exist_ok=True)
+    if o.print:
+        g = Gen(o.seed); g.program(); w = g.expected()
+        print(render(g, 'nanz', w)); print(render(g, 'c', w))
+        return 0
+    mz = str(Path(o.mz).resolve())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=o.j) as pool:
+        results = list(pool.map(lambda s: fuzz_one(s, mz, o.timeout, o.output), range(o.seed, o.seed + o.count)))
+    (o.output / 'results.json').write_text(json.dumps(results, indent=1) + '\n')
+    by = {}
+    for r in results:
+        by[r['status']] = by.get(r['status'], 0) + 1
+    for k, v in sorted(by.items()):
+        print(f"{k}: {v}")
+    for r in results:
+        if r['status'] != 'pass':
+            print(f"seed {r['seed']}: {r['status']}: {r.get('failures')}")
+    print(f"folded addresses (arr+K / tab+K) in passing products: {sum(r['folds'] for r in results)}, "
+          f"seeds with a fold: {sum(1 for r in results if r['folds'])}")
+    print(f"Passing seeds: {by.get('pass', 0)}/{len(results)} (C and Nanz, default and --Osize each)")
+    return 0 if by.get('pass', 0) == len(results) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
