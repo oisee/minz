@@ -106,3 +106,12 @@ func TestEZ80WordStoreRestoresHLItself(t *testing.T) {
 		prev = s
 	}
 }
+
+// p = p.bytes(2) is a ptr_add of a constant. It now advances the pointer in
+// place with INC rr, as ptr_bump does, instead of LD BC,2 / ADD HL,BC.
+func TestEZ80PointerSmallConstStepIsInc(t *testing.T) {
+	body := checkLoopRegsWalk(t)
+	if strings.Contains(body, "LD BC, 2") || !strings.Contains(body, "INC HL\n    INC HL") {
+		t.Fatalf("p.bytes(2) not emitted as INC HL / INC HL:\n%s", body)
+	}
+}

@@ -1482,6 +1482,9 @@ func (g *z80cg) genInst(inst *Inst) {
 		// the base; the subsequent OpLoad emits POP HL to restore it.
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
+		if g.tryPtrAddSmallConst(inst) {
+			return
+		}
 		// ADL: the fused forms widen the offset first (adlPtrAddWiden); the
 		// byte-wise form, a 16-bit sum, is not used (ADR 0054 §3).
 		if g.tryPtrAddForms(inst) {
