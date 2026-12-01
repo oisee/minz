@@ -61,6 +61,7 @@ type Steps struct {
 	Allocation                *mir2.AllocResult     // physical locations used by Z80 codegen
 	Assembly                  string                // Final .a80 text
 	SandboxAssembly           string                // assert-sandbox variant (AssertSandbox codegen); empty = reuse Assembly
+	FunctionVariants          map[string]FunctionVariant // winning variant recipes of the emitted product
 	sandboxValidationLog      []string              // discarded Z80-VALIDATE report of the sandbox emission
 	ez80Body                  string                // eZ80: emitted body before the output-shape wrapper
 	Traces                    map[string]*FuncTrace // per-function compilation trace (keyed by func name)
@@ -165,6 +166,11 @@ type Options struct {
 	// disableShiftCarryPreference: the module's codegen refused the
 	// preferred homes (see compileMIRProductSteps); allocate without it.
 	disableShiftCarryPreference bool
+	// assertSandboxEmission: generate Steps.SandboxAssembly even though the
+	// trials compile with AssertMode none (compileVariantSearch sets this for
+	// its products; the final winning product needs the assert-sandbox
+	// emission without executing asserts per trial).
+	assertSandboxEmission bool
 	// CPMApplicationEntry selects ordinary native CP/M application entry,
 	// independently of the guarded runtime and semantic bare/called harnesses.
 	CPMApplicationEntry bool            `json:",omitempty"`
@@ -443,7 +449,11 @@ func compileMIRSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[string]
 	if !opt.SkipZ80Emission || NeedsZ80Asserts(hm, opt.AssertMode) {
 		// Z80 binary assertion checks (skip for eZ80 — different encoding).
 		if opt.Backend != "ez80" && opt.AssertMode != "mir2" && opt.AssertMode != "none" && opt.AssertMode != "wasm" {
-			if err := RunAssertsZ80Target(hm, m, s.Allocation, s.assertSandboxAssembly(m, opt), opt.target()); err != nil {
+			assertAsm := s.SandboxAssembly
+			if assertAsm == "" {
+				assertAsm = s.Assembly
+			}
+			if err := RunAssertsZ80Target(hm, m, s.Allocation, assertAsm, opt.target()); err != nil {
 				return s, err
 			}
 		}
@@ -892,6 +902,41 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 
 		// Deduplicate labels in assembly.
 		s.Assembly = dedupAsmLabels(s.Assembly)
+
+		// Assert-sandbox variant: the same codegen options (the caller's
+		// FunctionVariants are the selected variant decisions here) with
+		// AssertSandbox enabled, so calls to symbols with no function in the
+		// module (dropped C prototypes, host-only externs) pick up their
+		// convention-register result when an assert executes them. Product
+		// output above is never affected. Generated only for the final
+		// product, never inside variant-search trials.
+		s.FunctionVariants = opt.FunctionVariants
+		assertsAllowSandbox := (opt.AssertMode != "none" && opt.AssertMode != "mir2" && opt.AssertMode != "wasm") || opt.assertSandboxEmission
+		if assertsAllowSandbox && !opt.SkipZ80Emission {
+			sandboxValidationLog := []string{}
+			sandboxAsm, sandboxErr := mir2.Z80Codegen(m, combined, mir2.Z80CodegenOptions{
+				FullABI:                   fullABI,
+				OptimizeForSize:           opt.OptSize,
+				FunctionOptions:           variantCodegenOptions(opt),
+				CalledMain:                opt.Backend == "ez80" || opt.CPMApplicationEntry || opt.Runtime == mir2.Z80RuntimeAgonZ80,
+				CPMApplicationEntry:       opt.CPMApplicationEntry,
+				ZXApplicationEntry:        opt.ZXApplicationEntry,
+				Runtime:                   opt.Runtime,
+				RuntimeStackBytes:         opt.RuntimeStackBytes,
+				UnsignedPairComparePolicy: s.UnsignedPairComparePolicy,
+				NoExactClobbers:           opt.NoExactClobbers,
+				DisableLoopRotation:       s.DisableLoopRotation,
+				ADL:                       opt.Backend == "ez80",
+				Target:                    opt.target(),
+				AssertSandbox:             true,
+				ValidationLog:             &sandboxValidationLog,
+			})
+			if sandboxErr == nil {
+				s.SandboxAssembly = emitExternStubs(sandboxAsm, m)
+			}
+			// A sandbox codegen error never breaks the build: the runners fall
+			// back to the product assembly (the historical behavior).
+		}
 
 		// eZ80: place the ADL body in the selected output shape.
 		if opt.Backend == "ez80" {
@@ -1502,60 +1547,6 @@ func RunAssertsZ80Target(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, a
 		}
 	}
 	return nil
-}
-
-// assertSandboxAssembly returns the assert-sandbox Z80 product: the same
-// codegen as the emitted product with AssertSandbox enabled, so calls to
-// symbols with no function in the module (dropped C prototypes, host-only
-// externs) pick up their convention-register result. Product output
-// (Steps.Assembly) is never affected. The result is cached on the Steps.
-func (s *Steps) assertSandboxAssembly(m *mir2.Module, opt Options) string {
-	if s.SandboxAssembly != "" {
-		return s.SandboxAssembly
-	}
-	asm, err := mir2.Z80Codegen(m, s.Allocation, mir2.Z80CodegenOptions{
-		FullABI:                   nil,
-		OptimizeForSize:           opt.OptSize,
-		FunctionOptions:           s.sandboxFunctionOptions(opt),
-		CalledMain:                opt.Backend == "ez80" || opt.CPMApplicationEntry || opt.Runtime == mir2.Z80RuntimeAgonZ80,
-		CPMApplicationEntry:       opt.CPMApplicationEntry,
-		ZXApplicationEntry:        opt.ZXApplicationEntry,
-		Runtime:                   opt.Runtime,
-		RuntimeStackBytes:         opt.RuntimeStackBytes,
-		UnsignedPairComparePolicy: s.UnsignedPairComparePolicy,
-		NoExactClobbers:           opt.NoExactClobbers,
-		DisableLoopRotation:       s.DisableLoopRotation,
-		ADL:                       opt.Backend == "ez80",
-		Target:                    opt.target(),
-		AssertSandbox:             true,
-		// The sandbox emission must stay silent: its Z80-VALIDATE report is
-		// discarded, never duplicated on stdout.
-		ValidationLog: &s.sandboxValidationLog,
-	})
-	if err != nil {
-		// Sandbox codegen must never break assertion runs: fall back to the
-		// product assembly (the historical behavior).
-		return s.Assembly
-	}
-	asm = emitExternStubs(asm, m)
-	s.SandboxAssembly = asm
-	return asm
-}
-
-// sandboxFunctionOptions reconstructs the per-function codegen options of the
-// emitted product: explicit user variants plus the selected variant-search
-// decisions (their MIR-level axes are already baked into the module).
-func (s *Steps) sandboxFunctionOptions(opt Options) map[string]mir2.Z80FunctionOptions {
-	p := variantCodegenOptions(opt)
-	for _, d := range s.VariantDecisions {
-		p[d.Function] = mir2.Z80FunctionOptions{
-			CompactByteLoops: d.Recipe.CompactByteLoops,
-			BitTests:         d.Recipe.BitTests,
-			DJNZTrampoline:   d.Recipe.DJNZTrampoline,
-			CompactShifts:    d.Recipe.CompactShifts,
-		}
-	}
-	return p
 }
 
 // runOneAssertZ80 runs a single assert on a fresh emulator (top-level, isolated).
