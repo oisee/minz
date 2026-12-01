@@ -18,6 +18,7 @@ sum wraps to 0 .. K-1. The shapes:
   - down:  i = start; while i > bound { s = s*3 + arr[i + K]; i -= 1 };
   - guard: if i < C (or <=, >, >=, either branch) { s = s*3 + arr[i + K] };
   - mask:  s = s*3 + arr[(i & M) + K];
+  - ext:   s = s*3 + arr[u16(b >> SH) + K] or arr[u16(b & M) + K], b a byte;
   - byte:  j: u8 = start; while j < bound { s = s*3 + tab[j] + tab[j + K] }
            (the u8 index wraps at 256; adjacent elements, index sharing).
 
@@ -293,6 +294,28 @@ class Gen:
             return (s_ * 3 + s.a((x & m) + k)) & 0xFFFF
         s.stmts.append((cs, ns, ev))
 
+    def ext(s):
+        """arr[u16(b >> sh) + K] / arr[u16(b & m) + K]: a zero-extended byte
+        expression as the index (the extension feeds the folded add)."""
+        r = s.r
+        k = r.randint(1, 8)
+        if r.random() < 0.5:
+            sh = r.randint(4, 7)
+            op_c, op_n, f = f">> {sh}", f">> {sh}", (lambda b, sh=sh: b >> sh)
+        else:
+            m = r.choice([1, 3, 7, 15, 31 - k])
+            op_c, op_n, f = f"& {m}", f"& {m}", (lambda b, m=m: b & m)
+        p = s.param([r.randrange(0x10000) for _ in range(SETS)])
+        b = s.fresh('b')
+        s.locals.append((b, 'u8'))
+        cs = [f"{b} = (unsigned char){p};", f"s = (unsigned short)(s * 3 + arr[(unsigned short)({b} {op_c}) + {k}]);"]
+        ns = [f"{b} = u8({p})", f"s = s * 3 + u16(arr[u16({b} {op_n}) + {k}])"]
+
+        def ev(s_, v, n):
+            x = f(v[s.params.index(p)] & 255)
+            return (s_ * 3 + s.a(x + k)) & 0xFFFF
+        s.stmts.append((cs, ns, ev))
+
     def byte(s):
         r = s.r
         k = r.randint(1, 4)
@@ -337,7 +360,7 @@ class Gen:
 
     def program(s):
         for _ in range(s.r.randint(1, 3)):
-            s.r.choice([s.up, s.up, s.down, s.guard, s.mask, s.byte])()
+            s.r.choice([s.up, s.up, s.down, s.guard, s.mask, s.ext, s.byte])()
         if not s.params:
             s.param([s.r.randrange(0x10000) for _ in range(SETS)])
 
