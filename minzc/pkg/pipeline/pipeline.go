@@ -771,6 +771,15 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		}
 	}
 
+	// eZ80 ADL: no-wrap proofs for word adds of a constant, taken while the
+	// MIR is still SSA (nowrap_range.go). The emitter folds sym + (i + k)
+	// into (sym+k) + i only with such a proof (#370).
+	if opt.wide24() && w39Int("MZ_W59_NOWRAP", 1) != 0 {
+		for _, f := range m.Funcs {
+			mir2.MarkADLNoWrapAdds(f)
+		}
+	}
+
 	// Register allocation: per-function PBQP, combined result for codegen.
 	for _, f := range m.Funcs {
 		mir2.PreallocCoalesce(f) // BUG-001 fix: union block-arg/param pairs before PBQP
