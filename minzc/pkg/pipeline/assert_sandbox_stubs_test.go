@@ -45,3 +45,28 @@ func TestAssertSandboxStubsUndefinedExtern(t *testing.T) {
 		t.Errorf("z80 sandbox assert: %v", err)
 	}
 }
+
+// The eZ80 assert program gets the same accommodation: an addressless @extern
+// keeps a bare label in the product body, so an assert that calls through it
+// must not fall through the label into unrelated code until the cycle limit
+// (examples/nanz/canvas_house.nanz sandbox, "no return after 400000000 cycles").
+func TestEZ80AssertSandboxStubsUndefinedExtern(t *testing.T) {
+	hm, err := nanz.Parse(assertSandboxStubSrc, "sandbox_stub.nanz")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	opt := DefaultOptions()
+	opt.Backend = "ez80"
+	opt.AssertMode = "none"
+	steps, err := CompileHIRSteps(hm, opt)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	// Product output: the extern stays a bare, undefined label.
+	if strings.Count(steps.EZ80Body(), "host_nop:") != 1 {
+		t.Fatalf("product eZ80 body must reference host_nop exactly once as a bare label:\n%s", steps.EZ80Body())
+	}
+	if err := RunAssertsEZ80(hm, steps.MIR2Module, steps.Allocation, steps.EZ80Body()); err != nil {
+		t.Errorf("eZ80 sandbox assert: %v", err)
+	}
+}

@@ -475,7 +475,13 @@ func EZ80AssertEach(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, body s
 	if !wanted {
 		return nil
 	}
-	prog, err := assembleEZ80Program(body)
+	// The assert sandbox, like the z80 one, defines call targets that have no
+	// executable body: addressless @extern functions keep a bare label in
+	// product output (their bodies live on the host or a later link step), so
+	// executing them here would fall through the label into unrelated code and
+	// run to the cycle limit (examples/nanz/canvas_house.nanz sandbox). The
+	// stub returns zeroes in A and HL, valid ADL text.
+	prog, err := assembleEZ80Program(withAssertSandboxStubs(body, mir2Funcs))
 	if err != nil {
 		return fmt.Errorf("eZ80 asserts: assemble program: %w", err)
 	}
