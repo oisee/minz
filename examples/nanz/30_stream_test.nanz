@@ -1,31 +1,35 @@
 // Stream abstraction E2E tests — BufStream + NullStream
 // All tests via mir2 (VM-friendly, no Z80 regalloc issues)
+// The descriptor keeps the buffer as a pointer-typed field so the stream is
+// correct on both Z80 (16-bit pointers) and eZ80 ADL (24-bit pointers).
 
 // ── Inline BufStream (no import yet, self-contained for testing) ─────────
 
-global buf: [u8; 64]
-global stream: [u8; 6]   // BufStream: [buf_ptr:2][pos:2][cap:2]
-
-fun bufstream_init(s: ^u8, b: ^u8, cap: u16) -> void {
-    var p: ^u16 = s
-    p[0] = b
-    p[1] = 0
-    p[2] = cap
+struct BufStream {
+    data: ^u8,   // buffer the stream writes into
+    pos: u16,    // next write index
+    cap: u16     // buffer capacity in bytes
 }
 
-fun bufstream_write_u8(s: ^u8, byte: u8) -> void {
-    var p: ^u16 = s
-    var pos: u16 = p[1]
-    if pos < p[2] {
-        var b: ^u8 = p[0]
-        b[pos] = byte
-        p[1] = pos + 1
+global buf: [u8; 64]
+global stream: BufStream
+
+fun bufstream_init(s: ^BufStream, b: ^u8, cap: u16) -> void {
+    s.data = b
+    s.pos = 0
+    s.cap = cap
+}
+
+fun bufstream_write_u8(s: ^BufStream, byte: u8) -> void {
+    if s.pos < s.cap {
+        var b: ^u8 = s.data
+        b[s.pos] = byte
+        s.pos = s.pos + 1
     }
 }
 
-fun bufstream_pos(s: ^u8) -> u16 {
-    var p: ^u16 = s
-    return p[1]
+fun bufstream_pos(s: ^BufStream) -> u16 {
+    return s.pos
 }
 
 // ── Test: basic write ────────────────────────────────────────────────────
