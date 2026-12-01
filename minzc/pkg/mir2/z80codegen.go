@@ -818,9 +818,58 @@ func (c *validationCache) validate(asm string, z80n bool) []z80validate.Error {
 
 // ── Internal codegen state ────────────────────────────────────────────────────
 
-// wide24 reports whether the emission targets 24-bit register pairs and
-// pointers (eZ80 ADL, ADR 0054).
+// wide24 reports eZ80 ADL mode (ADR 0054): its instruction semantics, text
+// passes, storage rules and policies. Value widths are not decided here
+// (repr, ptr24, address24) and neither is the register file (pairs24).
 func (g *z80cg) wide24() bool { return g.target.Has(FeatWide24) }
+
+// pairs24 reports a register file of 24-bit pairs: a copy between physical
+// pairs, made where the emitter does not know which value it moves, keeps
+// all 24 bits.
+func (g *z80cg) pairs24() bool { return g.target != nil && g.target.PairBits > 16 }
+
+// repr is the register representation of value r (ADR 0056 Stage C): the
+// one the target lowering recorded (Func.Reprs, from the 24-bit types before
+// NarrowADLPointerTypes), else the one its type gives.
+func (g *z80cg) repr(r Reg) ValueRepr {
+	if r == NoReg {
+		return ReprNone
+	}
+	if g.fn != nil && g.fn.Reprs != nil {
+		if rep, ok := g.fn.Reprs[r]; ok {
+			return rep
+		}
+	}
+	info, ok := g.regInfo[r]
+	if !ok {
+		return ReprNone
+	}
+	return g.target.ReprOf(info.Ty)
+}
+
+// reprOfTy is the register representation of a value of type ty.
+func (g *z80cg) reprOfTy(ty Ty) ValueRepr { return g.target.ReprOf(ty) }
+
+// ptr24 reports a 24-bit pointer value.
+func (g *z80cg) ptr24(r Reg) bool { return g.repr(r) == ReprPtr24 }
+
+// address24 reports a value that is a 24-bit address: a 24-bit pointer, or
+// an aggregate (HIR lowers it to its address) on a 24-bit-pair target.
+func (g *z80cg) address24(r Reg) bool {
+	switch g.repr(r) {
+	case ReprPtr24:
+		return true
+	case ReprAggr:
+		return g.pairs24()
+	}
+	return false
+}
+
+// wordInWidePair reports a 16-bit integer type held in a wider pair, whose
+// upper byte is then unspecified (ReprWord on a 24-bit-pair target).
+func (g *z80cg) wordInWidePair(ty Ty) bool {
+	return g.pairs24() && g.reprOfTy(ty) == ReprWord
+}
 
 // pointerBits is the target's pointer width (16 when no target is set).
 func (g *z80cg) pointerBits() int {
