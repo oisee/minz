@@ -257,11 +257,11 @@ func CompileWithOpts(src, name string, opts CompileOpts) (*hir.Module, error) {
 	return l.hm, nil
 }
 
-// assertRe matches: // assert fn(1, 2, 0xAB) == 42 [via mir2|z80]
+// assertRe matches: // assert fn(1, 2, 0xAB) == 42 [via mir2|z80] [ez80 = 43]
 var assertStartRe = regexp.MustCompile(`^\s*//\s*assert(?:\s|$)`)
 
 var assertRe = regexp.MustCompile(
-	`//\s*assert\s+(\w+)\s*\(([^)]*)\)\s*==\s*(-?(?:0[xX][0-9a-fA-F]+|\d+))(?:\s+via\s+(mir2|z80))?\s*(?://.*)?$`,
+	`//\s*assert\s+(\w+)\s*\(([^)]*)\)\s*==\s*(-?(?:0[xX][0-9a-fA-F]+|\d+))(?:\s+via\s+(mir2|z80))?(?:\s+ez80\s*=\s*(-?(?:0[xX][0-9a-fA-F]+|\d+)))?\s*(?://.*)?$`,
 )
 
 // objcAssertRe matches: // assert-objc Counter{count:42}.value(5) == 42
@@ -308,13 +308,24 @@ func parseAssertLine(line string, lineNo int) (hir.Assert, bool) {
 	if err != nil {
 		return hir.Assert{}, false
 	}
+	// "ez80 = N": expectation on the eZ80 ADL backend (24-bit pointer ABI),
+	// for target-dependent facts such as sizeof(ptr) == 3 there, 2 on Z80.
+	var ez80 *int64
+	if m[5] != "" {
+		v, err := strconv.ParseInt(m[5], 0, 64)
+		if err != nil {
+			return hir.Assert{}, false
+		}
+		ez80 = &v
+	}
 	return hir.Assert{
-		FuncName: funcName,
-		Args:     args,
-		Expected: expected,
-		Source:   line,
-		Line:     lineNo,
-		Via:      via,
+		FuncName:     funcName,
+		Args:         args,
+		Expected:     expected,
+		ExpectedEZ80: ez80,
+		Source:       line,
+		Line:         lineNo,
+		Via:          via,
 	}, true
 }
 

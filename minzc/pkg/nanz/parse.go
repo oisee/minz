@@ -2324,6 +2324,10 @@ func (p *parser) parseAssert() (hir.Assert, error) {
 	// Negated:        `assert not is_digit(65)` implies `== false` (expected=0)
 	if !p.l.is(tokEqEq) {
 		via := p.parseAssertVia()
+		ez80, err := p.parseAssertEZ80()
+		if err != nil {
+			return hir.Assert{}, err
+		}
 		expected := int64(1) // true
 		if negated {
 			expected = 0 // false
@@ -2336,13 +2340,17 @@ func (p *parser) parseAssert() (hir.Assert, error) {
 		if via != "" {
 			src += " via " + via
 		}
+		if ez80 != nil {
+			src += fmt.Sprintf(" ez80 = %d", *ez80)
+		}
 		return hir.Assert{
-			FuncName: functionName,
-			Args:     args,
-			Expected: expected,
-			Source:   src,
-			Line:     line,
-			Via:      via,
+			FuncName:     functionName,
+			Args:         args,
+			Expected:     expected,
+			ExpectedEZ80: ez80,
+			Source:       src,
+			Line:         line,
+			Via:          via,
 		}, nil
 	}
 
@@ -2392,17 +2400,25 @@ func (p *parser) parseAssert() (hir.Assert, error) {
 	}
 
 	via := p.parseAssertVia()
+	ez80, err := p.parseAssertEZ80()
+	if err != nil {
+		return hir.Assert{}, err
+	}
 	src := fmt.Sprintf("assert %s(%s) == %d", assertName, intSliceStr(args), expected)
 	if via != "" {
 		src += " via " + via
 	}
+	if ez80 != nil {
+		src += fmt.Sprintf(" ez80 = %d", *ez80)
+	}
 	return hir.Assert{
-		FuncName: functionName,
-		Args:     args,
-		Expected: expected,
-		Source:   src,
-		Line:     line,
-		Via:      via,
+		FuncName:     functionName,
+		Args:         args,
+		Expected:     expected,
+		ExpectedEZ80: ez80,
+		Source:       src,
+		Line:         line,
+		Via:          via,
 	}, nil
 }
 
@@ -2472,6 +2488,26 @@ func (p *parser) parseAssertVia() string {
 		return target
 	}
 	return ""
+}
+
+// parseAssertEZ80 consumes an optional "ez80 = <int>" suffix: the expectation
+// when the assert runs on the eZ80 ADL backend, whose 24-bit pointer ABI makes
+// some facts target-dependent (sizeof(ptr) is 3 there, 2 on the Z80; a pointer
+// stored through a 16-bit cell truncates). nil = no override, every runner
+// uses Expected. Only the eZ80 runners consult it.
+func (p *parser) parseAssertEZ80() (*int64, error) {
+	if !p.l.is(tokIdent) || p.l.peek().val != "ez80" {
+		return nil, nil
+	}
+	p.l.next() // consume "ez80"
+	if _, err := p.l.eat(tokEq); err != nil {
+		return nil, fmt.Errorf("line %d: assert: expected '=' after ez80", p.l.peek().line)
+	}
+	v, err := p.parseAssertValue()
+	if err != nil {
+		return nil, fmt.Errorf("line %d: assert ez80: %v", p.l.peek().line, err)
+	}
+	return &v, nil
 }
 
 // parseSandbox parses:

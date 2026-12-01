@@ -421,9 +421,15 @@ func checkEZ80AssertResult(c *ez80emu.CPU, a hir.Assert, mf *mir2.Func, hirFuncs
 	if err != nil {
 		return fmt.Errorf("line %d: assert %q [ez80]: %w", a.Line, a.Source, err)
 	}
-	if !hir.AssertValueMatches(got, a.Expected, ret.Ty) {
+	// The eZ80 expectation overrides the target-independent one when the
+	// assert declares one (24-bit pointer ABI facts).
+	want := a.Expected
+	if a.ExpectedEZ80 != nil {
+		want = *a.ExpectedEZ80
+	}
+	if !hir.AssertValueMatches(got, want, ret.Ty) {
 		return fmt.Errorf("line %d: assert %q [ez80]: got %s, want %d",
-			a.Line, a.Source, hir.FormatAssertValue(got, ret.Ty), a.Expected)
+			a.Line, a.Source, hir.FormatAssertValue(got, ret.Ty), want)
 	}
 	return nil
 }
@@ -475,7 +481,13 @@ func EZ80AssertEach(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, body s
 	if !wanted {
 		return nil
 	}
-	prog, err := assembleEZ80Program(body)
+	// The assert sandbox, like the z80 one, defines call targets that have no
+	// executable body: addressless @extern functions keep a bare label in
+	// product output (their bodies live on the host or a later link step), so
+	// executing them here would fall through the label into unrelated code and
+	// run to the cycle limit (examples/nanz/canvas_house.nanz sandbox). The
+	// stub returns zeroes in A and HL, valid ADL text.
+	prog, err := assembleEZ80Program(withAssertSandboxStubs(body, mir2Funcs))
 	if err != nil {
 		return fmt.Errorf("eZ80 asserts: assemble program: %w", err)
 	}
