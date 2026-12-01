@@ -295,6 +295,11 @@ func (g *z80cg) saveAccForCondRet(cmpInst *Inst) func() {
 		}
 		scratch := g.freeScratch8(cmpInst)
 		if scratch == "" {
+			if g.wordCmpSavesOwnScratch(cmpInst) {
+				// genCmp16's SBC path wraps its body in saveWrittenScratch,
+				// which saves A only if the body writes it; SBC HL,rr does not.
+				return nil
+			}
 			// All bytes belong to live words/counters. Save A on the stack;
 			// restore it through H without replacing the comparison's flags.
 			return g.saveLiveScratch(cmpInst, "AF")
@@ -307,6 +312,29 @@ func (g *z80cg) saveAccForCondRet(cmpInst *Inst) func() {
 		return nil
 	}
 	return nil
+}
+
+// wordCmpSavesOwnScratch reports that genCmp will hand inst to genCmp16's
+// general SBC HL,rr path, whose body runs under saveWrittenScratch: every live
+// register the emitted sequence writes, A included, is saved there. The early
+// genCmp16 paths for a zero right operand (BIT 7 / LD A,hi / OR lo) write A
+// outside that wrapper, so a constant 0 keeps the caller's save. It is asked
+// only while A holds a live value, when tryBytewiseUnsignedCmp16 refuses.
+func (g *z80cg) wordCmpSavesOwnScratch(inst *Inst) bool {
+	if len(inst.Src) != 2 || g.ptr24(inst.Src[0]) || g.ptr24(inst.Src[1]) {
+		return false
+	}
+	if g.wideComparisonOperand(inst, inst.Src[0]) || g.wideComparisonOperand(inst, inst.Src[1]) {
+		return false
+	}
+	if cv, ok := g.constVals[inst.Src[1]]; ok && cv == 0 {
+		return false
+	}
+	lhs, rhs := g.loc(inst.Src[0]), g.loc(inst.Src[1])
+	if lhs == "A" || rhs == "A" {
+		return false
+	}
+	return !g.cmpBytePath(inst, lhs, rhs)
 }
 
 func (g *z80cg) genCmp(inst *Inst) {

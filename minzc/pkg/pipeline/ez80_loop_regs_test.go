@@ -1,0 +1,89 @@
+package pipeline
+
+import (
+	"strings"
+	"testing"
+)
+
+// loopRegsWalk is the gap-map example x1: a leaf loop whose state (pointer,
+// i16 accumulator and step, fraction byte and its step, counter) nearly fills
+// the register file. It is the shape the data-movement fixes below are
+// measured on; main fills col and runs the walk once.
+const loopRegsWalk = `global col: [i16; 128]
+fun lower_walk(p0: ^i16, n: u8, y0: i16, sh: i16, yf0: u8, sl: u8) -> void {
+    var p: ^i16 = p0
+    var cnt: u8 = n
+    var yh: i16 = y0
+    var yl: u8 = yf0
+    while cnt != 0 {
+        if yh < p^ {
+            p^ = yh
+        }
+        let t: u8 = yl + sl
+        yh = yh + sh
+        if t < yl {
+            yh = yh + 1
+        }
+        yl = t
+        p = p.bytes(2)
+        cnt = cnt - 1
+    }
+}
+global g_n: u8 = 100
+global g_y: i16 = 200
+global g_sh: i16 = -2
+global g_sl: u8 = 77
+fun main() -> void {
+    var i: u8 = 0
+    while i < 128 {
+        col[i] = 150
+        i = i + 1
+    }
+    lower_walk(&col[10], g_n, g_y, g_sh, 0, g_sl)
+}
+`
+
+// loopRegsModel is lower_walk on the host.
+func loopRegsModel() []int {
+	col := make([]int, 128)
+	for i := range col {
+		col[i] = 150
+	}
+	yh, yl, sh, sl := 200, 0, -2, 77
+	for k := 0; k < 100; k++ {
+		if yh < col[10+k] {
+			col[10+k] = yh
+		}
+		t := (yl + sl) & 255
+		yh += sh
+		if t < yl {
+			yh++
+		}
+		yl = t
+	}
+	return col
+}
+
+func checkLoopRegsWalk(t *testing.T) string {
+	t.Helper()
+	_, asm, read := runEZ80Bare(t, "loop_regs.nanz", loopRegsWalk)
+	want := loopRegsModel()
+	for i, w := range want {
+		if got := read("col", i); got != w {
+			t.Fatalf("col[%d] = %d, want %d\n%s", i, got, w, asmFunctionBody(asm, "lower_walk"))
+		}
+	}
+	return asmFunctionBody(asm, "lower_walk")
+}
+
+// A word comparison whose operands are pairs runs genCmp16's SBC HL,rr path,
+// which saves every live register its body writes. With A holding the loop
+// counter and no byte register free, genCmp used to save A on the stack as
+// well (PUSH BC / PUSH AF ... POP BC / LD A,B / POP BC) although SBC HL,rr
+// leaves A alone.
+func TestEZ80WordCompareKeepsLiveA(t *testing.T) {
+	body := checkLoopRegsWalk(t)
+	if strings.Contains(body, "PUSH AF") {
+		t.Fatalf("word compare still saves A:\n%s", body)
+	}
+}
