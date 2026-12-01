@@ -55,15 +55,18 @@ type Steps struct {
 	OptSize                   bool                           // replayed by native re-codegen (rotation is size-gated)
 	FlagReturns               mir2.FlagReturnReport          // Z80 bool return contracts chosen in Phase 5b
 	ProfileDecisions          []hir.ProfileDecision
-	HIRLoopSites              *hir.LoopSiteMap      // optional input-HIR origins, before Grace/splitting
-	HIR                       string                // HIR structural dump (hir.Module.Dump())
-	MIR2Raw                   string                // MIR2 module dump before optimisation passes
-	MIR2Opt                   string                // MIR2 module dump after DSE + ReorderBlocks
-	MIR2Module                *mir2.Module          // MIR2 module (for LLVM/WASM/ABAP emit)
-	Allocation                *mir2.AllocResult     // physical locations used by Z80 codegen
-	Assembly                  string                // Final .a80 text
-	ez80Body                  string                // eZ80: emitted body before the output-shape wrapper
-	Traces                    map[string]*FuncTrace // per-function compilation trace (keyed by func name)
+	HIRLoopSites              *hir.LoopSiteMap           // optional input-HIR origins, before Grace/splitting
+	HIR                       string                     // HIR structural dump (hir.Module.Dump())
+	MIR2Raw                   string                     // MIR2 module dump before optimisation passes
+	MIR2Opt                   string                     // MIR2 module dump after DSE + ReorderBlocks
+	MIR2Module                *mir2.Module               // MIR2 module (for LLVM/WASM/ABAP emit)
+	Allocation                *mir2.AllocResult          // physical locations used by Z80 codegen
+	Assembly                  string                     // Final .a80 text
+	SandboxAssembly           string                     // assert-sandbox variant (AssertSandbox codegen); empty = reuse Assembly
+	FunctionVariants          map[string]FunctionVariant // winning variant recipes of the emitted product
+	sandboxValidationLog      []string                   // discarded Z80-VALIDATE report of the sandbox emission
+	ez80Body                  string                     // eZ80: emitted body before the output-shape wrapper
+	Traces                    map[string]*FuncTrace      // per-function compilation trace (keyed by func name)
 }
 
 // FuncTrace records the full compilation provenance for one function.
@@ -165,6 +168,11 @@ type Options struct {
 	// disableShiftCarryPreference: the module's codegen refused the
 	// preferred homes (see compileMIRProductSteps); allocate without it.
 	disableShiftCarryPreference bool
+	// assertSandboxEmission: generate Steps.SandboxAssembly even though the
+	// trials compile with AssertMode none (compileVariantSearch sets this for
+	// its products; the final winning product needs the assert-sandbox
+	// emission without executing asserts per trial).
+	assertSandboxEmission bool
 	// CPMApplicationEntry selects ordinary native CP/M application entry,
 	// independently of the guarded runtime and semantic bare/called harnesses.
 	CPMApplicationEntry bool            `json:",omitempty"`
@@ -450,7 +458,11 @@ func compileMIRSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[string]
 	if !opt.SkipZ80Emission || NeedsZ80Asserts(hm, opt.AssertMode) {
 		// Z80 binary assertion checks (skip for eZ80 — different encoding).
 		if opt.target().CPU != "ez80" && opt.AssertMode != "mir2" && opt.AssertMode != "none" && opt.AssertMode != "wasm" {
-			if err := RunAssertsZ80Target(hm, m, s.Allocation, s.Assembly, opt.target()); err != nil {
+			assertAsm := s.SandboxAssembly
+			if assertAsm == "" {
+				assertAsm = s.Assembly
+			}
+			if err := RunAssertsZ80Target(hm, m, s.Allocation, assertAsm, opt.target()); err != nil {
 				return s, err
 			}
 		}
@@ -905,6 +917,40 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 
 		// Deduplicate labels in assembly.
 		s.Assembly = dedupAsmLabels(s.Assembly)
+
+		// Assert-sandbox variant: the same codegen options (the caller's
+		// FunctionVariants are the selected variant decisions here) with
+		// AssertSandbox enabled, so calls to symbols with no function in the
+		// module (dropped C prototypes, host-only externs) pick up their
+		// convention-register result when an assert executes them. Product
+		// output above is never affected. Generated only for the final
+		// product, never inside variant-search trials.
+		s.FunctionVariants = opt.FunctionVariants
+		assertsAllowSandbox := (opt.AssertMode != "none" && opt.AssertMode != "mir2" && opt.AssertMode != "wasm") || opt.assertSandboxEmission
+		if assertsAllowSandbox && !opt.SkipZ80Emission && moduleHasAsserts(hm) {
+			sandboxValidationLog := []string{}
+			sandboxAsm, sandboxErr := mir2.Z80Codegen(m, combined, mir2.Z80CodegenOptions{
+				FullABI:                   fullABI,
+				OptimizeForSize:           opt.OptSize,
+				FunctionOptions:           variantCodegenOptions(opt),
+				CalledMain:                opt.wide24() || opt.CPMApplicationEntry || opt.Runtime == mir2.Z80RuntimeAgonZ80,
+				CPMApplicationEntry:       opt.CPMApplicationEntry,
+				ZXApplicationEntry:        opt.ZXApplicationEntry,
+				Runtime:                   opt.Runtime,
+				RuntimeStackBytes:         opt.RuntimeStackBytes,
+				UnsignedPairComparePolicy: s.UnsignedPairComparePolicy,
+				NoExactClobbers:           opt.NoExactClobbers,
+				DisableLoopRotation:       s.DisableLoopRotation,
+				Target:                    opt.target(),
+				AssertSandbox:             true,
+				ValidationLog:             &sandboxValidationLog,
+			})
+			if sandboxErr == nil {
+				s.SandboxAssembly = emitExternStubs(sandboxAsm, m)
+			}
+			// A sandbox codegen error never breaks the build: the runners fall
+			// back to the product assembly (the historical behavior).
+		}
 
 		// eZ80: place the ADL body in the selected output shape.
 		if opt.target().CPU == "ez80" {
@@ -1547,7 +1593,7 @@ func runOneAssertZ80(z *emulator.RemogattoZ80, a hir.Assert,
 	}
 
 	boot := buildAssertBootstrap(assertLoadAddr, a, mf, ar)
-	src := boot + "\n" + asmSrc
+	src := boot + "\n" + withAssertSandboxStubs(asmSrc, mir2Funcs)
 
 	as := assemblerFor(z)
 	res, err := as.AssembleString(src)
@@ -1594,7 +1640,7 @@ func RunZ80Cycles(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, asmSrc, 
 	}
 	a := hir.Assert{FuncName: fnName, Args: args, Source: "z80 cycles"}
 	z := emulator.NewRemogattoZ80()
-	if err := runOneAssertZ80Raw(z, a, mf, hirFuncs, ar, asmSrc); err != nil {
+	if err := runOneAssertZ80Raw(z, a, mf, hirFuncs, ar, asmSrc, mir2Funcs); err != nil {
 		return 0, 0, err
 	}
 	if len(mf.Contract.Returns) == 0 {
@@ -1609,9 +1655,9 @@ func RunZ80Cycles(hm *hir.Module, m *mir2.Module, ar *mir2.AllocResult, asmSrc, 
 
 // runOneAssertZ80Raw is runOneAssertZ80 without the result check.
 func runOneAssertZ80Raw(z *emulator.RemogattoZ80, a hir.Assert, mf *mir2.Func,
-	hirFuncs map[string]*hir.Func, ar *mir2.AllocResult, asmSrc string) error {
+	hirFuncs map[string]*hir.Func, ar *mir2.AllocResult, asmSrc string, mir2Funcs map[string]*mir2.Func) error {
 	boot := buildAssertBootstrap(assertLoadAddr, a, mf, ar)
-	src := boot + "\n" + asmSrc
+	src := boot + "\n" + withAssertSandboxStubs(asmSrc, mir2Funcs)
 	as := assemblerFor(z)
 	res, err := as.AssembleString(src)
 	if err != nil {
@@ -1653,7 +1699,7 @@ func runOneAssertZ80Sandbox(z *emulator.RemogattoZ80, a hir.Assert,
 	// Insert NOPs between the ORG line and the first instruction — actually,
 	// the bootstrap starts with ORG, then instructions, then HALT.
 	// Easier: append NOPs after HALT (they're unreachable, just padding).
-	src := boot + nops + asmSrc
+	src := boot + nops + withAssertSandboxStubs(asmSrc, mir2Funcs)
 
 	as := assemblerFor(z)
 	res, err := as.AssembleString(src)
@@ -1690,6 +1736,14 @@ func buildAssertBootstrap(org int, a hir.Assert, mf *mir2.Func, ar *mir2.AllocRe
 	var boot strings.Builder
 	fmt.Fprintf(&boot, "    ORG 0x%04X\n", org)
 	boot.WriteString("    LD SP, 0xFF00\n")
+	// String arguments are interned as data labels in the emitted assembly
+	// (_mir2_str_N); the raw value in a.Args is a placeholder 0. The mir2
+	// runner resolves the same symbols via vm.ResolveSymbol; here we emit the
+	// label so the assembler resolves the real address.
+	strLabels := make(map[int]string, len(a.StringArgs))
+	for idx, sym := range a.StringArgs {
+		strLabels[idx] = asmutil.SanitizeZ80Label(sym)
+	}
 	// Hidden result storage is reserved below this invocation's initial SP;
 	// source assertion arguments and their fingerprints remain unchanged.
 	args := append([]int64(nil), a.Args...)
@@ -1713,6 +1767,15 @@ func buildAssertBootstrap(org int, a hir.Assert, mf *mir2.Func, ar *mir2.AllocRe
 			continue
 		}
 		label := mir2.Z80SpillLabel(mf.Name, param.Reg)
+		if strLabel, isStr := strLabels[i]; isStr {
+			// A string pointer spilled to memory: build the address in HL
+			// (registers are re-established by the loop below) and store both
+			// bytes through A.
+			fmt.Fprintf(&boot, "    LD HL, %s\n", strLabel)
+			fmt.Fprintf(&boot, "    LD A, L\n    LD (%s), A\n", label)
+			fmt.Fprintf(&boot, "    LD A, H\n    LD (%s+1), A\n", label)
+			continue
+		}
 		for b := range mir2.NativeSpillWidth(param.Ty) {
 			suffix := ""
 			if b > 0 {
@@ -1728,6 +1791,10 @@ func buildAssertBootstrap(org int, a hir.Assert, mf *mir2.Func, ar *mir2.AllocRe
 		param := mf.Contract.Params[i]
 		loc := assertParamLocation(param, ar)
 		if loc.Kind == mir2.LocMem || loc.Name == "" {
+			continue
+		}
+		if strLabel, isStr := strLabels[i]; isStr {
+			fmt.Fprintf(&boot, "    LD %s, %s\n", loc.Name, strLabel)
 			continue
 		}
 		fmt.Fprintf(&boot, "    LD %s, %d\n", loc.Name, arg)
@@ -1775,6 +1842,10 @@ func assertParamLocation(param mir2.Param, ar *mir2.AllocResult) mir2.PhysLoc {
 // trampolines keep their shared code and data at a stable address.
 func trampolineSize(a hir.Assert, mf *mir2.Func, ar *mir2.AllocResult) int {
 	size := 8 // LD SP,nn + CALL nn + DI + HALT
+	strLabels := make(map[int]string, len(a.StringArgs))
+	for idx, sym := range a.StringArgs {
+		strLabels[idx] = asmutil.SanitizeZ80Label(sym)
+	}
 	for i := range a.Args {
 		if i >= len(mf.Contract.Params) {
 			break
@@ -1782,7 +1853,12 @@ func trampolineSize(a hir.Assert, mf *mir2.Func, ar *mir2.AllocResult) int {
 		param := mf.Contract.Params[i]
 		loc := assertParamLocation(param, ar)
 		if loc.Kind == mir2.LocMem {
-			size += 5 * max(1, (param.Ty.Width()+7)/8) // LD A,n + LD (nn),A per byte
+			if _, isStr := strLabels[i]; isStr {
+				// LD HL,label + LD A,L + LD (nn),A + LD A,H + LD (nn+1),A
+				size += 11
+			} else {
+				size += 5 * max(1, (param.Ty.Width()+7)/8) // LD A,n + LD (nn),A per byte
+			}
 			continue
 		}
 		switch loc.Name {
@@ -2076,6 +2152,133 @@ func isInstruction(s string) bool {
 		return true
 	}
 	return false
+}
+
+// withAssertSandboxStubs gives call/jump targets that have no executable
+// body a stub, in the assert sandbox only. Two shapes exist: labels the
+// assembly never defines (prototypes dropped by the C frontend — they get an
+// appended definition) and empty labels (addressless @extern functions whose
+// body lives on the host — the stub is inserted directly after the bare
+// label, which product output keeps so linking stays honest). Without this,
+// a forced-z80 assert assembles to an error or falls through the label into
+// unrelated code. The stub returns zeroes in A and HL, which covers void,
+// u8 and u16 externs that asserted code treats as opaque host effects.
+// A defined label only counts as empty when the module says the symbol is an
+// extern function without blocks — a function whose body merely begins with
+// a local label is never touched.
+func withAssertSandboxStubs(asmSrc string, mir2Funcs map[string]*mir2.Func) string {
+	lines := strings.Split(asmSrc, "\n")
+	externNoBlocks := map[string]bool{}
+	for _, f := range mir2Funcs {
+		if len(f.Blocks) == 0 && !f.Attrs.HasAsm {
+			externNoBlocks[asmutil.SanitizeZ80Label(f.Name)] = true
+		}
+	}
+	hasBody := map[string]bool{} // label name → followed by an instruction or data
+	seen := map[string]bool{}
+	var referenced []string
+	for i, line := range lines {
+		code, _, _ := strings.Cut(line, ";")
+		code = strings.TrimSpace(code)
+		if code == "" {
+			continue
+		}
+		if name, ok := strings.CutSuffix(code, ":"); ok && !strings.ContainsAny(name, " \t") {
+			// A label has a body when the next significant line is an
+			// instruction or data; consecutive labels (the nanz @extern
+			// section) are empty.
+			body := ""
+			for _, next := range lines[i+1:] {
+				nc, _, _ := strings.Cut(next, ";")
+				nc = strings.TrimSpace(nc)
+				if nc == "" {
+					continue
+				}
+				body = nc
+				break
+			}
+			hasBody[name] = body != "" && !strings.HasSuffix(body, ":")
+			continue
+		}
+		fields := strings.Fields(code)
+		if len(fields) < 2 {
+			continue
+		}
+		switch strings.ToUpper(fields[0]) {
+		case "CALL", "JP", "JR", "JRS", "DJNZ":
+		default:
+			continue
+		}
+		target := fields[len(fields)-1]
+		if !isAsmSymbolTarget(target) || seen[target] {
+			continue
+		}
+		seen[target] = true
+		referenced = append(referenced, target)
+	}
+	stubBody := []string{"    XOR A", "    LD L, A", "    LD H, A", "    RET", ""}
+	out := make([]string, 0, len(lines)+4*len(referenced))
+	appended := false
+	for _, line := range lines {
+		out = append(out, line)
+		code, _, _ := strings.Cut(line, ";")
+		code = strings.TrimSpace(code)
+		name, ok := strings.CutSuffix(code, ":")
+		if !ok || strings.ContainsAny(name, " \t") || hasBody[name] || !seen[name] || !externNoBlocks[name] {
+			continue
+		}
+		// Empty label of a referenced extern: insert the stub body in place
+		// (appending would define the label twice).
+		out = append(out, stubBody...)
+		appended = true
+	}
+	var missing []string
+	for _, target := range referenced {
+		scoped := target
+		if i := strings.LastIndexByte(scoped, '.'); i >= 0 {
+			scoped = scoped[i:]
+		}
+		// A target the assembly defines as a label is handled by the in-place
+		// insertion above (empty) or already has a body — either way done.
+		if _, ok := hasBody[target]; ok {
+			continue
+		}
+		if _, ok := hasBody[scoped]; ok {
+			continue
+		}
+		missing = append(missing, target)
+	}
+	for _, target := range missing {
+		out = append(out, "; "+target+" — assert-sandbox stub (extern provided at runtime)")
+		out = append(out, target+":")
+		out = append(out, stubBody...)
+		appended = true
+	}
+	if !appended {
+		return asmSrc
+	}
+	return strings.Join(out, "\n")
+}
+
+// isAsmSymbolTarget reports whether an operand field is a plausible label
+// name (not an indirect register or a numeric address).
+func isAsmSymbolTarget(target string) bool {
+	if strings.ContainsAny(target, "()") {
+		return false
+	}
+	for i, r := range target {
+		switch {
+		case r == '_' || r == '.' || r == '$':
+		case r >= '0' && r <= '9':
+			if i == 0 {
+				return false
+			}
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // emitExternStubs appends label stubs for @extern functions that are called
@@ -2456,6 +2659,24 @@ func needsZXApplication(hm *hir.Module) bool {
 	}
 	for _, g := range hm.Globals {
 		if g.Name == "_abap_zx_sector_buffer" {
+			return true
+		}
+	}
+	return false
+}
+
+// moduleHasAsserts reports whether the module (or one of its sandboxes) has any
+// assert; the assert-sandbox emission is skipped otherwise, so a program without
+// asserts is compiled once.
+func moduleHasAsserts(hm *hir.Module) bool {
+	if hm == nil {
+		return false
+	}
+	if len(hm.Asserts) > 0 {
+		return true
+	}
+	for _, sb := range hm.Sandboxes {
+		if len(sb.Asserts) > 0 {
 			return true
 		}
 	}

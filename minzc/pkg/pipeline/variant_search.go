@@ -226,6 +226,9 @@ func compileVariantSearch(source *hir.Module, options ...Options) (Steps, error)
 	// only the retained exact product, with the caller's original assertion mode.
 	mode, stats := o.AssertMode, o.GraceStats
 	o.AssertMode = "none"
+	// The winning product still needs the assert-sandbox emission for
+	// finishVariantSearch; trials simply never execute the asserts.
+	o.assertSandboxEmission = true
 	o.GraceStats = nil
 	o.FunctionVariants = map[string]FunctionVariant{}
 	// Trials are compared without Z80 loop rotation: the static model and the
@@ -569,11 +572,42 @@ func finishVariantSearch(h *hir.Module, s Steps, mode string) (Steps, error) {
 		}
 	}
 	if mode != "mir2" && mode != "none" && mode != "wasm" && mode != "llvm" {
-		if err := RunAssertsZ80Target(h, s.MIR2Module, s.Allocation, s.Assembly, s.target()); err != nil {
+		assertAsm := s.sandboxAssemblyForAsserts()
+		if err := RunAssertsZ80Target(h, s.MIR2Module, s.Allocation, assertAsm, s.target()); err != nil {
 			return s, err
 		}
 	}
 	return s, nil
+}
+
+// sandboxAssemblyForAsserts returns the assert-sandbox assembly: the product
+// re-emitted with AssertSandbox enabled (variant trials compile with
+// AssertMode none, so the winning product carries its recipes instead and the
+// sandbox is regenerated here from them). Falls back to the product assembly.
+func (s *Steps) sandboxAssemblyForAsserts() string {
+	if s.SandboxAssembly != "" {
+		return s.SandboxAssembly
+	}
+	if len(s.FunctionVariants) == 0 || s.MIR2Module == nil || s.Allocation == nil {
+		return s.Assembly
+	}
+	sandboxValidationLog := []string{}
+	asm, err := mir2.Z80Codegen(s.MIR2Module, s.Allocation, mir2.Z80CodegenOptions{
+		OptimizeForSize:           s.OptSize,
+		FunctionOptions:           variantCodegenOptions(Options{FunctionVariants: s.FunctionVariants}),
+		UnsignedPairComparePolicy: s.UnsignedPairComparePolicy,
+		DisableLoopRotation:       s.DisableLoopRotation,
+		ADL:                       s.target() == mir2.TargetEZ80,
+		Target:                    s.target(),
+		AssertSandbox:             true,
+		ValidationLog:             &sandboxValidationLog,
+	})
+	if err != nil {
+		return s.Assembly
+	}
+	asm = emitExternStubs(asm, s.MIR2Module)
+	s.SandboxAssembly = asm
+	return asm
 }
 
 // Only an unreferenced entry with the same logical signature can change its

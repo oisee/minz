@@ -21,6 +21,7 @@
     "TestAssertBootstrapInitializesAllocatedSpill",
     "TestAssertMissingReturnContracts",
     "TestAssertRejectsMalformedRawResults",
+    "TestAssertSandboxStubsUndefinedExtern",
     "TestAssertSignedReturnDomains",
     "TestBitAccumNewShapesUnderOsize",
     "TestBitStorePointerHomeClearE2E",
