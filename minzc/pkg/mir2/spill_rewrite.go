@@ -353,6 +353,9 @@ func AllocateWithSpillRewrite(m *Module, f *Func, ct Z80CostTable, rounds int) (
 	if limit := loopSplitLimit; limit > 0 {
 		if cands := loopThroughCandidates(f, ComputeLiveness(f), limit); len(cands) != 0 {
 			res := RewriteSpills(m, f, cands)
+			if ct.Target.Applies(PolicySpillStoreSink) {
+				sinkPinnedStores(f, &res)
+			}
 			if err := VerifySpillRewrite(f, res); err != nil {
 				stats.Err = err
 				return PBQPAllocate(f, ComputeLiveness(f), ct), stats
@@ -425,6 +428,9 @@ func AllocateWithSpillRewrite(m *Module, f *Func, ct Z80CostTable, rounds int) (
 		res := rewriteSpills(m, f, todo, pins.Mem)
 		if len(res.Pinned) == 0 && res.Remat == 0 {
 			break
+		}
+		if ct.Target.Applies(PolicySpillStoreSink) {
+			sinkPinnedStores(f, &res)
 		}
 		if err := VerifySpillRewrite(f, res); err != nil {
 			stats.Err = err

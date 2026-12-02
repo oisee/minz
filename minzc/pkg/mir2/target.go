@@ -106,6 +106,10 @@ const (
 	// PolicyRangeTestFold: `x >= 0 && x < K` on a signed value is one
 	// unsigned comparison (FoldSignedRangeTests).
 	PolicyRangeTestFold
+	// PolicySpillStoreSink: after the spill rewrite, a pinned value's
+	// redundant stores go and block-parameter stores move to the edges
+	// that change the value (sinkSpillStores, W83).
+	PolicySpillStoreSink
 )
 
 // Applies reports whether the speed-profile policy p is enabled for the
@@ -292,7 +296,7 @@ var (
 		DataBytes: 0x0B0000 - 0x040000, // Agon RAM below the stack region
 		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
 		costs:     ez80Costs,
-		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams | PolicyRotatedZeroTest | PolicyNarrowCarryWords | PolicyGuardedPointerWalks | PolicyRangeTestFold,
+		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams | PolicyRotatedZeroTest | PolicyNarrowCarryWords | PolicyGuardedPointerWalks | PolicyRangeTestFold | PolicySpillStoreSink,
 		// Stage B step 4: the PUSH/POP staging around MLT priced in eZ80
 		// cycles paid on the eZ80 benchmark and the large eZ80 benchmark
 		// program; memory homes, call saves and pair copies in eZ80 cycles

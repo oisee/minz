@@ -35,14 +35,14 @@ import "fmt"
 //	LD E,D / LD D,0 / ADD HL,DE       HL = R8
 //
 // 16 x 16, result bits k..k+15, k = 1..16: with Pxy = ax*by,
-// T2 = P00.hi + P10 + P01 (at most 18 bits, summed in 24-bit HL) and
+// T2 = P00.hi + P10 + P01 (below 2^17; bit 16 is the carry of the last,
+// 16-bit, add) and
 //
 //	Y = P11 + (T2 >> 8) - [b<0]*au - [a<0]*bu        (mod 2^16)
 //
 // bits 8..31 of the product are Y:T2.lo, so the window is Y:T2.lo shifted
 // left 16-k times; below k = 8 the low byte P00.lo is computed again and the
-// window taken from Y.lo:T2.lo:P00.lo. T2 >> 8 is read with DEC SP / PUSH HL / INC SP / POP HL
-// (below).
+// window taken from Y.lo:T2.lo:P00.lo.
 //
 // Accumulators (Acc24): the pair holds a 16 x 8 product modulo 2^24,
 // (R8' << 8) + P0 where R8' is R8 before P0.hi is added; sums are 24-bit
@@ -123,14 +123,131 @@ func (g *z80cg) adlStageWordDE(r Reg) {
 		g.emit("    LD D, B")
 		g.emit("    LD E, C")
 	case isIXY(loc):
-		g.emitf("    PUSH %s", loc)
-		g.emit("    POP DE")
+		g.emitf("    LD D, %sH", loc)
+		g.emitf("    LD E, %sL", loc)
 	case isSpill(loc):
 		g.loadSpill16("DE", loc)
 	default:
 		g.emitLD8("E", loc)
 		g.emit("    LD D, 0")
 	}
+}
+
+// adlWordSrc classifies where a 16-bit multiply operand is for direct
+// staging: "#" for a constant, a pair or index register, a spill home, or ""
+// when only the stack path below applies.
+func (g *z80cg) adlWordSrc(r Reg) string {
+	if _, ok := g.constVals[r]; ok {
+		return "#"
+	}
+	switch loc := g.loc(r); {
+	case loc == "HL" || loc == "DE" || loc == "BC" || isIXY(loc) || isSpill(loc):
+		return loc
+	}
+	return ""
+}
+
+// adlWordMoveCost is the cycle cost of loading a word from src into the
+// pair dst with byte moves (only bits 0-15 of the operands are used by the
+// 16 x 16 core: it reads B, C, D and E, and its 24-bit SBC/ADD only spill
+// garbage into result bits 16-23, which the 16-bit window drops).
+func adlWordMoveCost(src, dst string) int {
+	switch {
+	case src == dst:
+		return 0
+	case src == "#":
+		return 4
+	case src == "HL" && dst == "DE":
+		return 1 // EX DE,HL
+	case src == "HL" || src == "DE" || src == "BC":
+		return 2
+	case isIXY(src):
+		return 4
+	}
+	return 6 // LD rr,(nn)
+}
+
+// adlStageWordTo loads the word r (adlWordSrc not "") into dst, DE or BC,
+// with byte moves. Only dst (and HL for EX DE,HL) is written.
+func (g *z80cg) adlStageWordTo(r Reg, dst string) {
+	if dst == "DE" {
+		g.adlStageWordDE(r)
+		return
+	}
+	if cv, ok := g.constVals[r]; ok {
+		g.emitf("    LD BC, %d", cv&0xFFFF)
+		return
+	}
+	switch src := g.loc(r); {
+	case src == "BC":
+	case src == "HL" || src == "DE":
+		g.emitf("    LD B, %s", highByte(src))
+		g.emitf("    LD C, %s", lowByte(src))
+	case isIXY(src):
+		g.emitf("    LD B, %sH", src)
+		g.emitf("    LD C, %sL", src)
+	default:
+		g.loadSpill16("BC", src)
+	}
+}
+
+// adlStageWordPair plans loading p into DE and q into BC with direct moves
+// (no stack). It returns the cost and the emitter, or ok false when an
+// operand is somewhere the plan does not cover. Writes: DE, BC, and HL only
+// when HL is a source (EX DE,HL) or the exchange scratch below.
+func (g *z80cg) adlStageWordPair(p, q Reg) (cost int, emit func(), ok bool) {
+	sp, sq := g.adlWordSrc(p), g.adlWordSrc(q)
+	if sp == "" || sq == "" {
+		return 0, nil, false
+	}
+	switch {
+	case sp == "DE" && sq == "BC":
+		return 0, func() {}, true
+	case sp == "BC" && sq == "DE":
+		// Exchange through HL (the body may clobber it).
+		return 5, func() {
+			g.emit("    LD H, B")
+			g.emit("    LD L, C")
+			g.emit("    LD B, D")
+			g.emit("    LD C, E")
+			g.emit("    EX DE, HL")
+		}, true
+	case sq == "DE":
+		// BC first: loading DE would overwrite q.
+		return adlWordMoveCost("DE", "BC") + adlWordMoveCost(sp, "DE"), func() {
+			g.adlStageWordTo(q, "BC")
+			g.adlStageWordTo(p, "DE")
+		}, true
+	case sp == "BC":
+		return adlWordMoveCost("BC", "DE") + adlWordMoveCost(sq, "BC"), func() {
+			g.adlStageWordTo(p, "DE")
+			g.adlStageWordTo(q, "BC")
+		}, true
+	}
+	// Neither move overwrites the other's source: BC is not p's home and
+	// DE is not q's; EX DE,HL (p in HL) runs after q was read.
+	return adlWordMoveCost(sq, "BC") + adlWordMoveCost(sp, "DE"), func() {
+		g.adlStageWordTo(q, "BC")
+		g.adlStageWordTo(p, "DE")
+	}, true
+}
+
+// adlStageWordsCommute stages the operands of a commutative 16 x 16
+// product into DE and BC, choosing the cheaper assignment. It reports
+// whether y went to DE (the operands' roles, and signedness, swap).
+func (g *z80cg) adlStageWordsCommute(x, y Reg) bool {
+	c1, e1, ok1 := g.adlStageWordPair(x, y)
+	c2, e2, ok2 := g.adlStageWordPair(y, x)
+	switch {
+	case ok2 && (!ok1 || c2 < c1):
+		e2()
+		return true
+	case ok1:
+		e1()
+		return false
+	}
+	g.adlStageWords(x, y)
+	return false
 }
 
 // adlStageWords loads x into DE and y into BC (16 or 24 bits: whole-pair
@@ -484,7 +601,12 @@ func (g *z80cg) genADLWideMul(inst *Inst) {
 		k := w.Shift
 		g.comment(fmt.Sprintf("wide mul (%s * %s) >> %d → HL (MLT 16x16)", g.loc(a), g.loc(b), k))
 		g.adlWideFrame(inst, pairLive, false, true, true, func() {
-			g.adlStageWords(a, b)
+			// DE gets one operand, BC the other: the product commutes, so
+			// the cheaper assignment is taken and the signedness follows.
+			aSigned, bSigned := w.ASigned, w.BSigned
+			if g.adlStageWordsCommute(a, b) {
+				aSigned, bSigned = bSigned, aSigned
+			}
 			idx := g.trampIdx
 			g.trampIdx++
 			// DE = a, BC = b.
@@ -501,18 +623,24 @@ func (g *z80cg) genADLWideMul(inst *Inst) {
 			g.emit("    LD E, A")
 			g.emit("    LD D, B")
 			g.emit("    MLT DE") // P01 = al*bh
-			g.emit24("    ADD HL, DE")
+			// HL = P00.hi + P10 <= 254 + 65025 < 2^16, so T2 = HL + P01
+			// < 2^17: the 16-bit ADD.S leaves bit 16 of T2 in carry (LD
+			// keeps it), and HL = T2 >> 8 is carry:H. 8 cycles against a
+			// 24-bit add and DEC SP / PUSH HL / INC SP / POP HL (12).
+			g.emit("    ADD.S HL, DE")
 			g.emit("    LD A, L") // T2.lo
-			g.adlBytes12()        // HL = T2 >> 8
+			g.emit("    LD L, H")
+			g.emit("    LD H, 0")
+			g.emit("    RL H") // H = bit 16 of T2
 			g.emit("    POP DE")
-			if w.BSigned {
+			if bSigned {
 				g.emit("    BIT 7, B")
 				g.emitf("    JR Z, .wmb_%d", idx)
 				g.emit("    AND A")
 				g.emit("    SBC HL, DE")
 				g.emitf(".wmb_%d:", idx)
 			}
-			if w.ASigned {
+			if aSigned {
 				g.emit("    BIT 7, D")
 				g.emitf("    JR Z, .wma_%d", idx)
 				g.emit("    AND A")
