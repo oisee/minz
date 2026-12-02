@@ -717,7 +717,8 @@
     "TestEZ80GuardedPointerWalk",
     "TestEZ80HighByteCompareKeepsA",
     "TestEZ80NarrowCarryWords",
-    "TestEZ80SignedRangeFold"
+    "TestEZ80SignedRangeFold",
+    "TestEZ80MulStagingHomes"
   ],
   "deep": [
     "TestByteWordFusionAudit",

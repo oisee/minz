@@ -82,6 +82,27 @@ func (g *z80cg) genMul16MLT(inst *Inst, pairLive func(string) bool) bool {
 	bothBytes := byteA && byteB
 	_ = ca
 	g.comment(fmt.Sprintf("mul16 %s * %s → HL (MLT)", g.loc(a), g.loc(b)))
+	// Direct moves into DE (a) and BC (b) when the homes allow; with
+	// neither operand known below 256 the product commutes freely, so the
+	// cheaper assignment is taken.
+	var stage func()
+	if !bConst {
+		if c1, e1, ok := g.adlStageWordPair(a, b); ok {
+			stage = e1
+			if !byteA && !byteB {
+				if c2, e2, ok2 := g.adlStageWordPair(b, a); ok2 && c2 < c1 {
+					stage = e2
+				}
+			}
+		}
+	} else if g.adlWordSrc(a) != "" {
+		stage = func() {
+			// DE first: a may be in BC (loading DE writes only DE, or HL
+			// for EX DE,HL).
+			g.adlStageWordTo(a, "DE")
+			g.emitf("    LD BC, %d", cb&0xFFFF)
+		}
+	}
 	g.emitByteProduct(inst, pairLive, func() {
 		push := func(r Reg) {
 			loc := g.loc(r)
@@ -93,14 +114,18 @@ func (g *z80cg) genMul16MLT(inst *Inst, pairLive func(string) bool) bool {
 			}
 			g.emitf("    PUSH %s", loc)
 		}
-		push(a)
-		if !bConst {
-			push(b)
-			g.emit("    POP BC")
+		if stage != nil {
+			stage()
 		} else {
-			g.emitf("    LD BC, %d", cb&0xFFFF)
+			push(a)
+			if !bConst {
+				push(b)
+				g.emit("    POP BC")
+			} else {
+				g.emitf("    LD BC, %d", cb&0xFFFF)
+			}
+			g.emit("    POP DE")
 		}
-		g.emit("    POP DE")
 		g.emit("    LD H, E")
 		g.emit("    LD L, C")
 		g.emit("    MLT HL")
