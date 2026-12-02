@@ -721,7 +721,8 @@
     "TestEZ80MulStagingHomes",
     "TestEZ80WordCompareHomes",
     "TestEZ80LoopStateAcrossCalls",
-    "TestEZ80StoreSinkTiedValueLiveAtEdge"
+    "TestEZ80StoreSinkTiedValueLiveAtEdge",
+    "TestEZ80WideMulLeafInlined"
   ],
   "deep": [
     "TestByteWordFusionAudit",

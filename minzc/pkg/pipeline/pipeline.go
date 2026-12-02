@@ -686,11 +686,12 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		return s, fmt.Errorf("MIR2 verify: %w", err)
 	}
 
-	// Phase 6f: inline trivial functions (≤4 instructions, single block, leaf).
+	// Phase 6f: inline trivial functions (≤4 instructions, 6 on eZ80 by
+	// trivialInlineSize; single block, leaf).
 	// Run BEFORE contract optimisation: inlining removes call-graph edges,
 	// shrinking the optimiser's search space and eliminating degenerate cases
 	// (e.g. bare-RET swap when the return value is identity-projected).
-	if mir2.InlineTrivial(m, 4, inlineStats.KeepCallers, opt.variantInlinedCallers) {
+	if mir2.InlineTrivial(m, trivialInlineSize(opt), inlineStats.KeepCallers, opt.variantInlinedCallers) {
 		for _, f := range m.Funcs {
 			mir2.PropagateCopies(f)
 			mir2.DeadStoreElim(f)
@@ -2725,4 +2726,18 @@ func moduleHasAsserts(hm *hir.Module) bool {
 		}
 	}
 	return false
+}
+
+// trivialInlineSize is the instruction limit of InlineTrivial (one block,
+// leaf). On targets with the small-inline policy (eZ80) outside --Osize it
+// is 6, which takes a single fused wide multiply such as
+// (a as i32 * b as i32 >> 14) as i16: inlined, the CALL, the RET and the
+// argument and caller-save moves go, and the allocator sees the multiply's
+// own register needs in the caller (W84: large program natural source
+// -28k cycles per picture, no eZ80 benchmark case slower). The Z80 keeps 4.
+func trivialInlineSize(opt Options) int {
+	if opt.target().Applies(mir2.PolicySmallInline) && !opt.OptSize && !opt.DisableSmallInline {
+		return 6
+	}
+	return 4
 }
