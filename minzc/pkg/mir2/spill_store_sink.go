@@ -258,7 +258,7 @@ func sinkSpillStores(f *Func, r Reg) int {
 								free = true
 								continue
 							}
-							if _, jmp := e.pred.Term.(*TermJmp); !jmp {
+							if _, jmp := e.pred.Term.(*TermJmp); !jmp || spillReloadReachesTerm(e.pred, r) || spillTempOf(f, r, e.args[j]) {
 								ok = false
 								break
 							}
@@ -337,6 +337,39 @@ func sinkPinnedStores(f *Func, res *SpillRewriteResult) {
 			delete(res.Hoisted, t)
 		}
 	}
+}
+
+// spillReloadReachesTerm reports a reload of r in b whose value the
+// terminator reads. A store placed before the terminator would then lie
+// between that reload and a use of it, which foldSpilledTemps (a reload
+// temporary left in memory reads the cell itself at its uses) relies on
+// not happening.
+func spillReloadReachesTerm(b *Block, r Reg) bool {
+	if b.Term == nil {
+		return false
+	}
+	uses := b.Term.termUses()
+	for _, x := range b.Insts {
+		if isSpillReloadOf(x, r) && slices.Contains(uses, x.Dst) {
+			return true
+		}
+	}
+	return false
+}
+
+// spillTempOf reports a register that the rewrite tied to the cell r: a
+// reload of r or the source of a store to r. foldSpilledTemps may later
+// read or write the cell in its place, so a store of it placed elsewhere
+// would no longer store the value it held.
+func spillTempOf(f *Func, r, a Reg) bool {
+	for _, b := range f.Blocks {
+		for _, x := range b.Insts {
+			if isSpillReloadOf(x, r) && x.Dst == a || isSpillStoreOf(x, r) && x.Src[0] == a {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // spillReloadsDominated: every reload of r is dominated by a store of r (a
