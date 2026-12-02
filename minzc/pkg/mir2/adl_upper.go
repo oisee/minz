@@ -2130,6 +2130,19 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 					if between&x&liveOut(j) == 0 {
 						del[i], del[j] = true, true
 						touched[i], touched[j] = true, true
+					} else if code, ok := adlScratchRename(r, nodes, i, j, liveOut(j), touched); ok && copies {
+						// The pair is scratch between the PUSH and the POP and
+						// another pair is free there: use that one instead.
+						// Like the exchange below it writes a register the
+						// original left alone, so it is applied alone and
+						// ends the round.
+						if len(del) == 0 && len(repl) == 0 {
+							del[i], del[j] = true, true
+							for k, c := range code {
+								repl[k] = []string{c}
+							}
+							break nodeLoop
+						}
 					}
 					continue
 				}
@@ -2316,4 +2329,105 @@ func (n *adlNode) rawOperand(k int) string {
 		return ""
 	}
 	return strings.TrimSpace(ops[k])
+}
+
+// adlRenameMn are the instructions whose B/C/D/E (and BC/DE) operands are
+// interchangeable: the same encoding exists for either pair and nothing
+// else in the instruction depends on which one is named. EX DE,HL, DJNZ,
+// the block and port instructions are fixed to one pair and stay out.
+var adlRenameMn = map[string]bool{
+	"LD": true, "LEA": true, "ADD": true, "ADC": true, "SUB": true, "SBC": true, "AND": true, "OR": true,
+	"XOR": true, "CP": true, "INC": true, "DEC": true, "MLT": true, "SLA": true, "SRA": true, "SRL": true,
+	"RL": true, "RR": true, "RLC": true, "RRC": true, "BIT": true, "SET": true, "RES": true,
+	"ADD.S": true, "ADC.S": true, "SBC.S": true, "LD.S": true, "INC.S": true, "DEC.S": true,
+}
+
+// adlScratchRename handles PUSH Y / ... / POP Y where the code in between
+// uses Y as scratch (every read of Y there follows a write there) while
+// another of BC/DE, Z, is neither read nor written in between and is dead
+// after the POP: renaming Y to Z in between and dropping the PUSH/POP is
+// exact (Y keeps its value; Z held nothing live; flags and the stack below
+// are untouched, adlMatchingPop has excluded calls and SP-relative access).
+// It returns the replacement text per node index.
+func adlScratchRename(r *adlRegion, nodes []*adlNode, i, j int, outJ uint64, touched map[int]bool) (map[int]string, bool) {
+	y := nodes[i].insn.ops[0]
+	if y != "BC" && y != "DE" {
+		return nil, false
+	}
+	z := "DE"
+	if y == "DE" {
+		z = "BC"
+	}
+	yAll, zAll := adlPairAll(adlPairIndex[y]), adlPairAll(adlPairIndex[z])
+	if outJ&zAll != 0 {
+		return nil, false
+	}
+	ren := map[string]string{"BC": "DE", "B": "D", "C": "E", "(BC)": "(DE)"}
+	zren := map[string]string{"DE": "", "D": "", "E": "", "(DE)": ""}
+	if y == "DE" {
+		ren, zren = zren, ren
+		ren = map[string]string{"DE": "BC", "D": "B", "E": "C", "(DE)": "(BC)"}
+	}
+	var defined uint64
+	code := map[int]string{}
+	for k := i + 1; k < j; k++ {
+		n := nodes[k]
+		if n.insn == nil {
+			if n.label != "" || n.dir {
+				return nil, false
+			}
+			// An upper-byte requirement left by a removed widening follows
+			// the value it is about.
+			if f := strings.Fields(n.marker); len(f) == 3 && f[0] == "@adluse" {
+				switch f[1] {
+				case y:
+					code[k] = "    ; @adluse " + z + " " + f[2]
+				case z:
+					return nil, false
+				}
+			} else if n.marker != "" {
+				return nil, false
+			}
+			continue
+		}
+		if n.marker != "" {
+			return nil, false
+		}
+		if touched[k] {
+			return nil, false
+		}
+		in, e := n.insn, r.effs[k]
+		// Only instructions whose register operands are explicit and
+		// interchangeable (EX and EXX permute pairs without naming them in
+		// their effects); PUSH/POP of another pair keep the stack balanced.
+		push := (in.mn == "PUSH" || in.mn == "POP") && len(in.ops) == 1 && in.ops[0] != y && in.ops[0] != z
+		if !adlRenameMn[in.mn] && !push || e.ctl != actNormal || !e.stackOK {
+			return nil, false
+		}
+		if (e.uses|e.mayDef)&zAll != 0 || e.uses&yAll&^defined != 0 {
+			return nil, false
+		}
+		defined |= e.mustDef & yAll
+		named := false
+		ops := make([]string, len(in.ops))
+		for o := range in.ops {
+			ops[o] = n.rawOperand(o)
+			if _, isZ := zren[in.ops[o]]; isZ {
+				return nil, false
+			}
+			if s, ok := ren[in.ops[o]]; ok {
+				ops[o] = s
+				named = true
+			} else if strings.Contains(in.ops[o], "BC") || strings.Contains(in.ops[o], "DE") {
+				return nil, false // a pair inside an expression: not renamed
+			}
+		}
+		if (e.uses|e.mayDef)&yAll != 0 && !named {
+			return nil, false // an implicit use of the pair
+		}
+		if named {
+			code[k] = "    " + strings.ToUpper(in.mn) + " " + strings.Join(ops, ", ")
+		}
+	}
+	return code, true
 }
