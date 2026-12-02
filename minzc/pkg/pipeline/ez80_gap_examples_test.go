@@ -21,7 +21,7 @@ import (
 // makes one faster. hand is the hand-written version of the same contract
 // (or, for x3/x5, the source after the wanted transformation compiled by the
 // compiler of that time), the target for the compiler work the example
-// stands for.
+// stands for; 0 when no hand version was written.
 type gapExample struct {
 	file   string
 	shown  string // hex of the bytes written to port $30
@@ -37,6 +37,7 @@ var gapExamples = []gapExample{
 	{"x4_call_in_loop", "4200b2c1", 18212, 10322, "A1 loop around a call"},
 	{"x5_inline_mul_helpers", "022a", 4542, 3608, "A4 inline a helper with a multiply, fold constant arguments"},
 	{"x6_guard_range_multiply", "9f3b", 4452, 3894, "A7 guard ranges -> narrow product"},
+	{"x7_step_loop_preamble", "d8fffbf8e6f1", 59584, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
 }
 
 // runGapExample compiles one example for the bare eZ80 shape and runs it
@@ -112,7 +113,11 @@ func TestEZ80GapExamples(t *testing.T) {
 			if got := bytesHex(shown); got != ex.shown {
 				t.Fatalf("shown %s, want %s", got, ex.shown)
 			}
-			t.Logf("%d cycles (budget %d, hand %d, %.2fx hand; %s)", cycles, ex.budget, ex.hand, float64(cycles)/float64(ex.hand), ex.item)
+			if ex.hand > 0 {
+				t.Logf("%d cycles (budget %d, hand %d, %.2fx hand; %s)", cycles, ex.budget, ex.hand, float64(cycles)/float64(ex.hand), ex.item)
+			} else {
+				t.Logf("%d cycles (budget %d; %s)", cycles, ex.budget, ex.item)
+			}
 			if cycles > ex.budget {
 				t.Errorf("%d cycles, budget %d", cycles, ex.budget)
 			}
