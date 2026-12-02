@@ -1723,6 +1723,14 @@ func adlRewriteRegion(nodes []*adlNode, ret uint64) []string {
 	if next, ok := adlLocalRewrites(cur, ret, adlPairCopies); ok && adlVerify(next, ret) {
 		cur = next
 	}
+	if adlSaveRules {
+		if next, ok := adlSaveRewrites(cur, ret); ok && adlVerify(next, ret) {
+			cur = next
+			if next, ok := adlLocalRewrites(cur, ret, adlPairCopies); ok && adlVerify(next, ret) {
+				cur = next
+			}
+		}
+	}
 	return raw(cur)
 }
 
