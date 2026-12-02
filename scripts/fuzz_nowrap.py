@@ -47,6 +47,7 @@ def arr_val(k, mul, add):
 class Gen:
     def __init__(s, seed):
         import random
+        s.seed = seed
         s.r = random.Random(seed)
         s.params = []          # names
         s.vals = [[] for _ in range(SETS)]
@@ -354,6 +355,67 @@ class Gen:
             return s_
         s.stmts.append((cs, ns, ev))
 
+    def frac(s, r):
+        """An 8.8 fraction in a word, masked back to a byte every step (the
+        byte-carry narrowing, mir2 narrow_carry_word.go): yl = yl + sl;
+        yh = yh + sh + (yl >> 8); yl = yl & 255. Drawn from r, a stream of
+        its own, so the shapes above keep their seeds."""
+        n = r.randint(0, MAXIT)
+        lit_n = r.random() < 0.5
+        cnt_c = cnt_n = str(n)
+        pc = None
+        if not lit_n:
+            pc = s.param([r.randint(0, MAXIT) | (r.randrange(256) << 8) for _ in range(SETS)])
+            cnt_c, cnt_n = f"(unsigned char){pc}", f"u16(u8({pc}))"
+        init = r.choice(['zero', 'param'])
+        sl_kind = r.choice(['mask', 'lit', 'byte'])
+        m = r.choice([255, 127, 15, 1])
+        lit = r.randint(0, 255)
+        py = s.param([r.randrange(0x10000) for _ in range(SETS)])
+        psh = s.param([r.choice([0, 1, 2, 0xFFFF, 0xFFFE, r.randrange(0x10000)]) for _ in range(SETS)])
+        pi = s.param([r.randrange(0x10000) for _ in range(SETS)]) if init == 'param' else None
+        psl = s.param([r.randrange(0x10000) for _ in range(SETS)]) if sl_kind != 'lit' else None
+        swap = r.random() < 0.3      # yh + (yl >> 8) + sh
+        leak = r.random() < 0.15     # the word sum also read as a word
+        yl, yh, i = s.fresh('yl'), s.fresh('yh'), s.fresh('i')
+        s.locals += [(yl, 'u16'), (yh, 'u16'), (i, 'u16')]
+        init_c = init_n = '0' if init == 'zero' else f"({pi} & 255)"
+        if sl_kind == 'mask':
+            sl_c = sl_n = f"({psl} & {m})"
+        elif sl_kind == 'lit':
+            sl_c = sl_n = str(lit)
+        else:
+            sl_c, sl_n = f"(unsigned short)(unsigned char){psl}", f"u16(u8({psl}))"
+        if swap:
+            step_c, step_n = f"{yh} + ({yl} >> 8) + {psh}", f"{yh} + ({yl} >> 8) + {psh}"
+        else:
+            step_c, step_n = f"{yh} + {psh} + ({yl} >> 8)", f"{yh} + {psh} + ({yl} >> 8)"
+        cs = [f"{yl} = {init_c};", f"{yh} = {py};", f"for ({i} = 0; {i} < {cnt_c}; {i}++) {{",
+              f"    {yl} = (unsigned short)({yl} + {sl_c});"]
+        ns = [f"{yl} = {init_n}", f"{yh} = {py}", f"{i} = 0", f"while {i} < {cnt_n} {{", f"    {yl} = {yl} + {sl_n}"]
+        if leak:
+            cs.append(f"    s = (unsigned short)(s + {yl});")
+            ns.append(f"    s = s + {yl}")
+        cs += [f"    {yh} = (unsigned short)({step_c});", f"    {yl} = {yl} & 255;", f"    s = (unsigned short)(s * 3 + {yh});", "}",
+               f"s = (unsigned short)(s + {yl} * 7);"]
+        ns += [f"    {yh} = {step_n}", f"    {yl} = {yl} & 255", f"    s = s * 3 + {yh}", f"    {i} = {i} + 1", "}", f"s = s + {yl} * 7"]
+
+        def ev(s_, v, _n):
+            g = lambda p: v[s.params.index(p)]
+            cnt = n if lit_n else g(pc) & 255
+            y_l = 0 if init == 'zero' else g(pi) & 255
+            y_h = g(py)
+            sl = (g(psl) & m) if sl_kind == 'mask' else (lit if sl_kind == 'lit' else g(psl) & 255)
+            for _ in range(cnt):
+                y_l = (y_l + sl) & 0xFFFF
+                if leak:
+                    s_ = (s_ + y_l) & 0xFFFF
+                y_h = (y_h + g(psh) + (y_l >> 8)) & 0xFFFF
+                y_l &= 255
+                s_ = (s_ * 3 + y_h) & 0xFFFF
+            return (s_ + y_l * 7) & 0xFFFF
+        s.stmts.append((cs, ns, ev))
+
     def fresh(s, base):
         s.ntmp = getattr(s, 'ntmp', 0) + 1
         return f"{base}{s.ntmp}"
@@ -361,6 +423,12 @@ class Gen:
     def program(s):
         for _ in range(s.r.randint(1, 3)):
             s.r.choice([s.up, s.up, s.down, s.guard, s.mask, s.ext, s.byte])()
+        # Shapes added later draw from a second stream: earlier seeds keep
+        # their statements and gain these after them.
+        import random
+        r2 = random.Random(f"later-{s.seed}")
+        if r2.random() < 0.5:
+            s.frac(r2)
         if not s.params:
             s.param([s.r.randrange(0x10000) for _ in range(SETS)])
 

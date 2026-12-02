@@ -1059,6 +1059,9 @@ type z80cg struct {
 	// addCarryInst/addCarryCmp: a u16 add whose unsigned overflow is tested by
 	// the block's branch-only cmp; see scanAddCarryPattern.
 	addCarryInst *Inst
+	// carryIncSkip: a word add of a carry predicate emitted by tryCarryInc
+	// at the predicate's extension (JR NC / INC rr).
+	carryIncSkip map[*Inst]bool
 	addCarryCmp  *Inst
 	bitCmpPat    map[Reg]bitCmpPat
 	bitCmpSkip   map[Reg]bool

@@ -32,12 +32,12 @@ type gapExample struct {
 
 var gapExamples = []gapExample{
 	{"x1_loop_regs", "960073001f00", 6745, 3664, "A1 leaf-loop register allocation"},
-	{"x2_bounded_index_walk", "96008c004800", 9857, 2792, "A2 exit -> trip count, index -> pointer, byte fraction"},
+	{"x2_bounded_index_walk", "96008c004800", 8229, 2792, "A2 exit -> trip count, index -> pointer, byte fraction"},
 	{"x3_affine_phase_sr", "10ff0300f102", 10186, 3233, "A3 loop invariants, induction-variable strength reduction"},
 	{"x4_call_in_loop", "4200b2c1", 14983, 10322, "A1 loop around a call"},
 	{"x5_inline_mul_helpers", "022a", 4542, 3608, "A4 inline a helper with a multiply, fold constant arguments"},
 	{"x6_guard_range_multiply", "9f3b", 4452, 3894, "A7 guard ranges -> narrow product"},
-	{"x7_step_loop_preamble", "d8fffbf8e6f1", 40148, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
+	{"x7_step_loop_preamble", "d8fffbf8e6f1", 33079, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
 }
 
 // runGapExample compiles one example for the bare eZ80 shape and runs it
@@ -50,11 +50,18 @@ func runGapExample(t *testing.T, name string) (uint64, []byte, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return runEZ80HarnessSource(t, name, string(src))
+}
+
+// runEZ80HarnessSource is runGapExample for a program given as text.
+func runEZ80HarnessSource(t *testing.T, name, src string) (uint64, []byte, string) {
+	t.Helper()
+	dir := filepath.Join("testdata", "ez80_gap_examples")
 	harness, err := os.ReadFile(filepath.Join(dir, "harness.nanz"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	hm, err := nanz.ParseWithOpts(string(src)+"\n"+string(harness), name+".nanz", nanz.ParseOpts{PointerBits: 24})
+	hm, err := nanz.ParseWithOpts(src+"\n"+string(harness), name+".nanz", nanz.ParseOpts{PointerBits: 24})
 	if err != nil {
 		t.Fatal(err)
 	}

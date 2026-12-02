@@ -95,6 +95,10 @@ const (
 	// counter the latch has just stepped with DEC/INC is dropped
 	// (dropRedundantZeroTest). Emitter-only; applies in both profiles.
 	PolicyRotatedZeroTest
+	// PolicyNarrowCarryWords: a word fraction that is the sum of two
+	// zero-extended bytes, read only as its low byte and its carry, is
+	// computed in bytes (NarrowByteCarryWords).
+	PolicyNarrowCarryWords
 )
 
 // Applies reports whether the speed-profile policy p is enabled for the
@@ -281,7 +285,7 @@ var (
 		DataBytes: 0x0B0000 - 0x040000, // Agon RAM below the stack region
 		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
 		costs:     ez80Costs,
-		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams | PolicyRotatedZeroTest,
+		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams | PolicyRotatedZeroTest | PolicyNarrowCarryWords,
 		// Stage B step 4: the PUSH/POP staging around MLT priced in eZ80
 		// cycles paid on the eZ80 benchmark and the large eZ80 benchmark
 		// program; memory homes, call saves and pair copies in eZ80 cycles

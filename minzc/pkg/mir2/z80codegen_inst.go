@@ -48,6 +48,9 @@ func (g *z80cg) genInst(inst *Inst) {
 	if g.widenedByteAdds[inst] {
 		return
 	}
+	if g.carryIncSkip[inst] {
+		return
+	}
 	// Instructions merged into a page-aligned LUT load are skipped here;
 	// their code is emitted by the Load case below.
 	if g.lutSkip[inst.Dst] {
@@ -529,7 +532,7 @@ func (g *z80cg) genInst(inst *Inst) {
 	case OpPackBytes:
 		g.genPackBytes(inst)
 	case OpExt:
-		if g.genWideningByteAdd(inst) || g.tryFuseExt(inst) {
+		if g.tryCarryInc(inst) || g.genWideningByteAdd(inst) || g.tryFuseExt(inst) {
 			return
 		}
 		// Zero-extend srcTy → Ty.  Primary case: u8 → u16 into HL.
@@ -585,6 +588,9 @@ func (g *z80cg) genInst(inst *Inst) {
 		// pendingFlagReg for conversions that still consume that predicate.
 		if g.loc(inst.Dst) != "F" && !g.branchOnlyCmp(inst) && inst != g.shiftCarryCmp {
 			g.pendingFlagReg = inst.Dst
+			if g.carryIncSource(inst) {
+				break // read from the flags by the extension right after
+			}
 			// The comparison has read its operands; only values live
 			// after it can still be in A.
 			g.emitKnownFlagCopy(g.loc(inst.Dst), 8, g.accDeadAfterInst(inst, false))

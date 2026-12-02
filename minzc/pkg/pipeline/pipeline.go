@@ -561,6 +561,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 				break
 			}
 		}
+		if opt.target().Applies(mir2.PolicyNarrowCarryWords) {
+			mir2.NarrowByteCarryWords(f)
+		}
 		// Branch straight on a short-circuit condition before CondRetSink and
 		// Grace see (and sink returns into) the boolean join.
 		mir2.ThreadBoolJoins(f)
