@@ -1,0 +1,122 @@
+name: Nightly extended fuzz
+
+# fuzz_diff.py on ez80/z80n (direct-call, plain and --signed), fuzz_ptr.py,
+# fuzz_nowrap.py and fuzz_regargs.py (z80/ez80/z80n). Each plan entry runs a
+# fixed regression window (seeds 0..reg-1) and a rolling window that moves every
+# night, starting at 10000 + (run_number - 1) * roll, so coverage accumulates.
+# The blocking Z80 direct-call fuzz (seeds 0-9999) stays in nightly.yml.
+#
+# Sizes (4-vCPU runner, 2x the rate measured on an 8-core laptop at -j 4):
+#   fuzz_diff    ~0.07 s/seed   fuzz_ptr ~0.28 s/seed (C host build per seed)
+#   fuzz_nowrap  ~0.04 s/seed   fuzz_regargs ~0.01 s/seed
+# Estimated ~26 min of runner time in total, spread over four parallel jobs.
+# Reproduce a failure: see "Reproducing a nightly fuzz failure" in scripts/README.md.
+
+on:
+  schedule:
+    - cron: '47 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: 'First seed of a chosen range (empty: nightly windows)'
+        required: false
+        type: string
+      count:
+        description: 'Number of seeds when a chosen range is given'
+        required: false
+        default: '1000'
+        type: string
+      only:
+        description: 'With a chosen range: run only plan entries whose label contains this text (e.g. ptr, regargs-ez80, diff-z80n-signed)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-extended-fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Nightly fuzz ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # label fuzzer target regression-count rolling-count [extra fuzzer args]
+          - name: fuzz_diff ez80
+            plan: |
+              diff-ez80 diff ez80 250 1000
+              diff-ez80-signed diff ez80 250 1000 --signed
+          - name: fuzz_diff z80n
+            plan: |
+              diff-z80n diff z80n 250 1000
+              diff-z80n-signed diff z80n 250 1000 --signed
+          - name: z80 signed and register arguments
+            plan: |
+              diff-z80-signed diff z80 250 1000 --signed
+              regargs-z80 regargs z80 1000 4000
+          - name: ptr, nowrap, register arguments ez80/z80n
+            plan: |
+              ptr ptr ez80 100 300
+              nowrap nowrap ez80 500 2000
+              regargs-ez80 regargs ez80 1000 4000
+              regargs-z80n regargs z80n 1000 4000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: minzc/go.mod
+          cache-dependency-path: minzc/go.sum
+      - name: Build compiler
+        working-directory: minzc
+        run: go build -o "$RUNNER_TEMP/mz" ./cmd/minzc
+      - name: Run fuzz windows
+        env:
+          PLAN: ${{ matrix.plan }}
+          MZ: ${{ runner.temp }}/mz
+          RUN_NUMBER: ${{ github.run_number }}
+          IN_SEED: ${{ inputs.seed }}
+          IN_COUNT: ${{ inputs.count }}
+          IN_ONLY: ${{ inputs.only }}
+          REPORTS: ${{ runner.temp }}/nightly-fuzz
+        run: |
+          failed=0
+          while read -r label fuzzer target reg roll extra; do
+            [[ -n $label ]] || continue
+            if [[ -n $IN_SEED ]]; then
+              [[ -z $IN_ONLY || $label == *"$IN_ONLY"* ]] || continue
+              reg=0; roll=$IN_COUNT; start=$IN_SEED
+            else
+              start=$((10000 + (RUN_NUMBER - 1) * roll))
+            fi
+            echo "=== $label: regression 0..$((reg - 1)), rolling $start..$((start + roll - 1))"
+            # shellcheck disable=SC2086
+            REPORT_DIR="$REPORTS/$label" REG_COUNT=$reg ROLL_START=$start ROLL_COUNT=$roll \
+              bash scripts/ci/nightly_fuzz.sh "$fuzzer" "$target" $extra || failed=1
+          done <<< "$PLAN"
+          {
+            echo "### Nightly fuzz: ${{ matrix.name }}"
+            echo
+            if [[ -n $IN_SEED ]]; then echo "Chosen range from seed $IN_SEED, count $IN_COUNT."
+            else echo "Rolling windows start at 10000 + (run $RUN_NUMBER - 1) * window size."; fi
+            echo
+            if cat "$REPORTS"/*/failing-seeds.txt 2>/dev/null | grep -q .; then
+              echo 'Failing seeds:'; echo '```'; cat "$REPORTS"/*/failing-seeds.txt; echo '```'
+            else
+              echo 'No findings.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+      - name: Upload logs and reproducers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-fuzz-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/nightly-fuzz/
+          if-no-files-found: warn
+          retention-days: 14
