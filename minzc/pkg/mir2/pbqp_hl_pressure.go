@@ -25,6 +25,7 @@ var (
 	hlPressureHL  = envInt("MZ_W77_HLP", 12) // per weighted instruction, HL home
 	hlPressureDE  = envInt("MZ_W77_DEP", 8)  // the same, DE home
 	hlAddrOnly    = os.Getenv("MZ_W77_HLADDR") != "0"
+	hlKeepAccum   = os.Getenv("MZ_W77_HLACC") != "0"
 	hlSkipInPlace = os.Getenv("MZ_W77_HLINPLACE") != "0"
 )
 
@@ -63,6 +64,35 @@ func applyHLPressureCosts(f *Func, lr *LivenessResult, states map[Reg]*regState,
 	}
 	carried := loopHeaderValues(f)
 	chain := carriedUpdateChains(f)
+	// Accumulators: carried words summed with a non-constant on their own
+	// update chain (sum = sum + word). Their sum is ADD HL,rr in place only
+	// in HL; elsewhere it is staged through HL with PUSH/POP moves, which
+	// costs more than the saves around the address arithmetic.
+	accum := map[Reg]bool{}
+	if hlKeepAccum {
+		consts := map[Reg]bool{}
+		for _, b := range f.Blocks {
+			for _, x := range b.Insts {
+				if x.Op == OpConst {
+					consts[x.Dst] = true
+				}
+			}
+		}
+		for _, b := range f.Blocks {
+			for _, x := range b.Insts {
+				if (x.Op != OpAdd && x.Op != OpSub) || !chain[x.Dst] || x.Ty == nil || x.Ty.Width() < 16 {
+					continue
+				}
+				a, c := x.Src[0], x.Src[1]
+				if carried[a] && !consts[c] {
+					accum[a] = true
+				}
+				if x.Op == OpAdd && carried[c] && !consts[a] {
+					accum[c] = true
+				}
+			}
+		}
+	}
 	info := collectRegInfo(f)
 	pressure := map[Reg]int{}
 	for bi, b := range f.Blocks {
@@ -88,7 +118,7 @@ func applyHLPressureCosts(f *Func, lr *LivenessResult, states map[Reg]*regState,
 					read[r] = true
 				}
 				live.Each(func(r Reg) {
-					if ri, ok := info[r]; ok && !read[r] && carried[r] && ri.Ty != nil && ri.Ty.Width() >= 16 {
+					if ri, ok := info[r]; ok && !read[r] && carried[r] && !accum[r] && ri.Ty != nil && ri.Ty.Width() >= 16 {
 						pressure[r] += w
 					}
 				})
