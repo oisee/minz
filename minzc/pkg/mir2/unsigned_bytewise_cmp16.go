@@ -1,6 +1,9 @@
 package mir2
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
 
 // tryBytewiseUnsignedCmp16 lowers a branch-only unsigned 16-bit ordering
 // through A instead of SBC HL, rr:
@@ -16,6 +19,14 @@ import "strconv"
 // leaves S xor V = (lhs < rhs) for the 16-bit signed values, which the branch
 // reads directly (emitSignedBranch); Gt/Le swap their operands, since Z is
 // again not equality.
+//
+// A cond_ret is the other flag-only consumer: it reads the condition from F
+// through condCode, which knows C/NC but not the branch's S xor V test, so
+// a signed ordering there turns S xor V into carry with the high byte of
+// the difference already in A (JP PO, +1 / CPL / RLA). The operand loaded
+// into A (lhs after the swap) may also be a two-byte spill home: LD A,(nn)
+// and LD A,(nn+1) leave the flags alone, so the borrow of SUB reaches SBC.
+// Registers written: A and F only. These two forms are enabled on the eZ80.
 func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
 	signed := false
 	switch inst.Cond {
@@ -31,7 +42,13 @@ func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
 	if inst.SrcTy != nil && regWidth(inst.SrcTy) != 16 {
 		return false
 	}
-	if inst.Dst == NoReg || !g.branchOnlyCmp(inst) {
+	if inst.Dst == NoReg || !g.flagOnlyCmp(inst) {
+		return false
+	}
+	branch := g.branchOnlyCmp(inst)
+	// The cond_ret and spill-home forms are enabled on the eZ80 only
+	// (Z80/Z80N products stay as they were).
+	if !branch && !g.wide24() {
 		return false
 	}
 	lhsReg, rhsReg := inst.Src[0], inst.Src[1]
@@ -40,8 +57,14 @@ func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
 		lhsReg, rhsReg = rhsReg, lhsReg
 	}
 	lhsLo, lhsHi, ok := g.bytewiseCmpOperand(lhsReg)
+	lhsSpill := ""
 	if !ok {
-		return false
+		if !g.wide24() {
+			return false
+		}
+		if lhsSpill = g.bytewiseCmpSpill(lhsReg); lhsSpill == "" {
+			return false
+		}
 	}
 	rhsLo, rhsHi, ok := g.bytewiseCmpOperand(rhsReg)
 	if !ok {
@@ -64,10 +87,25 @@ func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
 	if g.pendingFlagReg != NoReg && live[g.pendingFlagReg] {
 		return false
 	}
-	g.emitf("    LD A, %s", lhsLo)
-	g.emitf("    SUB %s", rhsLo)
-	g.emitf("    LD A, %s", lhsHi)
+	if lhsSpill != "" {
+		g.emitNativeSpillf(lhsSpill, 0, 1, false, "    LD A, (%s)", lhsSpill)
+		g.emitf("    SUB %s", rhsLo)
+		g.emitNativeSpillf(lhsSpill, 1, 1, false, "    LD A, (%s+1)", lhsSpill)
+	} else {
+		g.emitf("    LD A, %s", lhsLo)
+		g.emitf("    SUB %s", rhsLo)
+		g.emitf("    LD A, %s", lhsHi)
+	}
 	g.emitf("    SBC A, %s", rhsHi)
+	if signed && !branch {
+		// cond_ret: S xor V -> carry (A holds the high byte of lhs - rhs).
+		idx := g.trampIdx
+		g.trampIdx++
+		g.emitf("    JP PO, .scarry_%d", idx)
+		g.emit("    CPL")
+		g.emitf(".scarry_%d:", idx)
+		g.emit("    RLA")
+	}
 	g.invalidate("A")
 	g.pendingAccReg = NoReg
 	g.pendingFlagReg = inst.Dst
@@ -78,10 +116,27 @@ func (g *z80cg) tryBytewiseUnsignedCmp16(inst *Inst) bool {
 		delete(g.cmpSwapped, inst.Dst)
 	}
 	delete(g.cmpNeedsTwo, inst.Dst)
-	if signed {
+	if signed && branch {
 		g.setCmpBranchCC(inst.Dst, "signed")
 	}
 	return true
+}
+
+// bytewiseCmpSpill returns the spill home of a word operand that can be read
+// a byte at a time with LD A,(nn): a plain (not TSMC) home of at least two
+// bytes. "" otherwise.
+func (g *z80cg) bytewiseCmpSpill(r Reg) string {
+	if _, c := g.constVals[r]; c {
+		return ""
+	}
+	if info, known := g.regInfo[r]; !known || info.Ty == nil || regWidth(info.Ty) != 16 {
+		return ""
+	}
+	loc := g.loc(r)
+	if !strings.HasPrefix(loc, "_spill_") || g.tsmcPairByAddr(loc) != nil || g.spillSlotWidth(loc) < 2 {
+		return ""
+	}
+	return loc
 }
 
 // bytewiseCmpOperand names the low and high byte of a word operand as A-ALU

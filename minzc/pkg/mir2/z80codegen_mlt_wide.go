@@ -123,8 +123,8 @@ func (g *z80cg) adlStageWordDE(r Reg) {
 		g.emit("    LD D, B")
 		g.emit("    LD E, C")
 	case isIXY(loc):
-		g.emitf("    PUSH %s", loc)
-		g.emit("    POP DE")
+		g.emitf("    LD D, %sH", loc)
+		g.emitf("    LD E, %sL", loc)
 	case isSpill(loc):
 		g.loadSpill16("DE", loc)
 	default:
@@ -171,13 +171,7 @@ func adlWordMoveCost(src, dst string) int {
 // with byte moves. Only dst (and HL for EX DE,HL) is written.
 func (g *z80cg) adlStageWordTo(r Reg, dst string) {
 	if dst == "DE" {
-		switch src := g.adlWordSrc(r); {
-		case isIXY(src):
-			g.emitf("    LD D, %sH", src)
-			g.emitf("    LD E, %sL", src)
-		default:
-			g.adlStageWordDE(r)
-		}
+		g.adlStageWordDE(r)
 		return
 	}
 	if cv, ok := g.constVals[r]; ok {
