@@ -335,6 +335,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		if z.Calls != nil {
 			applyCallCrossingCosts(f, lr, states, allLocs, loopWeightsFor(f, ct), z.Calls, prices)
 		}
+		applyHLPressureCosts(f, lr, states, allLocs, loopWeightsFor(f, ct))
 		if w := loopWeightsFor(f, ct); w != nil && indexShapeCosts {
 			applyIndexShapeCosts(f, states, allLocs, w)
 		}
