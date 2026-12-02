@@ -36,6 +36,17 @@ func applyAccumulatorPressureCosts(f *Func, lr *LivenessResult, states map[Reg]*
 			perUse = z.AccPressurePerUse
 		}
 		pressure = accumulatorPressureWith(f, lr, func(b *Block) int { return weights[b.Label] }, perUse, accLiveThrough)
+		// A loop-header value in A holds A through the whole body, and
+		// every save the emitter makes around an A-working instruction
+		// also takes a scratch byte register from the other loop values;
+		// such values pay loopCarriedAccPercent of the charge.
+		if k := loopCarriedAccPercent; k != 100 {
+			for r := range loopHeaderValues(f) {
+				if c, ok := pressure[r]; ok {
+					pressure[r] = c * k / 100
+				}
+			}
+		}
 	}
 	if pbqpDebugFunc == f.Name {
 		fmt.Fprintf(os.Stderr, "  acc pressure %v weights=%v\n", pressure, loopWeightsFor(f, ct))
@@ -208,6 +219,24 @@ func loopCounters(f *Func) map[Reg]bool {
 	}
 	return counters
 }
+
+// loopHeaderValues returns the header parameters of f's natural loops (the
+// values carried around them). The values the back edges pass are not
+// included: they live only from their definition late in the body, and
+// charging them more measured worse (a fraction kept in A by its compare).
+func loopHeaderValues(f *Func) map[Reg]bool {
+	out := map[Reg]bool{}
+	for _, loop := range AnalyzeNaturalLoops(f) {
+		for _, p := range loop.Header.Params {
+			out[p.Dst] = true
+		}
+	}
+	return out
+}
+
+// loopCarriedAccPercent scales the accumulator pressure of loop-header
+// values with frequency weights on (MZ_W77_ACCLOOP, percent; 100 = off).
+var loopCarriedAccPercent = envInt("MZ_W77_ACCLOOP", 200)
 
 // accLiveThrough charges operands that stay live through an A-writing
 // instruction (W39; MZ_W39_ACCTHRU=0 disables, for measurement).
