@@ -177,7 +177,8 @@ func funcHasAsm(f *Func) bool {
 	// Also check: any param with hard-pin class (@z80_c, @z80_d, etc.)
 	for _, p := range f.Contract.Params {
 		switch p.Class {
-		case ClassRegC, ClassRegD, ClassRegE, ClassRegH, ClassRegL:
+		case ClassRegC, ClassRegD, ClassRegE, ClassRegH, ClassRegL,
+			ClassRegIXH, ClassRegIXL, ClassRegIYH, ClassRegIYL:
 			return true
 		}
 	}

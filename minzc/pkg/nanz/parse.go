@@ -3151,8 +3151,17 @@ func (p *parser) parseFunDecl(isExtern bool) (*hir.Func, error) {
 				case "z80_iy":
 					regClass = mir2.ClassIY
 					p.l.next()
-				case "z80_ixh", "z80_ixl", "z80_iyh", "z80_iyl":
-					regClass = mir2.ClassIXY8
+				case "z80_ixh":
+					regClass = mir2.ClassRegIXH
+					p.l.next()
+				case "z80_ixl":
+					regClass = mir2.ClassRegIXL
+					p.l.next()
+				case "z80_iyh":
+					regClass = mir2.ClassRegIYH
+					p.l.next()
+				case "z80_iyl":
+					regClass = mir2.ClassRegIYL
 					p.l.next()
 				default:
 					return nil, fmt.Errorf("line %d: unknown register annotation @%s", annot.line, annot.val)

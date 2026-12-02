@@ -1,0 +1,31 @@
+// x3: angles that are affine in the loop counter (lx = 8k - 64) plus loop-invariant
+// products of the arguments. Wanted: p*188, i*18000, ... hoisted out of the loop and
+// lx*730, lx*1980 replaced by running sums (+5840, +15840 per iteration, mod 2^16).
+global tab: [i16; 256]
+global outv: [i16; 17]
+fun phases(p: u16, i: u16) -> void {
+    var k: u8 = 0
+    while k < 17 {
+        let lx: i16 = -64 + i16(k) * 8
+        let ulx: u16 = u16(lx)
+        let a1: u16 = ulx * 730 + p * 188 + i * 18000
+        let a2: u16 = ulx * 1980 - p * 334 + i * 10430
+        outv[k] = tab[u8(a1 >> 8)] + tab[u8(a2 >> 8)]
+        k = k + 1
+    }
+}
+global g_p: u16 = 1234
+global g_i: u16 = 2
+fun main() -> void {
+    var j: u16 = 0
+    while j < 256 {
+        tab[j] = i16(j * 3) - 300
+        j = j + 1
+    }
+    cyc_mark()
+    phases(g_p, g_i)
+    cyc_show()
+    show16(outv[0])
+    show16(outv[7])
+    show16(outv[16])
+}

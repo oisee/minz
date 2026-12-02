@@ -1,0 +1,58 @@
+// x4: a loop that calls a small non-inlined function. put_seg's contract clobbers only
+// A, F, DE, HL, yet the caller saves AF, IX and IY around every call (IX/IY are argument
+// registers whose values are reused after the call), keeps n in memory and the `have`
+// flag in a static spill slot. Wanted: the callee's clobber set decides what is saved
+// (nothing here), loop state in registers the callee leaves alone.
+global xs: [i16; 64]
+global ys: [i16; 64]
+global mask: [u8; 64]
+global outw: [i16; 400]
+global wpos: u16 = 0
+
+fun put_seg(x0: i16, y0: i16, x1: i16, y1: i16) -> void {
+    if (x0 < 0 && x1 < 0) || (y0 < 0 && y1 < 0) { return }
+    outw[wpos] = x1
+    outw[wpos + 1] = y1
+    wpos = wpos + 2
+}
+
+fun walk(n: u8, step: i16) -> void {
+    var have: bool = false
+    var px: i16 = 0
+    var py: i16 = 0
+    var i: u8 = 0
+    while i < n {
+        if mask[i] == 0 {
+            have = false
+        } else {
+            let x: i16 = xs[i] + step
+            let y: i16 = ys[i]
+            if have { put_seg(px, py, x, y) }
+            px = x
+            py = y
+            have = true
+        }
+        i = i + 1
+    }
+}
+fun main() -> i16 {
+    var i: u8 = 0
+    while i < 64 {
+        xs[i] = i16(i) * 3 - 20
+        ys[i] = 50 - i16(i)
+        mask[i] = u8(i % 7 != 3)
+        i = i + 1
+    }
+    cyc_mark()
+    walk(64, 1)
+    cyc_show()
+    var c: i16 = 0
+    var k: u16 = 0
+    while k < wpos {
+        c = c + outw[k] * i16(k + 1)
+        k = k + 1
+    }
+    show16(i16(wpos))
+    show16(c)
+    return 0
+}

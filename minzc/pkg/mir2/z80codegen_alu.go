@@ -129,7 +129,11 @@ func (g *z80cg) genBinOp(mnem string, inst *Inst) {
 	// there before copying lhs, regardless of the allocated result location.
 	if w == 16 {
 		rhsValue, rhsConstant := g.constVals[rhsReg]
-		inPlaceUnit := rhsConstant && rhsValue == 1 && lhs == dst
+		// The INC/DEC peephole below serves an in-place step of 1 only when
+		// the arithmetic flags are unobserved; otherwise the ADD path runs
+		// and must not load lhs over a rhs held in HL.
+		inPlaceUnit := rhsConstant && rhsValue == 1 && lhs == dst && !isSpill(dst) && dst != "F" &&
+			wordMaskFlagsUnobserved(g.fn, inst.Dst)
 		if (mnem == "ADD" && rhs == "HL" && !inPlaceUnit) || ((mnem == "AND" || mnem == "OR" || mnem == "XOR") && rhs == dst && !rhsConstant) {
 			lhs, rhs = rhs, lhs
 			rhsReg = inst.Src[0]

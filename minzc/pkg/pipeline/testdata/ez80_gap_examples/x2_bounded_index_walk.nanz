@@ -1,0 +1,38 @@
+// x2: an indexed walk over a column buffer with an in-loop bound exit and a 16-bit
+// fraction kept to 8 bits by masking. Wanted: the exit folded into the trip count
+// (min(c1, 80) - c0 + 1), col[c] strength-reduced to one pointer used by the load and
+// the store, and yl narrowed to a byte whose carry feeds yh.
+global col: [i16; 81]
+fun lower_cols(c0: u8, c1: u8, y0: i16, sh: i16, sl: u8) -> void {
+    var yh: i16 = y0
+    var yl: u16 = 0
+    var c: u8 = c0
+    while c <= c1 {
+        if c > 80 { return }
+        if yh < col[c] {
+            col[c] = yh
+        }
+        yl = yl + u16(sl)
+        yh = yh + sh + i16(yl >> 8)
+        yl = yl & 255
+        c = c + 1
+    }
+}
+global g_c0: u8 = 5
+global g_c1: u8 = 120
+global g_y: i16 = 200
+global g_sh: i16 = -2
+global g_sl: u8 = 77
+fun main() -> void {
+    var i: u8 = 0
+    while i <= 80 {
+        col[i] = 150
+        i = i + 1
+    }
+    cyc_mark()
+    lower_cols(g_c0, g_c1, g_y, g_sh, g_sl)
+    cyc_show()
+    show16(col[5])
+    show16(col[40])
+    show16(col[80])
+}

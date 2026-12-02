@@ -1,0 +1,19 @@
+fun cyc_mark() -> void {
+    asm z80 (clob all) {
+        OUT ($40), A
+    }
+}
+fun cyc_show() -> void {
+    asm z80 (clob all) {
+        OUT ($41), A
+    }
+}
+fun show(v: u8) -> void {
+    asm z80 (in v) (clob all) {
+        OUT ($30), A
+    }
+}
+fun show16(v: i16) -> void {
+    show(u8(u16(v) & 255))
+    show(u8(u16(v) >> 8))
+}

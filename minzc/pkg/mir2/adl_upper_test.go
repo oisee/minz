@@ -160,10 +160,49 @@ func TestADLUpperPairCopies(t *testing.T) {
 	if !strings.Contains(out, "POP BC") {
 		t.Errorf("pair store copy rewritten:\n%s", out)
 	}
-	// HL <-> IX has no byte form.
-	out = adlUpperPass(hdr + "    PUSH HL\n    POP IX\n    LD A, IXL\n    LD (x), A\n    RET\n")
+	// HL -> IX has no byte form; with IX's upper byte dead the copy goes
+	// through DE and swaps back.
+	hdrAll := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L, IX, IXH, IXL, IY, IYH, IYL\nf:\n"
+	out = adlUpperPass(hdrAll + "    PUSH HL\n    POP IX\n    LD A, IXL\n    LD (x), A\n    RET\n")
+	if strings.Contains(out, "POP IX") || !strings.Contains(out, "EX DE, HL\n    LD IXL, E\n    EX DE, HL") {
+		t.Errorf("HL->IX not copied through DE:\n%s", out)
+	}
+	// ... and is kept when IX is then used as an address (all 24 bits).
+	out = adlUpperPass(hdrAll + "    PUSH HL\n    POP IX\n    LD A, (IX+0)\n    LD (x), A\n    RET\n")
 	if !strings.Contains(out, "POP IX") {
-		t.Errorf("HL->IX rewritten:\n%s", out)
+		t.Errorf("HL->IX address copy rewritten:\n%s", out)
+	}
+	// IX -> HL: LEA, which moves all 24 bits (here an address).
+	out = adlUpperPass(hdr + "    PUSH IX\n    POP HL\n    LD A, (HL)\n    LD (x), A\n    RET\n")
+	if strings.Contains(out, "POP HL") || !strings.Contains(out, "LEA HL, IX+0") {
+		t.Errorf("IX->HL not LEA:\n%s", out)
+	}
+	// IY -> DE with both halves used as 16 bits: LEA (3 cycles, the byte
+	// loads are 4) ...
+	out = adlUpperPass(hdr + "    PUSH IY\n    POP DE\n    LD A, E\n    ADD A, D\n    LD (x), A\n    RET\n")
+	if !strings.Contains(out, "LEA DE, IY+0") {
+		t.Errorf("IY->DE not LEA:\n%s", out)
+	}
+	// ... and the byte copy when one half is dead (that load then goes).
+	out = adlUpperPass(hdr + "    PUSH IY\n    POP DE\n    LD A, E\n    LD (x), A\n    RET\n")
+	if !strings.Contains(out, "LD E, IYL") || strings.Contains(out, "LEA") {
+		t.Errorf("IY->DE low half not a byte load:\n%s", out)
+	}
+	// A parallel copy BC <- DE, DE <- IY: the copy out of IY is taken at
+	// the POP, since nothing in between writes IY ...
+	out = adlUpperPass(hdr + "    PUSH IY\n    LD B, D\n    LD C, E\n    POP DE\n    LD A, (DE)\n    LD (BC), A\n    RET\n")
+	if strings.Contains(out, "POP DE") || !strings.Contains(out, "LD C, E\n    LEA DE, IY+0") {
+		t.Errorf("non-adjacent IY->DE copy not LEA:\n%s", out)
+	}
+	// ... but not when the code in between writes the source.
+	out = adlUpperPass(hdrAll + "    PUSH IY\n    LD IY, 5\n    POP DE\n    LD A, (DE)\n    LD (IY+0), A\n    RET\n")
+	if !strings.Contains(out, "POP DE") {
+		t.Errorf("copy of a source written in between rewritten:\n%s", out)
+	}
+	// The known upper byte travels through LEA as through PUSH/POP.
+	out = adlUpperPass(hdr + "    LD IX, 7\n    LEA DE, IX+0\n" + adlWidenDE + "\n    RET\n")
+	if strings.Contains(out, "SBC HL, HL") {
+		t.Errorf("widening after LEA of a known pair kept:\n%s", out)
 	}
 	// DE -> IX by halves.
 	hdrIX := "; fun f() ; clobbers: A, F, IX, IXH, IXL\nf:\n"

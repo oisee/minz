@@ -87,6 +87,16 @@ const (
 	// ── Special ────────────────────────────────────────────────────────────────
 	ClassFlag // CPU flag (CY/Z on Z80, EFLAGS on x86, CPSR on ARM); bool only
 
+	// ── Hard pins to one index-register half (@z80_ixh/@z80_ixl/@z80_iyh/@z80_iyl).
+	// Appended after ClassFlag so the numbering of the older classes, and
+	// dumps that stop at ClassFlag, stay unchanged. ClassIXY8 accepts any
+	// half; these accept exactly one, which is what an annotated parameter
+	// read by inline asm needs.
+	ClassRegIXH
+	ClassRegIXL
+	ClassRegIYH
+	ClassRegIYL
+
 	classCount // sentinel
 )
 
@@ -118,6 +128,10 @@ var classNames = [classCount]string{
 	ClassStack:     "stack",
 	ClassMem:       "mem",
 	ClassFlag:      "flag",
+	ClassRegIXH:    "regIXH",
+	ClassRegIXL:    "regIXL",
+	ClassRegIYH:    "regIYH",
+	ClassRegIYL:    "regIYL",
 }
 
 // Tier reports the spill cost tier of the class (0=cheapest, 4=most expensive).
@@ -125,7 +139,7 @@ func (c RegClass) Tier() int {
 	switch c {
 	case ClassGeneral, ClassAcc, ClassCounter, ClassRegC, ClassRegD, ClassRegE, ClassRegH, ClassRegL, ClassPointer, ClassIndex, ClassPair, ClassDWord:
 		return 0
-	case ClassIX, ClassIY, ClassIXY8:
+	case ClassIX, ClassIY, ClassIXY8, ClassRegIXH, ClassRegIXL, ClassRegIYH, ClassRegIYL:
 		return 1
 	case ClassShadow, ClassAccShadow:
 		return 2
@@ -167,6 +181,22 @@ var PrimaryClasses = func() ClassSet {
 	}
 	return s
 }()
+
+// IXYHalfPin returns the single index-register half a hard-pin class names
+// ("IXH", "IXL", "IYH", "IYL"), or "" for every other class.
+func IXYHalfPin(c RegClass) string {
+	switch c {
+	case ClassRegIXH:
+		return "IXH"
+	case ClassRegIXL:
+		return "IXL"
+	case ClassRegIYH:
+		return "IYH"
+	case ClassRegIYL:
+		return "IYL"
+	}
+	return ""
+}
 
 // ── Default class inference ───────────────────────────────────────────────────
 

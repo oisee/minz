@@ -705,7 +705,15 @@
     "TestZXTypedSpriteSceneMachine",
     "TestZXWholeSpriteAdmission",
     "TestZXWholeSpriteMachine",
-    "TestZXWholeSpriteNative"
+    "TestZXWholeSpriteNative",
+    "TestAsmIXYHalfParamsArriveInTheirHalf",
+    "TestEZ80GapExamples",
+    "TestEZ80PointerSmallConstStepIsInc",
+    "TestEZ80PointerStepConstantHasNoHome",
+    "TestEZ80WordCompareKeepsLiveA",
+    "TestEZ80WordStoreRestoresHLItself",
+    "TestPtrAddDeadOffsetConstantLoadedOnZ80",
+    "TestWordUnitStepWithConstantInHL"
   ],
   "deep": [
     "TestByteWordFusionAudit",

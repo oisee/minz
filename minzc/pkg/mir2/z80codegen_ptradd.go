@@ -143,6 +143,37 @@ func (g *z80cg) ptrAddHLFree(inst *Inst) bool {
 	return true
 }
 
+// tryPtrAddSmallConst advances a pointer in place by a constant 1..3 with
+// INC rr, as OpPtrBump does: `p = p.bytes(2)` is a ptr_add of a constant, and
+// the generic form loaded the constant into a scratch pair and added it
+// (LD BC,2 / ADD HL,BC, plus saves of a live scratch pair). INC rr changes no
+// flags and, in ADL, carries into the upper byte like the 24-bit ADD it
+// replaces; only a positive offset is taken, so its zero or sign extension
+// agree. The dead-constant inventory (deadConstsWith) mirrors the gate.
+func (g *z80cg) tryPtrAddSmallConst(inst *Inst) bool {
+	// eZ80 only: on the Z80 the form changes products that pinned
+	// measurements (profile-guided word fusion, byte packing) compare against.
+	if !g.pairs24() || g.ptrAddPushHL == inst.Dst {
+		return false
+	}
+	if sym, _ := g.ptrAddImmediateBase(inst); sym != "" {
+		return false
+	}
+	cv, ok := g.constVals[inst.Src[1]]
+	if !ok || cv < 1 || cv > 3 {
+		return false
+	}
+	dst := g.loc(inst.Dst)
+	if !isPairReg(dst) || g.loc(inst.Src[0]) != dst {
+		return false
+	}
+	for range cv {
+		g.emitf("    INC %s", dst)
+	}
+	g.invalidate(dst)
+	return true
+}
+
 // tryPtrAddForms emits one of the forms above and reports whether it did.
 func (g *z80cg) tryPtrAddForms(inst *Inst) bool {
 	if g.ptrAddPushHL == inst.Dst {

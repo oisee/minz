@@ -21,12 +21,15 @@ func Z80ExternParamLocations(f *Func) (map[Reg]PhysLoc, error) {
 		return true
 	}
 	fixed := func(p Param) bool {
-		return p.ClassHard || p.Class == ClassRegC || p.Class == ClassRegD || p.Class == ClassRegE || p.Class == ClassRegH || p.Class == ClassRegL
+		return p.ClassHard || p.Class == ClassRegC || p.Class == ClassRegD || p.Class == ClassRegE || p.Class == ClassRegH || p.Class == ClassRegL || IXYHalfPin(p.Class) != ""
 	}
 	for _, p := range f.Contract.Params {
 		if fixed(p) {
 			name := canonicalReturnLoc(p.Class, p.Ty)
 			loc := PhysLoc{Kind: LocReg, Name: name}
+			if half := IXYHalfPin(p.Class); half != "" {
+				name, loc = half, PhysLoc{Kind: LocIXY8, Name: half}
+			}
 			if p.Ty == nil || p.Ty.Width() > 16 && !IsPointer(p.Ty) || !locCompatible(p.Ty, loc) || name == "F" || !reserve(name) {
 				return nil, fmt.Errorf("external ABI %s has incompatible/overlapping explicit parameter %s", f.Name, p.Name)
 			}

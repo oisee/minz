@@ -1784,7 +1784,7 @@ func (g *z80cg) saveWrittenScratch(inst *Inst) func() {
 		// A primary word store temporarily advances HL and restores it itself.
 		// Counting both INC and DEC as lasting writes would add a redundant
 		// PUSH/POP around every store through a loop-carried pointer.
-		if inst.Op == OpStore && inst.Ty == TyU16 && restoredHLWordStore(body.String()) {
+		if inst.Op == OpStore && (inst.Ty == TyU16 || inst.Ty == TyI16) && restoredHLWordStore(body.String()) {
 			delete(writes, "H")
 			delete(writes, "L")
 		}

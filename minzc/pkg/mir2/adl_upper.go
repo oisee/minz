@@ -1018,6 +1018,11 @@ func (r *adlRegion) transfer(i int, s *adlFState) {
 		if p, ok := adlPairIndex[ops[0]]; ok {
 			newFacts[p] = f
 		}
+	case in.mn == "LEA" && len(ops) == 2 && (ops[1] == "IX+0" || ops[1] == "IY+0"):
+		// LEA rr, IX+0 copies all 24 bits, as PUSH IX / POP rr did.
+		if p, ok := adlPairIndex[ops[0]]; ok {
+			newFacts[p] = s.facts[adlPairIndex[ops[1][:2]]]
+		}
 	default:
 		// generic kills from mayDef
 		for p := 0; p < apCount; p++ {
@@ -2128,7 +2133,12 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 					}
 					continue
 				}
-				if !copies || j != adlNextInsn(nodes, i) {
+				// The copy forms below read x at the POP. Adjacent, that is
+				// the pushed value; with code in between, only when nothing
+				// in between writes x (the slot itself is the POP's alone:
+				// adlMatchingPop admits no SP-relative access in between).
+				adjacent := j == adlNextInsn(nodes, i)
+				if !copies || !adjacent && between&x != 0 {
 					continue
 				}
 				// PUSH HL / POP DE (or the reverse) with the source dead
@@ -2138,7 +2148,7 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 				// premise can be broken by another rewrite of the same round
 				// (deleting a later POP of the source makes the source live):
 				// it is applied alone, and ends the round.
-				if (in.ops[0] == "HL" && y == "DE" || in.ops[0] == "DE" && y == "HL") && liveOut(j)&adlPairAll(adlPairIndex[in.ops[0]]) == 0 {
+				if adjacent && (in.ops[0] == "HL" && y == "DE" || in.ops[0] == "DE" && y == "HL") && liveOut(j)&adlPairAll(adlPairIndex[in.ops[0]]) == 0 {
 					if len(del) == 0 && len(repl) == 0 {
 						del[i] = true
 						repl[j] = []string{"    EX DE, HL"}
@@ -2147,12 +2157,38 @@ func adlLocalRewrites(nodes []*adlNode, ret uint64, copies bool) ([]*adlNode, bo
 					}
 					continue
 				}
-				if code, ok := adlByteCopy(in.ops[0], y); ok {
-					py := adlPairIndex[y]
-					_, _, uy := adlPairRes(py)
+				// PUSH HL / POP IX (or IY) with IX's upper byte dead: H/L have
+				// no byte form with an index prefix, so go through DE and
+				// swap back (EX keeps the flags; 6 cycles, not 9).
+				if in.ops[0] == "HL" && (y == "IX" || y == "IY") {
+					_, _, uy := adlPairRes(adlPairIndex[y])
 					if liveOut(j)&uy == 0 {
 						del[i] = true
+						repl[j] = []string{"    EX DE, HL", "    LD " + y + "H, D", "    LD " + y + "L, E", "    EX DE, HL"}
+						touched[i], touched[j] = true, true
+					}
+					continue
+				}
+				if code, ok := adlByteCopy(in.ops[0], y); ok {
+					py := adlPairIndex[y]
+					hy, ly, uy := adlPairRes(py)
+					index := in.ops[0] == "IX" || in.ops[0] == "IY"
+					if liveOut(j)&uy == 0 && (!index || liveOut(j)&hy == 0 || liveOut(j)&ly == 0) {
+						del[i] = true
 						repl[j] = code
+						touched[i], touched[j] = true, true
+						continue
+					}
+				}
+				// PUSH IX / POP Y (or IY) where the byte copy does not serve
+				// better: LEA Y, IX+0 copies all 24 bits without the stack and
+				// keeps the flags (3 cycles, not 9; the two byte loads are 4).
+				// The byte copy is kept when one of Y's halves is dead, since
+				// that half's load is deleted later.
+				if in.ops[0] == "IX" || in.ops[0] == "IY" {
+					if _, ok := adlPairIndex[y]; ok {
+						del[i] = true
+						repl[j] = []string{"    LEA " + y + ", " + in.ops[0] + "+0"}
 						touched[i], touched[j] = true, true
 					}
 				}

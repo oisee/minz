@@ -117,6 +117,11 @@ func (EZ80CostTable) Cost(cls mir2.RegClass, loc mir2.PhysLoc) int {
 		return ez80CostIY(loc)
 	case mir2.ClassIXY8:
 		return ez80CostIXY8(loc)
+	case mir2.ClassRegIXH, mir2.ClassRegIXL, mir2.ClassRegIYH, mir2.ClassRegIYL:
+		if loc.Kind == mir2.LocIXY8 && loc.Name == mir2.IXYHalfPin(cls) {
+			return 0
+		}
+		return mir2.InfCost
 	case mir2.ClassShadow:
 		return ez80CostShadow(loc)
 	case mir2.ClassAccShadow:
