@@ -213,6 +213,7 @@ func sinkSpillStores(f *Func, r Reg) int {
 	for iter := 0; iter < 32; iter++ {
 		preds := spillPreds(f)
 		in, out := spillEqSolve(f, r, preds)
+		var lv *LivenessResult // computed when an edge store is considered
 		type insert struct {
 			pred *Block
 			src  Reg
@@ -235,7 +236,9 @@ func sinkSpillStores(f *Func, r Reg) int {
 					// A store of one of b's parameters: try its edges.
 					pi := slices.IndexFunc(b.Params, func(p BlockParam) bool { return p.Dst == x.Src[0] })
 					// Nothing before it in b may read or write the cell: the
-					// edge store would change what that reads.
+					// edge store would change what that reads. (A store of b's
+					// parameter can follow another store of the cell: an edge
+					// store this pass placed at the end of b for a successor.)
 					first := true
 					for _, y := range b.Insts {
 						if y == x {
@@ -258,7 +261,10 @@ func sinkSpillStores(f *Func, r Reg) int {
 								free = true
 								continue
 							}
-							if _, jmp := e.pred.Term.(*TermJmp); !jmp || spillReloadReachesTerm(e.pred, r) || spillTempOf(f, r, e.args[j]) {
+							if lv == nil {
+								lv = ComputeLiveness(f)
+							}
+							if _, jmp := e.pred.Term.(*TermJmp); !jmp || spillTiedLiveAtEnd(f, r, e.pred, lv) {
 								ok = false
 								break
 							}
@@ -339,18 +345,28 @@ func sinkPinnedStores(f *Func, res *SpillRewriteResult) {
 	}
 }
 
-// spillReloadReachesTerm reports a reload of r in b whose value the
-// terminator reads. A store placed before the terminator would then lie
-// between that reload and a use of it, which foldSpilledTemps (a reload
-// temporary left in memory reads the cell itself at its uses) relies on
-// not happening.
-func spillReloadReachesTerm(b *Block, r Reg) bool {
-	if b.Term == nil {
-		return false
+// spillTiedLiveAtEnd reports a register tied to the cell r (a reload of r
+// or the source of a store to r, spillTempOf) that is live at the end of b:
+// read by its terminator or live into a successor. foldSpilledTemps may
+// later keep such a register in the cell itself (a reload temporary reads
+// the cell at its uses, a stored temporary is written there directly), so a
+// store placed at the end of b would overwrite a value still to be read.
+// The stored argument itself is read by the terminator, so a tied
+// argument is refused here too. (Seed 206 of TestEZ80LoopStateAcrossCalls
+// was the reload case; a block parameter stored to r and passed on by the
+// jump was the store-source case, wrong code from #384.)
+func spillTiedLiveAtEnd(f *Func, r Reg, b *Block, lv *LivenessResult) bool {
+	idx := slices.Index(f.Blocks, b)
+	if idx < 0 || b.Term == nil {
+		return true
 	}
-	uses := b.Term.termUses()
-	for _, x := range b.Insts {
-		if isSpillReloadOf(x, r) && slices.Contains(uses, x.Dst) {
+	live := map[Reg]bool{}
+	for _, u := range b.Term.termUses() {
+		live[u] = true
+	}
+	lv.LiveOut[idx].Each(func(x Reg) { live[x] = true })
+	for x := range live {
+		if x != r && spillTempOf(f, r, x) {
 			return true
 		}
 	}

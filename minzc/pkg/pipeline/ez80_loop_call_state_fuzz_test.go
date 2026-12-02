@@ -18,7 +18,14 @@ import (
 // evaluated on the host and asserted on the emulator, default and
 // --Osize.
 //
-// MZ_LOOPCALL_SEEDS=N runs N seeds (default 6).
+// Half the functions also exchange two variables through vt (the join
+// edges then pass other cells' reloads) or change a variable around a call
+// and restore it (the edge passes the reload taken before the change).
+// Mutation checks (W84): skipping the edge stores fails at seed 0;
+// dropping the refusal of a store over a tied value live at the edge
+// (spillTiedLiveAtEnd) fails at seeds 13 and 19, so the default runs 24.
+//
+// MZ_LOOPCALL_SEEDS=N runs N seeds (default 24).
 
 type loopCallGen struct {
 	r     *rand.Rand
@@ -26,6 +33,7 @@ type loopCallGen struct {
 	lines []string
 	ops   []func(v []int64, h *int64) bool // true: early exit of the loop
 	depth int
+	rot   bool // also exchanges of two variables
 }
 
 func (g *loopCallGen) indent(s string) string {
@@ -41,7 +49,11 @@ func (g *loopCallGen) block(n int) {
 func (g *loopCallGen) stmt() {
 	i, j := g.r.Intn(g.nv), g.r.Intn(g.nv)
 	k := int64(g.r.Intn(600) - 300)
-	switch c := g.r.Intn(9); {
+	c := g.r.Intn(9)
+	if g.rot && g.r.Intn(3) == 0 {
+		c = 9 + g.r.Intn(2)
+	}
+	switch {
 	case c < 2: // call reading state: h = mix(h, vi) (writes every register)
 		g.lines = append(g.lines, g.indent(fmt.Sprintf("mix(v%d)", i)))
 		g.ops = append(g.ops, func(v []int64, h *int64) bool {
@@ -97,6 +109,26 @@ func (g *loopCallGen) stmt() {
 			}
 			return false
 		})
+	case c == 9 && i != j: // exchange through vt: the join edges then
+		// pass other cells' reloads as arguments (parallel copies)
+		g.lines = append(g.lines, g.indent(fmt.Sprintf("vt = v%d", i)),
+			g.indent(fmt.Sprintf("v%d = v%d", i, j)), g.indent(fmt.Sprintf("v%d = vt", j)))
+		g.ops = append(g.ops, func(v []int64, h *int64) bool { v[i], v[j] = v[j], v[i]; return false })
+	case c == 10: // change a variable, use it in a call, then restore it:
+		// the join edge passes the reload taken before the change
+		g.lines = append(g.lines, g.indent(fmt.Sprintf("vt = v%d", i)),
+			g.indent(fmt.Sprintf("v%d = v%d + (%d as i16)", i, j, k)),
+			g.indent(fmt.Sprintf("mix(v%d)", i)), g.indent(fmt.Sprintf("v%d = vt", i)))
+		g.ops = append(g.ops, func(v []int64, h *int64) bool {
+			*h = mulStageWrap16(*h*3+mulStageWrap16(v[j]+k, true), true)
+			return false
+		})
+	case c == 9:
+		g.lines = append(g.lines, g.indent(fmt.Sprintf("mix(v%d)", i)))
+		g.ops = append(g.ops, func(v []int64, h *int64) bool {
+			*h = mulStageWrap16(*h*3+v[i], true)
+			return false
+		})
 	default: // early exit from the function (inside the loop)
 		kk := int64(g.r.Intn(64))
 		g.lines = append(g.lines, g.indent(fmt.Sprintf("if (u16(v%d) & 63) == %d {", i, kk)),
@@ -106,7 +138,7 @@ func (g *loopCallGen) stmt() {
 }
 
 func TestEZ80LoopStateAcrossCalls(t *testing.T) {
-	seeds := 6
+	seeds := 24
 	if s, err := strconv.Atoi(os.Getenv("MZ_LOOPCALL_SEEDS")); err == nil && s > 0 {
 		seeds = s
 	}
@@ -130,8 +162,11 @@ fun mix(x: i16) -> void {
 }
 `)
 		for fn := 0; fn < 10; fn++ {
-			g := &loopCallGen{r: r, nv: 2 + r.Intn(9), depth: 2}
+			g := &loopCallGen{r: r, nv: 2 + r.Intn(9), depth: 2, rot: fn%2 == 1}
 			fmt.Fprintf(&src, "fun g%d(p0: i16, p1: i16, n: u8) -> void {\n", fn)
+			if g.rot {
+				src.WriteString("    var vt: i16 = 0\n")
+			}
 			init := make([]func(p []int64) int64, g.nv)
 			for j := 0; j < g.nv; j++ {
 				pa, k := r.Intn(2), int64(r.Intn(400)-200)
@@ -202,4 +237,66 @@ fun mix(x: i16) -> void {
 			runEZ80Native(t, fmt.Sprintf("loopcall%d.nanz", seed), src.String())
 		})
 	}
+}
+
+// A block parameter stored to a loop-carried cell and also passed on by the
+// block's jump: store sinking must not place another store of the cell at
+// the end of that block, because the parameter may be kept in the cell
+// itself (foldSpilledTemps) and the jump would then read the new value.
+// Wrong code from #384 (seed 33 of the exchange shapes above); the branch is
+// not taken for the first input.
+func TestEZ80StoreSinkTiedValueLiveAtEdge(t *testing.T) {
+	runEZ80Native(t, "store_sink_tied_live.nanz", `global h: i16 = 0
+global ring: [i16; 3]
+fun mix(x: i16) -> void {
+    var a: i16 = ring[0]
+    var b: i16 = ring[1]
+    var c: i16 = ring[2]
+    var d: i16 = x xor 85
+    var e: i16 = a + b
+    var f: i16 = c - d
+    ring[0] = b
+    ring[1] = c + e - e
+    ring[2] = f + d
+    h = h * 3 + x
+}
+fun g1(p0: i16, p1: i16, n: u8) -> void {
+    var vt: i16 = 0
+    var v0: i16 = p0 + (-100 as i16)
+    var v1: i16 = p0 + (-160 as i16)
+    var v2: i16 = p0 + (86 as i16)
+    var v3: i16 = p1 + (-56 as i16)
+    var v4: i16 = p0 + (-29 as i16)
+    var v5: i16 = p1 + (156 as i16)
+    var v6: i16 = p0 + (190 as i16)
+    var v7: i16 = p0 + (129 as i16)
+    var v8: i16 = p1 + (169 as i16)
+    var v9: i16 = p1 + (188 as i16)
+    var i: u8 = 0
+    while i < n {
+        if v9 == (-67 as i16) {
+            v6 = vt
+            v5 = v0 + (-298 as i16)
+            if v9 >= (7 as i16) {
+                vt = v4
+                v4 = v9
+                v9 = vt
+                v2 = v1
+                v1 = vt
+            }
+        }
+        i = i + 1
+    }
+    mix(v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9)
+}
+fun f1(p0: i16, p1: i16, n: u8) -> i16 {
+    h = 0
+    g1(p0, p1, n)
+    return h
+}
+assert f1(1836, -23, 5) == 11497
+assert f1(0, -255, 5) == -936
+assert f1(100, -255, 3) == -336
+assert f1(-500, -255, 6) == -3936
+`)
 }

@@ -720,7 +720,8 @@
     "TestEZ80SignedRangeFold",
     "TestEZ80MulStagingHomes",
     "TestEZ80WordCompareHomes",
-    "TestEZ80LoopStateAcrossCalls"
+    "TestEZ80LoopStateAcrossCalls",
+    "TestEZ80StoreSinkTiedValueLiveAtEdge"
   ],
   "deep": [
     "TestByteWordFusionAudit",
