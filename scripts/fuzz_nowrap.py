@@ -377,7 +377,7 @@ class Gen:
         psl = s.param([r.randrange(0x10000) for _ in range(SETS)]) if sl_kind != 'lit' else None
         swap = r.random() < 0.3      # yh + (yl >> 8) + sh
         leak = r.random() < 0.15     # the word sum also read as a word
-        yl, yh, i = s.fresh('yl'), s.fresh('yh'), s.fresh('i')
+        yl, yh, i = s.fresh('yl'), s.fresh('yh'), s.fresh('fi')  # not 'i': i8 / i16 are type names
         s.locals += [(yl, 'u16'), (yh, 'u16'), (i, 'u16')]
         init_c = init_n = '0' if init == 'zero' else f"({pi} & 255)"
         if sl_kind == 'mask':
