@@ -194,7 +194,9 @@ fun mix(x: i16) -> void {
 			}
 		}
 		if dir := os.Getenv("MZ_LOOPCALL_DUMP"); dir != "" {
-			os.WriteFile(fmt.Sprintf("%s/loopcall%d.nanz", dir, seed), []byte(src.String()), 0o644)
+			if err := os.WriteFile(fmt.Sprintf("%s/loopcall%d.nanz", dir, seed), []byte(src.String()), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) {
 			runEZ80Native(t, fmt.Sprintf("loopcall%d.nanz", seed), src.String())

@@ -119,10 +119,6 @@ func adlPairAll(p int) uint64 { h, l, u := adlPairRes(p); return h | l | u }
 var adlReg8 = map[string]uint64{"A": arA, "B": arB, "C": arC, "D": arD, "E": arE, "H": arH, "L": arL,
 	"IXH": arIXH, "IXL": arIXL, "IYH": arIYH, "IYL": arIYL}
 
-// adlHighBytes maps a pair's high byte resource to the pair (writing it
-// changes bit 15, so a sign fact no longer holds).
-var adlHighBytes = map[uint64]int{arB: apBC, arD: apDE, arH: apHL, arIXH: apIX, arIYH: apIY, arB2: apBC2, arD2: apDE2, arH2: apHL2}
-
 func adlReg16Res(r string) (uint64, bool) {
 	switch r {
 	case "AF":
