@@ -276,6 +276,41 @@ fuzzer's `--fail-on all` policy in both folded and direct-call modes.
 Matrix, self-test, sweep and both fuzz jobs fail the nightly audit on findings
 or tool errors; there is no blanket nightly `continue-on-error`.
 
+**Nightly extended fuzz** (`.github/workflows/nightly-fuzz.yml`, 03:47 UTC, also
+`workflow_dispatch`) runs `fuzz_diff.py` direct-call on ez80 and z80n (plain and
+`--signed`) and z80 `--signed`, `fuzz_ptr.py`, `fuzz_nowrap.py` and
+`fuzz_regargs.py` on z80, ez80 and z80n, in four parallel jobs (about 26 minutes
+of runner time). Each entry runs a fixed regression window (seeds 0..N-1) and a
+rolling window of the same kind starting at `10000 + (run_number - 1) * window`.
+A failure fails the job, lists the seeds in the step summary and uploads
+`seed-N.*` reproducers, `results.json` and logs (artifact `nightly-fuzz-<n>`,
+14 days). `workflow_dispatch` takes `seed`, `count` and `only` (a label such as
+`ptr` or `diff-z80n-signed`) to run a chosen range. The PR-time
+**Register-argument and range fuzz (advisory)** job runs `fuzz_regargs.py`
+(z80, ez80; seeds 0-299) and `fuzz_nowrap.py` (seeds 0-199) in about 15 s;
+it is `continue-on-error` on PRs.
+
+### Reproducing a nightly fuzz failure
+
+The log line `seed N: <status>` and the step summary give the seed, the
+fuzzer and target (`diff-z80n-signed`, `ptr`, ...). Build and rerun that seed:
+
+```sh
+cd minzc && go build -o /tmp/mz ./cmd/minzc && cd ..
+python3 scripts/fuzz_diff.py --mz /tmp/mz --seed N --count 1 --mode direct-call \
+    --target ez80 [--signed] --fail-on all --output /tmp/repro     # reduces by default
+python3 scripts/fuzz_ptr.py --mz /tmp/mz --seed N --count 1 --output /tmp/repro
+python3 scripts/fuzz_ptr.py --mz /tmp/mz --seed N --reduce nanz --output /tmp/repro
+python3 scripts/fuzz_nowrap.py --mz /tmp/mz --seed N --count 1 --output /tmp/repro   # --print shows the source
+python3 scripts/fuzz_regargs.py --mz /tmp/mz --seed N --count 1 --target z80n --output /tmp/repro
+```
+
+The same wrapper CI uses also works locally:
+`MZ=/tmp/mz REPORT_DIR=/tmp/repro REG_COUNT=0 ROLL_START=N ROLL_COUNT=1 bash scripts/ci/nightly_fuzz.sh regargs z80n`.
+Use the seed from the artifact name or log, not from the run number: the run
+number only fixes the window start. Check out the commit the run tested
+(`github.sha` of the run) before reproducing.
+
 **Advisory Go lint** runs only on PRs from the `minzc/` module using a cached,
 pinned
 `golangci-lint v2.13.2` (built with Go 1.26.8). Its minimal configuration
