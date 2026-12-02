@@ -161,3 +161,59 @@ fun main() -> void {
 		t.Fatalf("shown %s, want %s", bytesHex(shown), bytesHex(want))
 	}
 }
+
+// `x >= 0 && x < K` on a signed value is one unsigned comparison on the
+// eZ80 (FoldSignedRangeTests), and x <u K with a zero low byte in K reads
+// the high byte only. Both orders and the x > -1 / x <= K-1 spellings, a
+// byte and a word, values at and around both bounds.
+func TestEZ80SignedRangeFold(t *testing.T) {
+	src := `global gv: [i16; 12] = [0, -1, 79, 80, 81, -32768, 32767, 16383, 16384, 255, 256, -200]
+fun w1(x: i16) -> u8 {
+    if x >= 0 && x < 80 { return 1 }
+    return 0
+}
+fun w2(x: i16) -> u8 {
+    if x < 16384 && x > -1 { return 1 }
+    return 0
+}
+fun w3(x: i16) -> u8 {
+    if x <= 255 && x >= 0 { return 1 }
+    return 0
+}
+fun b1(x: i8) -> u8 {
+    if x > -1 && x <= 99 { return 1 }
+    return 0
+}
+fun main() -> void {
+    var k: u8 = 0
+    while k < 12 {
+        let v: i16 = gv[k]
+        show(w1(v) + w2(v) * 2 + w3(v) * 4 + b1(i8(u8(u16(v) & 255))) * 8)
+        k = k + 1
+    }
+}
+`
+	vals := []int16{0, -1, 79, 80, 81, -32768, 32767, 16383, 16384, 255, 256, -200}
+	var want []byte
+	for _, v := range vals {
+		b := int8(uint8(uint16(v) & 255))
+		r := 0
+		if v >= 0 && v < 80 {
+			r |= 1
+		}
+		if v >= 0 && v < 16384 {
+			r |= 2
+		}
+		if v >= 0 && v <= 255 {
+			r |= 4
+		}
+		if b >= 0 && b <= 99 {
+			r |= 8
+		}
+		want = append(want, byte(r))
+	}
+	_, shown, _ := runEZ80HarnessSource(t, "range_fold", src)
+	if bytesHex(shown) != bytesHex(want) {
+		t.Fatalf("shown %s, want %s", bytesHex(shown), bytesHex(want))
+	}
+}

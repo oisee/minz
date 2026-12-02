@@ -36,7 +36,7 @@ var gapExamples = []gapExample{
 	{"x3_affine_phase_sr", "10ff0300f102", 10186, 3233, "A3 loop invariants, induction-variable strength reduction"},
 	{"x4_call_in_loop", "4200b2c1", 14983, 10322, "A1 loop around a call"},
 	{"x5_inline_mul_helpers", "022a", 4542, 3608, "A4 inline a helper with a multiply, fold constant arguments"},
-	{"x6_guard_range_multiply", "9f3b", 4452, 3894, "A7 guard ranges -> narrow product"},
+	{"x6_guard_range_multiply", "9f3b", 4436, 3894, "A7 guard ranges -> narrow product"},
 	{"x7_step_loop_preamble", "d8fffbf8e6f1", 33079, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
 }
 

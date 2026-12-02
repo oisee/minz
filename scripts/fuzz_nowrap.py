@@ -469,6 +469,39 @@ class Gen:
             return s_
         s.stmts.append((cs, ns, ev))
 
+    def srange(s, r):
+        """A short-circuit range test of a signed word or byte (mir2
+        FoldSignedRangeTests): x >= 0 && x < K in either order, as x > -1 or
+        x <= K-1, with K near the type's limits, and values on both sides."""
+        byte = r.random() < 0.3
+        lim = 127 if byte else 32767
+        k = r.choice([1, 2, 80, 255 if not byte else 100, 1024, 16384, lim, lim - 1, r.randint(1, lim)])
+        k = min(k, lim)
+        lo = r.choice(['x >= 0', 'x > -1'])
+        hi = r.choice([f'x < {k}', f'x <= {k - 1}'])
+        tests = [lo, hi] if r.random() < 0.5 else [hi, lo]
+        def val():
+            c = r.choice([0, -1, k - 1, k, k + 1 if k < lim else lim, -lim - 1, lim, r.randint(-lim - 1, lim)])
+            return c & (0xFF if byte else 0xFFFF)
+        p = s.param([val() | ((r.randrange(256) << 8) if byte else 0) for _ in range(SETS)])
+        x = s.fresh('x')
+        s.locals.append((x, 'i8' if byte else 'i16'))
+        cty = 'signed char' if byte else 'short'
+        cx, nx = f"({cty}){p}", (f"i8(u8({p}))" if byte else f"i16({p})")
+        cond_c = ' && '.join(t.replace('x', x) for t in tests)
+        cond_n = ' && '.join(t.replace('x', x) for t in tests)
+        cs = [f"{x} = {cx};", f"if ({cond_c}) {{ s = (unsigned short)(s * 3 + (unsigned short){x}); }} else {{ s = (unsigned short)(s + 5); }}"]
+        ns = [f"{x} = {nx}", f"if {cond_n} {{", f"    s = s * 3 + u16({x})", "} else {", "    s = s + 5", "}"]
+
+        def ev(s_, v, _n):
+            raw = v[s.params.index(p)] & (0xFF if byte else 0xFFFF)
+            w = 8 if byte else 16
+            xv = raw - (1 << w) if raw >= 1 << (w - 1) else raw
+            if 0 <= xv < k:
+                return (s_ * 3 + (xv & 0xFFFF)) & 0xFFFF
+            return (s_ + 5) & 0xFFFF
+        s.stmts.append((cs, ns, ev))
+
     def fresh(s, base):
         s.ntmp = getattr(s, 'ntmp', 0) + 1
         return f"{base}{s.ntmp}"
@@ -484,6 +517,8 @@ class Gen:
             s.frac(r2)
         if r2.random() < 0.4:
             s.gwalk(r2)
+        if r2.random() < 0.3:
+            s.srange(r2)
         if not s.params:
             s.param([s.r.randrange(0x10000) for _ in range(SETS)])
 
@@ -506,7 +541,7 @@ def render(g, lang, want):
         out.append(f"unsigned short f({sig}) {{")
         out.append("    unsigned short s = 0;")
         for (name, ty) in g.locals:
-            out.append(f"    {'unsigned char' if ty == 'u8' else 'unsigned short'} {name};")
+            out.append(f"    {dict(u8='unsigned char', u16='unsigned short', i8='signed char', i16='short')[ty]} {name};")
         for (cs, _, _) in g.stmts:
             out += ["    " + l for l in cs]
         out += ["    return s;", "}"]

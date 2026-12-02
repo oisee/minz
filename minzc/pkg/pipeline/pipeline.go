@@ -567,6 +567,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		// Branch straight on a short-circuit condition before CondRetSink and
 		// Grace see (and sink returns into) the boolean join.
 		mir2.ThreadBoolJoins(f)
+		if opt.target().Applies(mir2.PolicyRangeTestFold) {
+			mir2.FoldSignedRangeTests(f)
+		}
 		if variantFor(opt, f.Name).MIRGrace {
 			// ── Grace declarative path ──────────────────────────────
 			localGrace := mir2.NewGraceStats()
