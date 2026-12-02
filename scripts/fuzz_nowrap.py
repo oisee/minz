@@ -416,6 +416,59 @@ class Gen:
             return (s_ + y_l * 7) & 0xFFFF
         s.stmts.append((cs, ns, ev))
 
+    def gwalk(s, r):
+        """An index loop whose array access is bounded only by an exit inside
+        the body (the guarded pointer walk, mir2 affineGuardedIndexRange):
+        j = start; while j <= end (or <) { if j > K { break }; s = s*3 + arr[j]; j += 1 },
+        or descending with the guard on the way down. Byte or word index."""
+        word = r.random() < 0.4
+        down = r.random() < 0.3
+        k = r.randint(0, N - 1)
+        op = r.choice(['<=', '<'])
+        ty, cast_c, cast_n = ('u16', '', '') if word else ('u8', '(unsigned char)', 'u8')
+        top = 0xFFFF if word else 0xFF
+        def pick():
+            if r.random() < 0.5:
+                return r.randint(0, min(top, N + 8))
+            return r.randint(0, top)
+        ps = s.param([pick() for _ in range(SETS)])
+        pe = s.param([pick() for _ in range(SETS)])
+        j = s.fresh('j')
+        s.locals.append((j, ty))
+        st_c = f"{cast_c}{ps}" if not word else ps
+        en_c = f"{cast_c}{pe}" if not word else pe
+        st_n = f"{cast_n}({ps})" if not word else ps
+        en_n = f"{cast_n}({pe})" if not word else pe
+        acc_c = f"s = (unsigned short)(s * 3 + arr[{j}]);"
+        acc_n = f"s = s * 3 + u16(arr[{j}])"
+        if not down:
+            cs = [f"{j} = {st_c};", f"while ({j} {op} {en_c}) {{ if ({j} > {k}) break; {acc_c} {j}++; }}"]
+            ns = [f"{j} = {st_n}", f"while {j} {op} {en_n} {{", f"    if {j} > {k} {{ break }}", f"    {acc_n}", f"    {j} = {j} + 1", "}"]
+        else:
+            cs = [f"{j} = {st_c};", f"while ({j} > {en_c}) {{ if ({j} <= {k}) {{ {acc_c} }} {j}--; }}"]
+            ns = [f"{j} = {st_n}", f"while {j} > {en_n} {{", f"    if {j} <= {k} {{", f"        {acc_n}", "    }", f"    {j} = {j} - 1", "}"]
+
+        def ev(s_, v, _n):
+            a, b = v[s.params.index(ps)] & top, v[s.params.index(pe)] & top
+            j_ = a
+            steps = 0
+            if not down:
+                while (j_ <= b if op == '<=' else j_ < b):
+                    if j_ > k:
+                        break
+                    s_ = (s_ * 3 + s.a(j_)) & 0xFFFF
+                    j_ = (j_ + 1) & top
+                    steps += 1
+                    if steps > 70000:
+                        raise RuntimeError('runaway')
+            else:
+                while j_ > b:
+                    if j_ <= k:
+                        s_ = (s_ * 3 + s.a(j_)) & 0xFFFF
+                    j_ -= 1
+            return s_
+        s.stmts.append((cs, ns, ev))
+
     def fresh(s, base):
         s.ntmp = getattr(s, 'ntmp', 0) + 1
         return f"{base}{s.ntmp}"
@@ -429,6 +482,8 @@ class Gen:
         r2 = random.Random(f"later-{s.seed}")
         if r2.random() < 0.5:
             s.frac(r2)
+        if r2.random() < 0.4:
+            s.gwalk(r2)
         if not s.params:
             s.param([s.r.randrange(0x10000) for _ in range(SETS)])
 
