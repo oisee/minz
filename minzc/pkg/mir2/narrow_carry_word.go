@@ -256,8 +256,7 @@ func NarrowByteCarryWords(f *Func) int {
 		}
 		panic("narrow carry: definition not found")
 	}
-	var byteOf func(r Reg, in *Block, before *Inst) Reg
-	byteOf = func(r Reg, in *Block, before *Inst) Reg {
+	byteOf := func(r Reg, in *Block, before *Inst) Reg {
 		if v, ok := narrow[r]; ok {
 			return v
 		}
@@ -361,7 +360,7 @@ func NarrowByteCarryWords(f *Func) int {
 					continue
 				}
 				p8 := t.Params[i+off].Dst
-				var p Reg = NoReg
+				p := NoReg
 				for w, v := range narrow {
 					if v == p8 && paramOf[w] == t {
 						p = w

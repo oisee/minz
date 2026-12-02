@@ -2424,11 +2424,13 @@ func adlScratchRename(r *adlRegion, nodes []*adlNode, i, j int, outJ uint64, tou
 	if outJ&zAll != 0 {
 		return nil, false
 	}
+	// ren renames y's operands to z's; zren holds z's operands (only its
+	// keys are read: an operand naming z blocks the rename).
 	ren := map[string]string{"BC": "DE", "B": "D", "C": "E", "(BC)": "(DE)"}
 	zren := map[string]string{"DE": "", "D": "", "E": "", "(DE)": ""}
 	if y == "DE" {
-		ren, zren = zren, ren
 		ren = map[string]string{"DE": "BC", "D": "B", "E": "C", "(DE)": "(BC)"}
+		zren = map[string]string{"BC": "", "B": "", "C": "", "(BC)": ""}
 	}
 	var defined uint64
 	code := map[int]string{}
