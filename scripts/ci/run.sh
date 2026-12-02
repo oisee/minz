@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${CI_BIN:?}"
-job=${1:?matrix, judges, sweep, fuzz, fuzz-direct, or fuzz-bytes}
+job=${1:?matrix, judges, sweep, fuzz, fuzz-direct, fuzz-bytes, or fuzz-targeted}
 report_dir=${REPORT_DIR:-$CI_BIN/reports/$job}
 mkdir -p "$report_dir"
 chmod +x "$CI_BIN/candidate-mz" "$CI_BIN/baseline-mz"
@@ -57,6 +57,22 @@ case "$job" in
       --count "${FUZZ_COUNT:-3000}" -j "$jobs" --no-reduce \
       --output "$report_dir" "${extra[@]}" 2>&1 | tee "$report_dir/log.txt"
     status=${PIPESTATUS[0]}
+    ;;
+  fuzz-targeted)
+    # Short fixed windows of the register-argument and range-fact fuzzers (z80 and
+    # ez80), about 15 s of wall time; the long windows run in nightly-fuzz.yml.
+    status=0
+    for spec in "regargs z80" "regargs ez80" "nowrap ez80"; do
+      set -- $spec
+      if [[ $1 == regargs ]]; then
+        python3 scripts/fuzz_regargs.py --mz "$CI_BIN/candidate-mz" --seed 0 --count 300 \
+          -j "$jobs" --target "$2" --output "$report_dir/$1-$2" 2>&1 | tee -a "$report_dir/log.txt"
+      else
+        python3 scripts/fuzz_nowrap.py --mz "$CI_BIN/candidate-mz" --seed 0 --count 200 \
+          -j "$jobs" --output "$report_dir/$1-$2" 2>&1 | tee -a "$report_dir/log.txt"
+      fi
+      (( ${PIPESTATUS[0]} != 0 )) && status=1
+    done
     ;;
   *) echo "Unknown job: $job" >&2; exit 2 ;;
 esac
