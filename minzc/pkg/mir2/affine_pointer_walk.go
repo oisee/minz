@@ -132,7 +132,11 @@ func strengthReduceAffinePointers(f *Func, guarded bool) int {
 					}
 					return a, ok
 				case OpShl:
-					// x << 1 is x * 2 (the walk scales are 1 and 2)
+					// x << 1 is x * 2 (the walk scales are 1 and 2). Measured
+					// on the eZ80 only: the Z80 keeps its indexed form.
+					if !guarded {
+						return affine{}, false
+					}
 					a, ok := match(x.Src[0], depth+1)
 					if !ok {
 						return affine{}, false
@@ -144,9 +148,6 @@ func strengthReduceAffinePointers(f *Func, guarded bool) int {
 					c := affine{a.scale * 2, a.offset * 2, a.low * 2, a.high * 2}
 					if adl && !adlWordRange(x.Ty, c.low, c.high) {
 						return affine{}, false
-					}
-					if !adl && (c.low < 0 || c.high > 65535) && !IsSigned(x.Ty) {
-						// modular word arithmetic: the walk wraps the same way
 					}
 					return c, true
 				case OpAdd, OpSub, OpMul:
@@ -210,7 +211,7 @@ func strengthReduceAffinePointers(f *Func, guarded bool) int {
 				case OpConst:
 					return plainAffineConstant(x)
 				case OpMove, OpExt, OpAdd, OpSub, OpMul, OpShl, OpPtrAdd:
-					if !plainCountedPointerInstExceptCast(x) {
+					if x.Op == OpShl && !guarded || !plainCountedPointerInstExceptCast(x) {
 						return false
 					}
 					for _, s := range x.Uses() {
