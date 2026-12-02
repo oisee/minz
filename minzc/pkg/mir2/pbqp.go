@@ -47,6 +47,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 )
 
 // regState holds the per-virtual-register data used by the PBQP solver:
@@ -334,6 +335,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		if z.Calls != nil {
 			applyCallCrossingCosts(f, lr, states, allLocs, loopWeightsFor(f, ct), z.Calls, prices)
 		}
+		applyHLPressureCosts(f, lr, states, allLocs, loopWeightsFor(f, ct))
 		if w := loopWeightsFor(f, ct); w != nil && indexShapeCosts {
 			applyIndexShapeCosts(f, states, allLocs, w)
 		}
@@ -513,6 +515,12 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 	}
 
 	nextMem := 0
+	if debug {
+		var sb strings.Builder
+		dumpFunc(&sb, f)
+		fmt.Fprint(os.Stderr, sb.String())
+		fmt.Fprintf(os.Stderr, "  RN order %v\n", remaining)
+	}
 	for _, r := range remaining {
 		rs := states[r]
 		// Collect locs blocked by already-assigned neighbours (including aliases).
@@ -545,6 +553,9 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		}
 		if best < 0 {
 			// Spill.
+			if debug {
+				fmt.Fprintf(os.Stderr, "  RN spill r%d\n", r)
+			}
 			loc := PhysLoc{Kind: LocMem, Name: "mem", Offset: 0xF000 + nextMem}
 			nextMem += (rs.info.Ty.Width() + 7) / 8
 			result.Locs[r] = loc

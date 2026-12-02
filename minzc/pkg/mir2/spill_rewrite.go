@@ -405,10 +405,19 @@ func AllocateWithSpillRewrite(m *Module, f *Func, ct Z80CostTable, rounds int) (
 					best, bestW = n, w
 				}
 			})
+			// Unless that neighbour is far hotter than the temporary: then the
+			// temporary keeps its memory home (foldSpilledTemps folds it), which
+			// costs its own few accesses instead of a loop value's many.
+			if best != NoReg && victimWeightRatio > 0 && bestW > victimWeightRatio*max(weight[r], 1) {
+				best = NoReg
+			}
 			if best != NoReg {
 				victims[best] = true
 				todo = append(todo, best)
 			}
+		}
+		if f.Name == pbqpDebugFunc {
+			fmt.Fprintf(os.Stderr, "  SPILLRW round %d spilled=%v todo=%v victims=%v\n", round, ar.Spilled, todo, victims)
 		}
 		if len(todo) == 0 {
 			break
@@ -605,6 +614,13 @@ var localReuse = os.Getenv("MZ_W39_SPILLREUSE") != "0"
 // more memory accesses than the registers they free are worth (v0 +9 %
 // against per-block reloads with eviction).
 var perUseReload = os.Getenv("MZ_W39_SPILLPERUSE") == "1"
+
+// victimWeightRatio bounds the weighted uses of the neighbour spilled for a
+// temporary that found no register, as a multiple of the temporary's own
+// (MZ_W77_VICTIM; 0 = unbounded, the earlier rule). Unbounded, a preamble
+// temporary next to a loop evicted the loop's carried values one round
+// after another (the scene's add loop kept both accumulators in memory).
+var victimWeightRatio = envInt("MZ_W77_VICTIM", 4)
 
 // weightedUseCounts is the frequency-weighted number of defs and uses of
 // every value (the node-cost multiplier of nodeCosts).
