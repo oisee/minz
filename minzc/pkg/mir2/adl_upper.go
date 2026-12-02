@@ -189,9 +189,15 @@ type adlEffect struct {
 	uses    uint64 // registers possibly read
 	mustDef uint64 // registers certainly written (kills liveness)
 	mayDef  uint64 // registers possibly written (kills facts)
-	ctl     int    // control kind
-	target  string // jump target operand
-	stackOK bool   // keeps the modelled stack valid (SP moved only by PUSH/POP/CALL/RET)
+	// condUses (a subset of uses) are read only to compute the outputs in
+	// condOn: liveness needs them only when one of those is live after.
+	// The upper byte of a pair operand of 24-bit INC/DEC/ADD/ADC/SBC feeds
+	// only the result's upper byte and the flags computed from bit 23 or
+	// all 24 bits (W83).
+	condUses, condOn uint64
+	ctl              int    // control kind
+	target           string // jump target operand
+	stackOK          bool   // keeps the modelled stack valid (SP moved only by PUSH/POP/CALL/RET)
 }
 
 const (
@@ -407,6 +413,13 @@ func adlEffectOf(in *adlInsn) adlEffect {
 				e.uses = dh | dl | du | sh | sl | su
 				e.mustDef = dh | dl | du | arFC
 				e.mayDef = e.mustDef
+				// Bits 0-15 of a 24-bit sum and the carry into bit 16 do
+				// not depend on bits 16-23: those feed the result's upper
+				// byte and the carry (ADD), and S/Z/V too (ADC, SBC).
+				e.condUses, e.condOn = du|su, du|arFC
+				if base != "ADD" {
+					e.condOn |= arFO
+				}
 			}
 			if base != "ADD" {
 				e.uses |= arFC
@@ -415,6 +428,7 @@ func adlEffectOf(in *adlInsn) adlEffect {
 			}
 			if base == "SBC" && ops[1] == ops[0] && p == apHL {
 				e.uses = arFC // SBC HL,HL: 0 or -1 from the carry alone
+				e.condUses, e.condOn = 0, 0
 			}
 			return e
 		}
@@ -468,6 +482,10 @@ func adlEffectOf(in *adlInsn) adlEffect {
 		if p, ok := adlPairIndex[o]; ok {
 			r := adlPairAll(p)
 			e.uses, e.mustDef, e.mayDef = r, r, r
+			// INC/DEC rr leave the flags; bits 0-15 do not depend on bits
+			// 16-23 (a carry only moves upward).
+			_, _, u := adlPairRes(p)
+			e.condUses, e.condOn = u, u
 			return e
 		}
 		return unknown
@@ -788,6 +806,10 @@ type adlRegion struct {
 	entry  map[int]bool // address-taken labels: entries with unknown state
 	ret    uint64       // what a RET reads (adlReturnUses)
 	scope  string
+	// set by liveness: adjacent PUSH X / POP Y copies (PUSH index -> POP
+	// index) and the live-out of each such POP
+	copyPop map[int]int
+	popOut  []uint64
 }
 
 func adlBuildRegion(nodes []*adlNode, ret uint64) *adlRegion {
@@ -1133,11 +1155,40 @@ func (r *adlRegion) liveness() (liveIn []uint64) {
 		work = append(work, i)
 		queued[i] = true
 	}
+	// PUSH X / POP Y back to back is a pair copy: X's upper byte is read
+	// only when Y's is live after the POP (W83). copyPush maps the POP to
+	// its PUSH; popOut keeps the POP's live-out for the PUSH's transfer.
+	r.copyPop = map[int]int{}
+	copyPush := map[int]int{}
+	for i, nd := range r.nodes {
+		if nd.insn == nil || nd.insn.mn != "PUSH" || len(nd.insn.ops) != 1 || len(r.succ[i]) != 1 {
+			continue
+		}
+		j := r.succ[i][0]
+		if j != i+1 || len(preds[j]) != 1 || r.nodes[j].label != "" || r.nodes[j].insn == nil ||
+			r.nodes[j].insn.mn != "POP" || len(r.nodes[j].insn.ops) != 1 {
+			continue
+		}
+		_, okx := adlPairIndex[nd.insn.ops[0]]
+		_, oky := adlPairIndex[r.nodes[j].insn.ops[0]]
+		if okx && oky {
+			r.copyPop[i] = j
+			copyPush[j] = i
+		}
+	}
+	r.popOut = make([]uint64, n)
 	for len(work) > 0 {
 		i := work[0]
 		work = work[1:]
 		queued[i] = false
 		out := r.liveOutFrom(i, liveIn)
+		if p, ok := copyPush[i]; ok && out != r.popOut[i] {
+			r.popOut[i] = out
+			if !queued[p] {
+				work = append(work, p)
+				queued[p] = true
+			}
+		}
 		in := r.liveTransfer(i, out)
 		if in != liveIn[i] {
 			liveIn[i] = in
@@ -1200,7 +1251,18 @@ func (r *adlRegion) liveTransfer(i int, out uint64) uint64 {
 		return adlSwapMask(out, adlPairAll(apBC)|adlPairAll(apDE)|adlPairAll(apHL), adlPairAll(apBC2)|adlPairAll(apDE2)|adlPairAll(apHL2))
 	}
 	e := r.effs[i]
-	return (out &^ e.mustDef) | e.uses
+	uses := e.uses
+	if e.condUses != 0 && out&e.condOn == 0 {
+		uses &^= e.condUses
+	}
+	if j, ok := r.copyPop[i]; ok {
+		_, _, ux := adlPairRes(adlPairIndex[in.ops[0]])
+		_, _, uy := adlPairRes(adlPairIndex[r.nodes[j].insn.ops[0]])
+		if r.popOut[j]&uy == 0 {
+			uses &^= ux
+		}
+	}
+	return (out &^ e.mustDef) | uses
 }
 
 // adlSwap exchanges the DE and HL resource groups in a mask.
