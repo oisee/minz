@@ -157,7 +157,8 @@ func FoldSignedRangeTests(f *Func) int {
 // byte is zero depend on the high byte of x alone (x < K exactly when
 // hi(x) < K>>8), so they are LD A,hi / CP K>>8 — from a static spill slot
 // without loading the pair (FoldSignedRangeTests leaves `x < 16384` on a
-// value passed in memory). A is written, as by the equality tests above.
+// value passed in memory). Only for a branch-only compare with nothing
+// live in A (the guards of tryBytewiseUnsignedCmp16).
 func (g *z80cg) tryHighByteUnsignedCmp16(inst *Inst, lhs string) bool {
 	if g.target == nil || !g.target.Applies(PolicyRangeTestFold) || inst.SrcTy != nil && regWidth(inst.SrcTy) != 16 {
 		return false
@@ -173,6 +174,20 @@ func (g *z80cg) tryHighByteUnsignedCmp16(inst *Inst, lhs string) bool {
 	if k&0xFF != 0 || k == 0 {
 		return false
 	}
+	// A must hold nothing live (as for the bytewise compare): a value kept
+	// in A, or one pending there, would be lost.
+	if inst.Dst == NoReg || !g.branchOnlyCmp(inst) {
+		return false
+	}
+	live := g.scratchLiveAfter(inst)
+	for r := range live {
+		if loc := g.loc(r); loc == "A" || loc == "AF" {
+			return false
+		}
+	}
+	if g.pendingAccReg != NoReg && live[g.pendingAccReg] || g.pendingFlagReg != NoReg && live[g.pendingFlagReg] {
+		return false
+	}
 	switch {
 	case strings.HasPrefix(lhs, "_spill_"):
 		g.emitf("    LD A, (%s+1)", lhs)
@@ -183,6 +198,10 @@ func (g *z80cg) tryHighByteUnsignedCmp16(inst *Inst, lhs string) bool {
 	}
 	g.emitf("    CP %d", k>>8)
 	g.invalidate("A")
+	g.pendingAccReg = NoReg
 	g.pendingFlagReg = inst.Dst
+	g.lastFlagsLhs, g.lastFlagsRhs = "", ""
+	delete(g.cmpSwapped, inst.Dst)
+	delete(g.cmpNeedsTwo, inst.Dst)
 	return true
 }

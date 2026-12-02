@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/minz/minzc/pkg/nanz"
 )
 
 // An 8.8 fraction kept in a word and masked back to a byte each step
@@ -215,5 +217,57 @@ fun main() -> void {
 	_, shown, _ := runEZ80HarnessSource(t, "range_fold", src)
 	if bytesHex(shown) != bytesHex(want) {
 		t.Fatalf("shown %s, want %s", bytesHex(shown), bytesHex(want))
+	}
+}
+
+// Found by fuzz_diff --target ez80 (seed 1919): the high-byte form of
+// `b >=u 256` (LD A,hi / CP 1) overwrote a byte kept in A across the
+// comparison (d, read by the branch it guards): 60369 instead of 60365.
+// It now applies only to a branch-only comparison with nothing live in A.
+func TestEZ80HighByteCompareKeepsA(t *testing.T) {
+	src := `fun h0(p0: u16) -> u16 {
+let t0: u16 = 256
+return (t0)
+}
+fun h1(p0: u16, p1: u16, p2: u16) -> u16 {
+let b1: u8 = 248
+return (((p1 - p0) + p2))
+}
+fun fuzz_entry(a: u16, b: u16, c: u16) -> u16 {
+let d: u8 = ((a as u8) xor (c as u8))
+var v0: u16 = a
+var v1: u16 = (b xor c)
+var lp2: u16 = 0
+while lp2 < 1 {
+if v1 == lp2 {
+v1 = ((lp2 + c) | (b + v0))
+}
+let t3: u16 = a
+lp2 = (lp2 + 1)
+}
+v1 = (256 % ((v0 & (d as u16)) | 1))
+let t4: u16 = h0((v0 + v1))
+if b >= t4 {
+let t5: u16 = (((d as u16) / (v1 | 1)) + (2 - v1))
+var lp6: u16 = 0
+while lp6 < 1 {
+let t7: u16 = ((v1 + v1) + (v1 - t5))
+lp6 = (lp6 + 1)
+}
+}
+return (((d as u16) xor 1) + (v0 xor 38) + (v1 xor 75) + (b xor 112) + (t4 xor 149) + (a xor 186) + (c xor 223))
+}
+fun g() -> u16 { return fuzz_entry(36860, 51340, 56) }
+assert fuzz_entry(36860, 51340, 56) == 60365 via z80
+`
+	hm, err := nanz.ParseWithOpts(src, "high_byte_keeps_a.nanz", nanz.ParseOpts{PointerBits: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := DefaultOptions()
+	opt.Backend = "ez80"
+	opt.AssertMode = "ez80"
+	if _, err := CompileHIRSteps(hm, opt); err != nil {
+		t.Fatal(err)
 	}
 }

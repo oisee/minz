@@ -261,6 +261,10 @@ class Interp:
                 j = s.match(lines, i)
                 if m.group(1) == 'while':
                     while s.ev(m.group(2), env, ty):
+                        # count iterations too: a reduction candidate may
+                        # leave a loop with an empty body (no steps inside)
+                        s.steps += 1
+                        if s.steps > 200000: raise Exception('steps')
                         r = s.run(lines, i+1, j, env, ty)
                         if r: return r
                     i = j + 1; continue
