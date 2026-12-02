@@ -47,6 +47,7 @@ def arr_val(k, mul, add):
 class Gen:
     def __init__(s, seed):
         import random
+        s.seed = seed
         s.r = random.Random(seed)
         s.params = []          # names
         s.vals = [[] for _ in range(SETS)]
@@ -354,6 +355,153 @@ class Gen:
             return s_
         s.stmts.append((cs, ns, ev))
 
+    def frac(s, r):
+        """An 8.8 fraction in a word, masked back to a byte every step (the
+        byte-carry narrowing, mir2 narrow_carry_word.go): yl = yl + sl;
+        yh = yh + sh + (yl >> 8); yl = yl & 255. Drawn from r, a stream of
+        its own, so the shapes above keep their seeds."""
+        n = r.randint(0, MAXIT)
+        lit_n = r.random() < 0.5
+        cnt_c = cnt_n = str(n)
+        pc = None
+        if not lit_n:
+            pc = s.param([r.randint(0, MAXIT) | (r.randrange(256) << 8) for _ in range(SETS)])
+            cnt_c, cnt_n = f"(unsigned char){pc}", f"u16(u8({pc}))"
+        init = r.choice(['zero', 'param'])
+        sl_kind = r.choice(['mask', 'lit', 'byte'])
+        m = r.choice([255, 127, 15, 1])
+        lit = r.randint(0, 255)
+        py = s.param([r.randrange(0x10000) for _ in range(SETS)])
+        psh = s.param([r.choice([0, 1, 2, 0xFFFF, 0xFFFE, r.randrange(0x10000)]) for _ in range(SETS)])
+        pi = s.param([r.randrange(0x10000) for _ in range(SETS)]) if init == 'param' else None
+        psl = s.param([r.randrange(0x10000) for _ in range(SETS)]) if sl_kind != 'lit' else None
+        swap = r.random() < 0.3      # yh + (yl >> 8) + sh
+        leak = r.random() < 0.15     # the word sum also read as a word
+        yl, yh, i = s.fresh('yl'), s.fresh('yh'), s.fresh('fi')  # not 'i': i8 / i16 are type names
+        s.locals += [(yl, 'u16'), (yh, 'u16'), (i, 'u16')]
+        init_c = init_n = '0' if init == 'zero' else f"({pi} & 255)"
+        if sl_kind == 'mask':
+            sl_c = sl_n = f"({psl} & {m})"
+        elif sl_kind == 'lit':
+            sl_c = sl_n = str(lit)
+        else:
+            sl_c, sl_n = f"(unsigned short)(unsigned char){psl}", f"u16(u8({psl}))"
+        if swap:
+            step_c, step_n = f"{yh} + ({yl} >> 8) + {psh}", f"{yh} + ({yl} >> 8) + {psh}"
+        else:
+            step_c, step_n = f"{yh} + {psh} + ({yl} >> 8)", f"{yh} + {psh} + ({yl} >> 8)"
+        cs = [f"{yl} = {init_c};", f"{yh} = {py};", f"for ({i} = 0; {i} < {cnt_c}; {i}++) {{",
+              f"    {yl} = (unsigned short)({yl} + {sl_c});"]
+        ns = [f"{yl} = {init_n}", f"{yh} = {py}", f"{i} = 0", f"while {i} < {cnt_n} {{", f"    {yl} = {yl} + {sl_n}"]
+        if leak:
+            cs.append(f"    s = (unsigned short)(s + {yl});")
+            ns.append(f"    s = s + {yl}")
+        cs += [f"    {yh} = (unsigned short)({step_c});", f"    {yl} = {yl} & 255;", f"    s = (unsigned short)(s * 3 + {yh});", "}",
+               f"s = (unsigned short)(s + {yl} * 7);"]
+        ns += [f"    {yh} = {step_n}", f"    {yl} = {yl} & 255", f"    s = s * 3 + {yh}", f"    {i} = {i} + 1", "}", f"s = s + {yl} * 7"]
+
+        def ev(s_, v, _n):
+            g = lambda p: v[s.params.index(p)]
+            cnt = n if lit_n else g(pc) & 255
+            y_l = 0 if init == 'zero' else g(pi) & 255
+            y_h = g(py)
+            sl = (g(psl) & m) if sl_kind == 'mask' else (lit if sl_kind == 'lit' else g(psl) & 255)
+            for _ in range(cnt):
+                y_l = (y_l + sl) & 0xFFFF
+                if leak:
+                    s_ = (s_ + y_l) & 0xFFFF
+                y_h = (y_h + g(psh) + (y_l >> 8)) & 0xFFFF
+                y_l &= 255
+                s_ = (s_ * 3 + y_h) & 0xFFFF
+            return (s_ + y_l * 7) & 0xFFFF
+        s.stmts.append((cs, ns, ev))
+
+    def gwalk(s, r):
+        """An index loop whose array access is bounded only by an exit inside
+        the body (the guarded pointer walk, mir2 affineGuardedIndexRange):
+        j = start; while j <= end (or <) { if j > K { break }; s = s*3 + arr[j]; j += 1 },
+        or descending with the guard on the way down. Byte or word index."""
+        word = r.random() < 0.4
+        down = r.random() < 0.3
+        k = r.randint(0, N - 1)
+        op = r.choice(['<=', '<'])
+        ty, cast_c, cast_n = ('u16', '', '') if word else ('u8', '(unsigned char)', 'u8')
+        top = 0xFFFF if word else 0xFF
+        def pick():
+            if r.random() < 0.5:
+                return r.randint(0, min(top, N + 8))
+            return r.randint(0, top)
+        ps = s.param([pick() for _ in range(SETS)])
+        pe = s.param([pick() for _ in range(SETS)])
+        j = s.fresh('j')
+        s.locals.append((j, ty))
+        st_c = f"{cast_c}{ps}" if not word else ps
+        en_c = f"{cast_c}{pe}" if not word else pe
+        st_n = f"{cast_n}({ps})" if not word else ps
+        en_n = f"{cast_n}({pe})" if not word else pe
+        acc_c = f"s = (unsigned short)(s * 3 + arr[{j}]);"
+        acc_n = f"s = s * 3 + u16(arr[{j}])"
+        if not down:
+            cs = [f"{j} = {st_c};", f"while ({j} {op} {en_c}) {{ if ({j} > {k}) break; {acc_c} {j}++; }}"]
+            ns = [f"{j} = {st_n}", f"while {j} {op} {en_n} {{", f"    if {j} > {k} {{ break }}", f"    {acc_n}", f"    {j} = {j} + 1", "}"]
+        else:
+            cs = [f"{j} = {st_c};", f"while ({j} > {en_c}) {{ if ({j} <= {k}) {{ {acc_c} }} {j}--; }}"]
+            ns = [f"{j} = {st_n}", f"while {j} > {en_n} {{", f"    if {j} <= {k} {{", f"        {acc_n}", "    }", f"    {j} = {j} - 1", "}"]
+
+        def ev(s_, v, _n):
+            a, b = v[s.params.index(ps)] & top, v[s.params.index(pe)] & top
+            j_ = a
+            steps = 0
+            if not down:
+                while (j_ <= b if op == '<=' else j_ < b):
+                    if j_ > k:
+                        break
+                    s_ = (s_ * 3 + s.a(j_)) & 0xFFFF
+                    j_ = (j_ + 1) & top
+                    steps += 1
+                    if steps > 70000:
+                        raise RuntimeError('runaway')
+            else:
+                while j_ > b:
+                    if j_ <= k:
+                        s_ = (s_ * 3 + s.a(j_)) & 0xFFFF
+                    j_ -= 1
+            return s_
+        s.stmts.append((cs, ns, ev))
+
+    def srange(s, r):
+        """A short-circuit range test of a signed word or byte (mir2
+        FoldSignedRangeTests): x >= 0 && x < K in either order, as x > -1 or
+        x <= K-1, with K near the type's limits, and values on both sides."""
+        byte = r.random() < 0.3
+        lim = 127 if byte else 32767
+        k = r.choice([1, 2, 80, 255 if not byte else 100, 1024, 16384, lim, lim - 1, r.randint(1, lim)])
+        k = min(k, lim)
+        lo = r.choice(['x >= 0', 'x > -1'])
+        hi = r.choice([f'x < {k}', f'x <= {k - 1}'])
+        tests = [lo, hi] if r.random() < 0.5 else [hi, lo]
+        def val():
+            c = r.choice([0, -1, k - 1, k, k + 1 if k < lim else lim, -lim - 1, lim, r.randint(-lim - 1, lim)])
+            return c & (0xFF if byte else 0xFFFF)
+        p = s.param([val() | ((r.randrange(256) << 8) if byte else 0) for _ in range(SETS)])
+        x = s.fresh('x')
+        s.locals.append((x, 'i8' if byte else 'i16'))
+        cty = 'signed char' if byte else 'short'
+        cx, nx = f"({cty}){p}", (f"i8(u8({p}))" if byte else f"i16({p})")
+        cond_c = ' && '.join(t.replace('x', x) for t in tests)
+        cond_n = ' && '.join(t.replace('x', x) for t in tests)
+        cs = [f"{x} = {cx};", f"if ({cond_c}) {{ s = (unsigned short)(s * 3 + (unsigned short){x}); }} else {{ s = (unsigned short)(s + 5); }}"]
+        ns = [f"{x} = {nx}", f"if {cond_n} {{", f"    s = s * 3 + u16({x})", "} else {", "    s = s + 5", "}"]
+
+        def ev(s_, v, _n):
+            raw = v[s.params.index(p)] & (0xFF if byte else 0xFFFF)
+            w = 8 if byte else 16
+            xv = raw - (1 << w) if raw >= 1 << (w - 1) else raw
+            if 0 <= xv < k:
+                return (s_ * 3 + (xv & 0xFFFF)) & 0xFFFF
+            return (s_ + 5) & 0xFFFF
+        s.stmts.append((cs, ns, ev))
+
     def fresh(s, base):
         s.ntmp = getattr(s, 'ntmp', 0) + 1
         return f"{base}{s.ntmp}"
@@ -361,6 +509,16 @@ class Gen:
     def program(s):
         for _ in range(s.r.randint(1, 3)):
             s.r.choice([s.up, s.up, s.down, s.guard, s.mask, s.ext, s.byte])()
+        # Shapes added later draw from a second stream: earlier seeds keep
+        # their statements and gain these after them.
+        import random
+        r2 = random.Random(f"later-{s.seed}")
+        if r2.random() < 0.5:
+            s.frac(r2)
+        if r2.random() < 0.4:
+            s.gwalk(r2)
+        if r2.random() < 0.3:
+            s.srange(r2)
         if not s.params:
             s.param([s.r.randrange(0x10000) for _ in range(SETS)])
 
@@ -383,7 +541,7 @@ def render(g, lang, want):
         out.append(f"unsigned short f({sig}) {{")
         out.append("    unsigned short s = 0;")
         for (name, ty) in g.locals:
-            out.append(f"    {'unsigned char' if ty == 'u8' else 'unsigned short'} {name};")
+            out.append(f"    {dict(u8='unsigned char', u16='unsigned short', i8='signed char', i16='short')[ty]} {name};")
         for (cs, _, _) in g.stmts:
             out += ["    " + l for l in cs]
         out += ["    return s;", "}"]

@@ -971,6 +971,9 @@ func (g *z80cg) genCmp16(inst *Inst) {
 		g.pendingFlagReg = inst.Dst
 		return
 	}
+	if g.tryHighByteUnsignedCmp16(inst, lhs) {
+		return
+	}
 	if g.tryBytewiseUnsignedCmp16(inst) {
 		return
 	}

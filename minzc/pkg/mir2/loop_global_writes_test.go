@@ -193,7 +193,7 @@ func TestInBoundsStoreKeepsBoundLoadHoistable(t *testing.T) {
 			if !boundLoadInLoop(f) {
 				t.Fatal("fixture must start with the bound load in the loop")
 			}
-			strengthReduceAffinePointers(f)
+			strengthReduceAffinePointers(f, false)
 			if got := !boundLoadInLoop(f); got != tc.hoist {
 				t.Fatalf("hoisted=%v, want %v\n%s", got, tc.hoist, m.Dump())
 			}

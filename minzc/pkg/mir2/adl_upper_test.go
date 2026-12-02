@@ -377,3 +377,35 @@ func TestADLSignatures(t *testing.T) {
 		t.Fatal("signatures on a 16-bit-pair target")
 	}
 }
+
+// A pair saved around its use as scratch (PUSH BC / LEA BC,IX+0 / ADD HL,BC
+// / POP BC) uses the other of BC/DE instead when that one is free there.
+func TestADLUpperScratchRename(t *testing.T) {
+	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
+	body := "    LD HL, (p)\n    PUSH BC\n    LEA BC, IX+0\n    ADD HL, BC\n    POP BC\n    LD (q), HL\n    LD A, C\n    LD (x), A\n"
+	out := adlUpperPass(hdr + body + "    RET\n")
+	if strings.Contains(out, "PUSH BC") || !strings.Contains(out, "LEA DE, IX+0\n    ADD HL, DE") {
+		t.Errorf("scratch BC not renamed to the free DE:\n%s", out)
+	}
+	// DE live after the POP: unchanged.
+	out = adlUpperPass(hdr + body + "    LD A, E\n    LD (y), A\n    RET\n")
+	if !strings.Contains(out, "PUSH BC") || strings.Contains(out, "LEA DE") {
+		t.Errorf("rename into a live DE:\n%s", out)
+	}
+	// The saved pair is read before it is written in between: unchanged.
+	out = adlUpperPass(hdr + "    LD HL, (p)\n    PUSH BC\n    LD A, C\n    LEA BC, IX+0\n    ADD HL, BC\n    POP BC\n    LD (q), HL\n    LD (x), A\n    LD A, C\n    LD (z), A\n    RET\n")
+	if !strings.Contains(out, "PUSH BC") {
+		t.Errorf("rename of a pair read before its scratch write:\n%s", out)
+	}
+	// DE is preserved by the contract (not clobbered): it is live at RET.
+	hdr2 := "; fun f() ; clobbers: A, B, BC, C, F, H, HL, L\nf:\n"
+	out = adlUpperPass(hdr2 + body + "    RET\n")
+	if !strings.Contains(out, "PUSH BC") {
+		t.Errorf("rename into a pair the contract preserves:\n%s", out)
+	}
+	// EX DE,HL in between fixes the pair: no rename from DE.
+	out = adlUpperPass(hdr + "    LD HL, (p)\n    PUSH DE\n    LD DE, 4\n    EX DE, HL\n    ADD HL, DE\n    EX DE, HL\n    LD (q), DE\n    POP DE\n    LD A, E\n    LD (x), A\n    RET\n")
+	if !strings.Contains(out, "PUSH DE") {
+		t.Errorf("rename across EX DE,HL:\n%s", out)
+	}
+}

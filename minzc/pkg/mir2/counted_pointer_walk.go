@@ -13,12 +13,17 @@ func StrengthReduceCountedPointers(f *Func) int {
 
 // PointerWalkOptions controls the general affine recognizer independently of
 // the original byte-copy lowering. DisableAffine is used for the size baseline.
-type PointerWalkOptions struct{ DisableAffine bool }
+type PointerWalkOptions struct {
+	DisableAffine bool
+	// Guarded admits indices whose range only branch facts inside the loop
+	// prove (PolicyGuardedPointerWalks).
+	Guarded bool
+}
 
 func StrengthReduceCountedPointersWithOptions(f *Func, opt PointerWalkOptions) int {
 	n := strengthReduceByteCountedPointers(f)
 	if !opt.DisableAffine {
-		n += strengthReduceAffinePointers(f)
+		n += strengthReduceAffinePointers(f, opt.Guarded)
 	}
 	return n
 }

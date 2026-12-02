@@ -5,7 +5,7 @@ package mir2
 // index proof is separate from address matching: byte expressions must not
 // wrap before widening, whereas word address arithmetic is modular throughout.
 // Only pure address DAGs are cloned into the preheader; loads/stores never move.
-func strengthReduceAffinePointers(f *Func) int {
+func strengthReduceAffinePointers(f *Func, guarded bool) int {
 	if f == nil || verifyFunc(f) != nil || f.Attrs.HasAsm || f.Attrs.FallibleCY {
 		return 0
 	}
@@ -95,6 +95,11 @@ func strengthReduceAffinePointers(f *Func) int {
 				continue
 			}
 			low, high, ok := affinePointerIndexRange(l, iv, defs, types)
+			wide := false // the eZ80 pair budget (IX and IY besides HL/DE/BC)
+			if !ok && guarded {
+				low, high, ok = affineGuardedIndexRange(f, l, iv)
+				wide = ok
+			}
 			if !ok {
 				continue
 			}
@@ -126,6 +131,25 @@ func strengthReduceAffinePointers(f *Func) int {
 						return affine{}, false
 					}
 					return a, ok
+				case OpShl:
+					// x << 1 is x * 2 (the walk scales are 1 and 2). Measured
+					// on the eZ80 only: the Z80 keeps its indexed form.
+					if !guarded {
+						return affine{}, false
+					}
+					a, ok := match(x.Src[0], depth+1)
+					if !ok {
+						return affine{}, false
+					}
+					k := defs[x.Src[1]]
+					if k == nil || k.Op != OpConst || k.ClsHard || k.Imm != 1 || x.Ty.Width() != 16 {
+						return affine{}, false
+					}
+					c := affine{a.scale * 2, a.offset * 2, a.low * 2, a.high * 2}
+					if adl && !adlWordRange(x.Ty, c.low, c.high) {
+						return affine{}, false
+					}
+					return c, true
 				case OpAdd, OpSub, OpMul:
 					a, ok := match(x.Src[0], depth+1)
 					if !ok {
@@ -186,8 +210,8 @@ func strengthReduceAffinePointers(f *Func) int {
 					return plainCountedPointerInst(&y) && f.mod != nil && invariantGlobalSymbol(f.mod, x.Sym)
 				case OpConst:
 					return plainAffineConstant(x)
-				case OpMove, OpExt, OpAdd, OpSub, OpMul, OpPtrAdd:
-					if !plainCountedPointerInstExceptCast(x) {
+				case OpMove, OpExt, OpAdd, OpSub, OpMul, OpShl, OpPtrAdd:
+					if x.Op == OpShl && !guarded || !plainCountedPointerInstExceptCast(x) {
 						return false
 					}
 					for _, s := range x.Uses() {
@@ -252,7 +276,7 @@ func strengthReduceAffinePointers(f *Func) int {
 			// The down-counter is part of this rewrite: DisableAffine (and the
 			// IndexedPointers variant) keeps the indexed shape for both.
 			counter := affineCounterPlan(f, l, iv, replaced, defs, types)
-			if !affinePointerProfitable(f, l, iv, candidates, len(walks), counter, defs, types) {
+			if !affinePointerProfitable(f, l, iv, candidates, len(walks), counter, defs, types, wide) {
 				continue
 			}
 			// Once addressing has its own pointer, a word IV no longer needs
@@ -600,7 +624,11 @@ const affineLoopByteBudget = 7
 // exit test and its backedge argument, so neither the index nor a bound used
 // only by that test is counted. The counter replacing them takes BC, which
 // this budget reserves for counters.
-func affinePointerProfitable(f *Func, l *NaturalLoop, iv LoopInduction, candidates []*Inst, walks int, counter *affineCounter, defs map[Reg]*Inst, types map[Reg]Ty) bool {
+func affinePointerProfitable(f *Func, l *NaturalLoop, iv LoopInduction, candidates []*Inst, walks int, counter *affineCounter, defs map[Reg]*Inst, types map[Reg]Ty, wide bool) bool {
+	maxWords, byteBudget := 2, affineLoopByteBudget
+	if wide {
+		maxWords, byteBudget = 4, affineLoopByteBudget+6
+	}
 	replaced := map[Reg]bool{}
 	for _, x := range candidates {
 		replaced[x.Dst] = true
@@ -676,7 +704,7 @@ func affinePointerProfitable(f *Func, l *NaturalLoop, iv LoopInduction, candidat
 		}
 		words++
 	}
-	if words > 2 {
+	if words > maxWords {
 		return false
 	}
 	// A counter occupies BC. With HL and DE also loop-carried, a word
@@ -684,7 +712,7 @@ func affinePointerProfitable(f *Func, l *NaturalLoop, iv LoopInduction, candidat
 	// iteration, which costs more than the indexed loop it replaces. The
 	// widening byte add `state + ext(byte)` needs no pair and is not counted.
 	temp := affineWordTemporary(f, l, replaced, needed)
-	if counter != nil && words == 2 && temp {
+	if counter != nil && words == maxWords && temp {
 		return false
 	}
 	// Byte budget: HL, DE and BC plus A for one byte. Pairs, a word
@@ -698,7 +726,7 @@ func affinePointerProfitable(f *Func, l *NaturalLoop, iv LoopInduction, candidat
 	if counter != nil {
 		used += counter.iv.Param.Ty.Width() / 8
 	}
-	if used > affineLoopByteBudget {
+	if used > byteBudget {
 		return false
 	}
 	// Setup is not amortised for a statically tiny loop. Strict ascending and
@@ -765,4 +793,63 @@ func adlOffsetRange(x *Inst, offTy Ty, lo, hi int64) bool {
 		return lo >= -32768 && hi <= 32767
 	}
 	return lo >= 0 && hi <= 65535
+}
+
+// affineGuardedIndexRange proves the index range from the branch facts
+// inside the loop (nowrap_range.go) when the header test alone does not:
+// `while c <= c1 { if c > 80 { return } ... a[c] ... c += 1 }`. The facts
+// hold where they are established, so the range of the index at the latch
+// bounds every completed iteration: when stepping it there cannot wrap
+// (hi+1 within the width for +1, lo >= 1 for -1), the index equals its
+// initial value plus the iteration count on every iteration, exactly as the
+// pointer recurrence does. The range returned for the address match is the
+// union over all loop blocks below the header, so it covers every place a
+// candidate address can be computed.
+func affineGuardedIndexRange(f *Func, l *NaturalLoop, iv LoopInduction) (int64, int64, bool) {
+	if l.Header == l.Latch || iv.Step != 1 && iv.Step != -1 || iv.Param.Ty != TyU8 && iv.Param.Ty != TyU16 {
+		return 0, 0, false
+	}
+	max := int64(255)
+	if iv.Param.Ty == TyU16 {
+		max = 65535
+	}
+	rf := newRangeFacts(f)
+	lo, hi, ok := rf.RangeAt(iv.Param.Dst, l.Latch)
+	if !ok || iv.Step == 1 && hi+1 > max || iv.Step == -1 && lo < 1 {
+		return 0, 0, false
+	}
+	low, high := int64(-1), int64(-1)
+	for _, b := range f.Blocks {
+		if !l.Blocks[b.Label] || b == l.Header {
+			continue
+		}
+		a, z, ok := rf.RangeAt(iv.Param.Dst, b)
+		if !ok {
+			return 0, 0, false
+		}
+		if low < 0 || a < low {
+			low = a
+		}
+		if z > high {
+			high = z
+		}
+	}
+	if low < 0 {
+		return 0, 0, false
+	}
+	// The walk starts at the address the candidate expression gives for the
+	// initial index, cloned into the preheader; that value must be exact
+	// too (under ADL a 16-bit offset that wrapped would start the 24-bit
+	// walk elsewhere), so the initial index joins the range.
+	a, z, ok := rf.RangeAt(iv.Initial, l.Preheader)
+	if !ok {
+		return 0, 0, false
+	}
+	if a < low {
+		low = a
+	}
+	if z > high {
+		high = z
+	}
+	return low, high, true
 }
