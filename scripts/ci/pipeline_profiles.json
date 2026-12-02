@@ -713,7 +713,11 @@
     "TestEZ80WordCompareKeepsLiveA",
     "TestEZ80WordStoreRestoresHLItself",
     "TestPtrAddDeadOffsetConstantLoadedOnZ80",
-    "TestWordUnitStepWithConstantInHL"
+    "TestWordUnitStepWithConstantInHL",
+    "TestEZ80GuardedPointerWalk",
+    "TestEZ80HighByteCompareKeepsA",
+    "TestEZ80NarrowCarryWords",
+    "TestEZ80SignedRangeFold"
   ],
   "deep": [
     "TestByteWordFusionAudit",
