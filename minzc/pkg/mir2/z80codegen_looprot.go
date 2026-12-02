@@ -2,6 +2,7 @@ package mir2
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -33,6 +34,14 @@ const loopRotationMaxTestBytes = 6
 // loopRotationMaxBytes bounds the whole copy, including its branches and an
 // inline return path of a conditional-return header.
 const loopRotationMaxBytes = 12
+
+// dropRotatedZeroTests enables dropRedundantZeroTest where the target
+// policy asks for it (MZ_W77_ZTEST=0 disables, for measurement);
+// MZ_W77_ZTEST_Z80=1 applies it on every target, to measure it there.
+var (
+	dropRotatedZeroTests = os.Getenv("MZ_W77_ZTEST") != "0"
+	rotatedZeroTestsZ80  = os.Getenv("MZ_W77_ZTEST_Z80") == "1"
+)
 
 // loopRotationOps are the instructions a rotated header may contain: they
 // read and write registers only, and their emission defines no labels. Memory
@@ -151,6 +160,9 @@ func (g *z80cg) tryRotateLoop(f *Func, t *TermJmp) bool {
 	g.curBlock = latch
 
 	text := g.shareRotationTrampolines(buf.String(), nTramp)
+	if dropRotatedZeroTests && (g.target.Applies(PolicyRotatedZeroTest) || rotatedZeroTestsZ80) {
+		text, testLen = dropRedundantZeroTest(outer.String(), text, testLen)
+	}
 	ok := g.err == nil
 	testBytes, total := 0, 0
 	if ok {

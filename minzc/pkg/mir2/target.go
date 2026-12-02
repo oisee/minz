@@ -91,6 +91,10 @@ const (
 	// PolicyInvariantParams: loop-invariant header parameters become plain
 	// values (EliminateInvariantBlockParams, W46).
 	PolicyInvariantParams
+	// PolicyRotatedZeroTest: a rotated loop header's zero test of a byte
+	// counter the latch has just stepped with DEC/INC is dropped
+	// (dropRedundantZeroTest). Emitter-only; applies in both profiles.
+	PolicyRotatedZeroTest
 )
 
 // Applies reports whether the speed-profile policy p is enabled for the
@@ -277,7 +281,7 @@ var (
 		DataBytes: 0x0B0000 - 0x040000, // Agon RAM below the stack region
 		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
 		costs:     ez80Costs,
-		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams,
+		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams | PolicyRotatedZeroTest,
 		// Stage B step 4: the PUSH/POP staging around MLT priced in eZ80
 		// cycles paid on the eZ80 benchmark and the large eZ80 benchmark
 		// program; memory homes, call saves and pair copies in eZ80 cycles
