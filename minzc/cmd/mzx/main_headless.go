@@ -29,6 +29,10 @@ import (
 var embedded48ROM []byte
 
 func main() {
+	if isNextModel(os.Args[1:]) {
+		runNext(os.Args[1:])
+		return
+	}
 	demoFlag := flag.String("demo", "", "Launch an embedded demo")
 	demoList := flag.Bool("list-demos", false, "List embedded demos")
 	demoRoot := flag.String("data-dir", "", "Persistent demo data directory")
