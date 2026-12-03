@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/minz/minzc/pkg/blockprof"
 	"github.com/minz/minzc/pkg/c89"
 	"github.com/minz/minzc/pkg/emulator"
 	"github.com/minz/minzc/pkg/hir"
@@ -58,7 +59,14 @@ type program struct {
 	symbols    map[string]int
 	raw, final *mir2.Module
 	z80n       bool // a minz-z80n product: runs on the Z80N emulator
+	blockMap   *blockprof.Map
+	counts     blockprof.Counts // per-address executions (-profile-out)
 }
+
+// Measured block profiles (ADR 0056 Stage D): -profile-out FILE writes the
+// MinZ product's block profile for this workload; -profile-use FILE
+// compiles with one.
+var profileOut, profileUse string
 
 func read(path string) []byte {
 	b, e := os.ReadFile(path)
@@ -381,6 +389,14 @@ func buildMinZ(source, out, profile string, z80n bool) (*program, error) {
 	if z80n {
 		opts.Backend = "z80n" // ZX Spectrum Next: Z80 + Z80N instructions (ADR 0056)
 	}
+	opts.ProfileMap = profileOut != ""
+	if profileUse != "" {
+		bp, e := blockprof.ReadProfile(profileUse)
+		if e != nil {
+			return nil, e
+		}
+		opts.BlockProfile = bp
+	}
 	s, e := pipeline.CompileHIRSteps(m, opts)
 	if e != nil {
 		return nil, e
@@ -401,7 +417,10 @@ func buildMinZ(source, out, profile string, z80n bool) (*program, error) {
 	}
 	save(filepath.Join(out, "program.bin"), a.Binary)
 	writeJSON(filepath.Join(out, "symbols.json"), a.Symbols)
-	p := &program{image: map[int]byte{}, symbols: a.Symbols, raw: raw, final: s.MIR2Module, z80n: z80n}
+	p := &program{image: map[int]byte{}, symbols: a.Symbols, raw: raw, final: s.MIR2Module, z80n: z80n, blockMap: s.BlockMap}
+	if profileOut != "" {
+		p.counts = blockprof.Counts{}
+	}
 	for i, b := range a.Binary {
 		p.image[0x8000+i] = b
 	}
@@ -603,6 +622,9 @@ func measure(p *program, samples []sample, sizes map[string]int, r *report) erro
 		z.SetRegisters(emulator.Registers{PC: uint16(entry), SP: 0xeffe})
 		start := z.GetCycles()
 		for steps := 0; steps < 1000000 && z.GetPC() != 0xf100; steps++ {
+			if p.counts != nil {
+				p.counts[uint32(z.GetPC())]++
+			}
 			z.Step()
 		}
 		regs := z.GetRegisters()
@@ -658,6 +680,8 @@ func main() {
 	buildInfo := flag.String("build-info", "", "external source/image/symbol hash attestation from driver")
 	withLibc := flag.Bool("with-libc", false, "use MinZ minimal target libc headers")
 	include := flag.String("include", "", "additional quoted/system include directory")
+	flag.StringVar(&profileOut, "profile-out", "", "MinZ only: write the product's measured block profile (mzprof format) here")
+	flag.StringVar(&profileUse, "profile-use", "", "MinZ only: compile with this block profile (mz --profile-use)")
 	flag.Parse()
 	cBuildOpts.NoLibc = !*withLibc
 	cBuildOpts.BaseDir = filepath.Dir(*source)
@@ -728,6 +752,9 @@ func main() {
 	}
 	if e == nil {
 		e = measure(p, samples, sizes, &r)
+	}
+	if e == nil && profileOut != "" && p.blockMap != nil {
+		e = blockprof.WriteJSON(profileOut, blockprof.Fold(p.blockMap, p.symbols, p.counts))
 	}
 	if e != nil {
 		r.Status = "ERROR"

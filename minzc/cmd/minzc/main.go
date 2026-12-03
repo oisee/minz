@@ -10,6 +10,7 @@ import (
 
 	"github.com/minz/minzc/pkg/abap"
 	"github.com/minz/minzc/pkg/ast"
+	"github.com/minz/minzc/pkg/blockprof"
 	"github.com/minz/minzc/pkg/codegen"
 	"github.com/minz/minzc/pkg/ctie"
 	_ "github.com/minz/minzc/pkg/ez80" // register eZ80 backend
@@ -75,6 +76,10 @@ var (
 	// PGO (Profile-Guided Optimization) - Quick Win flags
 	pgoProfile string // Path to .tas profile file for PGO compilation
 	pgoDebug   bool   // Debug PGO decisions
+
+	// Measured block profiles (ADR 0056 Stage D)
+	blockProfileMap string // --profile-map: write the block map here
+	blockProfileUse string // --profile-use: allocate with these measured block counts
 
 	// Backend selection
 	generateCheckedLocalTablePath string // offline output table
@@ -243,6 +248,8 @@ func init() {
 	// PGO flags (Quick Win integration)
 	rootCmd.Flags().StringVar(&pgoProfile, "pgo", "", "use profile-guided optimization with .tas profile file")
 	rootCmd.Flags().BoolVar(&pgoDebug, "pgo-debug", false, "show PGO optimization decisions and hot/cold analysis")
+	rootCmd.Flags().StringVar(&blockProfileMap, "profile-map", "", "write a block map (JSON) locating every MIR block in the output, for mzprof fold; the assembled bytes are unchanged")
+	rootCmd.Flags().StringVar(&blockProfileUse, "profile-use", "", "allocate registers with measured block counts (mzprof fold output) instead of the 8^loop-depth estimate; stale entries are ignored with a warning")
 	registerHIRProfileFlags(rootCmd)
 	registerMemoryHostCLIFlags(rootCmd)
 	registerMemoryHostPolicyCLIFlags(rootCmd)
@@ -1150,6 +1157,14 @@ func compileViaHIR(sourceFile string) error {
 		EZ80Bare:                ez80Bare,
 		AssertMode:              am,
 		SkipZ80Emission:         skipZ80,
+		ProfileMap:              blockProfileMap != "",
+	}
+	if blockProfileUse != "" {
+		p, err := blockprof.ReadProfile(blockProfileUse)
+		if err != nil {
+			return fmt.Errorf("--profile-use: %w", err)
+		}
+		opts.BlockProfile = p
 	}
 	if ez80Org != "" {
 		org, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ez80Org, "0x"), "$"), "0X"), 16, 32)
@@ -1241,6 +1256,17 @@ func compileViaHIR(sourceFile string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("HIR compile: %w", err)
+	}
+	for _, w := range steps.ProfileWarnings {
+		fmt.Fprintln(os.Stderr, "warning: "+w)
+	}
+	if blockProfileMap != "" {
+		if steps.BlockMap == nil {
+			return fmt.Errorf("--profile-map: no assembly was produced")
+		}
+		if err := blockprof.WriteJSON(blockProfileMap, steps.BlockMap); err != nil {
+			return err
+		}
 	}
 	if hirProfile.decisions != "" {
 		if err := writeHIRProfileJSON(hirProfile.decisions, steps.ProfileDecisions); err != nil {

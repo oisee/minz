@@ -730,7 +730,10 @@
     "TestEZ80StoreSinkTiedValueLiveAtEdge",
     "TestEZ80WideMulLeafInlined",
     "TestEZ80SharedWordProducts",
-    "TestEZ80EarlyExitBound"
+    "TestEZ80EarlyExitBound",
+    "TestBlockProfileRoundTrip",
+    "TestBlockProfileStale",
+    "TestBlockProfileRandomCounts"
   ],
   "deep": [
     "TestByteWordFusionAudit",

@@ -84,6 +84,12 @@ type Z80CostTable struct {
 	// writes. See pbqp_frequency.go.
 	LoopWeightCap  int
 	LoopWeightBase int
+	// BlockWeights, when set, are measured block weights of the function
+	// being allocated (MeasuredBlockWeights, from a --profile-use profile
+	// whose hash matched); they replace LoopWeightBase^depth wherever the
+	// block weights are read, whatever LoopWeightCap says.
+	// (A pointer keeps the table comparable.)
+	BlockWeights *MeasuredWeights
 	// AccPressurePerUse is the accumulator-pressure charge per A-working
 	// instruction when LoopWeightCap is set (8 when 0).
 	AccPressurePerUse int
