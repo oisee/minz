@@ -13,33 +13,36 @@ package nextzx
 // (through "..", an absolute path or a symbolic link) is refused with
 // EACCES. The directory is read-only unless writing was enabled.
 //
-// Calls:
+// Calls (NextZXOS_and_esxDOS_APIs.pdf, tbblue docs/nextzxos, "The
+// esxDOS-compatible API"):
 //
-//	$89 M_GETSETDRV  A=0: A = '*' (default drive)
+//	$89 M_GETSETDRV  A=0: get the default drive -> A = letter<<3 (C: = $10);
+//	                 A<>0: set it (bits 7-3) -> A with bits 2-0 cleared
 //	$9A F_OPEN       A=drive (ignored), IX=name, B=mode -> A=handle
-//	$9B F_CLOSE      A=handle
-//	$9D F_READ       A=handle, IX=buffer, BC=length -> BC=read, HL=IX+BC
-//	$9E F_WRITE      A=handle, IX=buffer, BC=length -> BC=written, HL=IX+BC
-//	$9F F_SEEK       A=handle, BCDE=offset, L=0 from start/1 forward/2 back -> BCDE=position
+//	$9B F_CLOSE      A=handle -> A=0
+//	$9D F_READ       A=handle, IX=buffer, BC=length -> BC=DE=read, HL=IX+BC
+//	$9E F_WRITE      A=handle, IX=buffer, BC=length -> BC=written
+//	$9F F_SEEK       A=handle, BCDE=offset, IXL=0 from start/1 forward/2 back
+//	                 -> BCDE=position (clamped to 0 .. file size, no error)
 //	$A0 F_FGETPOS    A=handle -> BCDE=position
-//	$A1 F_FSTAT      A=handle, IX=11-byte buffer: drive, device, attributes,
-//	                 date/time (4, written as 0), size (4, little-endian)
+//	$A1 F_FSTAT      A=handle, IX=11-byte buffer: '*', $81, attributes,
+//	                 time (2), date (2) (written as 0), size (4, little-endian)
 //
 // Open modes (B): bit 0 read, bit 1 write, bits 3-2: 00 open existing,
 // 10 open or create, 01 create new (fails if it exists), 11 create or
-// truncate. Bit 6 (+3DOS header) is ignored.
+// truncate. Bit 6 (+3DOS header, DE = 8-byte buffer) is ignored. EOF on
+// read is not an error (BC < length). Error codes (A, carry set): 5 no such
+// file, 6 I/O error, 7 invalid, 8 access denied, 12 too many files open,
+// 13 bad file number, 16 is a directory, 18 already exists, 22 no such
+// command (any other call number).
 //
 // Timing: a trapped call costs 21 T (RST + RET); a read or write of n bytes
 // adds n / rate seconds of CPU time when a rate is set (SetSDRate), so
 // streaming programs can be timed against a modelled card speed. The default
-// rate is unlimited (no extra time). The real per-call overhead of the
-// firmware is not modelled.
-//
-// UNVERIFIED (no esxDOS documentation in this repository): the call numbers,
-// register conventions and open-mode bits above, the F_FSTAT layout, the
-// returned HL, the M_GETSETDRV result, EOF as BC=0 without error, and the
-// error codes (ENOENT 5, EINVAL 7, EACCES 8, ENFILE 12, EBADF 13, EEXIST 18,
-// ENOSYS reported as EINVAL).
+// rate is unlimited (no extra time). UNVERIFIED: the real per-call time of
+// the firmware is not documented and not modelled. Registers the document
+// lists as changed but gives no value for (AF, BC, DE, HL besides the
+// results) are left as they were.
 
 import (
 	"errors"
@@ -56,7 +59,9 @@ const (
 	esxEACCES = 8
 	esxENFILE = 12
 	esxEBADF  = 13
+	esxEISDIR = 16
 	esxEEXIST = 18
+	esxENOCMD = 22
 )
 
 type sdHandle struct {
@@ -81,6 +86,7 @@ type fileSys struct {
 	root     *os.Root // nil: no SD directory (only in-memory handles)
 	writable bool
 	rate     float64 // bytes per second, 0 = unlimited
+	drive    byte    // default drive letter (0 = A), M_GETSETDRV
 	h        [16]*sdHandle
 }
 
@@ -120,7 +126,7 @@ func (m *Machine) Close() {
 
 func (m *Machine) files() *fileSys {
 	if m.fs == nil {
-		m.fs = &fileSys{}
+		m.fs = &fileSys{drive: 2} // C:
 	}
 	return m.fs
 }
@@ -189,7 +195,10 @@ func (m *Machine) esxCall() {
 	switch fn {
 	case 0x89: // M_GETSETDRV
 		if c.A == 0 {
-			c.A = '*'
+			c.A = fs.drive << 3
+		} else {
+			fs.drive = c.A >> 3
+			c.A &^= 7
 		}
 		ok()
 	case 0x9A: // F_OPEN
@@ -238,7 +247,7 @@ func (m *Machine) esxCall() {
 		}
 		if st, err := f.Stat(); err == nil && st.IsDir() {
 			f.Close()
-			fail(esxEINVAL)
+			fail(esxEISDIR)
 			return
 		}
 		fs.h[slot] = &sdHandle{f: f, read: mode&1 != 0 || !wr, wr: wr}
@@ -254,6 +263,7 @@ func (m *Machine) esxCall() {
 			h.f.Close()
 		}
 		fs.h[c.A-1] = nil
+		c.A = 0
 		ok()
 	case 0x9D, 0x9E: // F_READ, F_WRITE
 		h := handle()
@@ -295,7 +305,10 @@ func (m *Machine) esxCall() {
 		h.pos += int64(done)
 		charge(done)
 		c.SetBC(uint16(done))
-		c.SetHL(buf + uint16(done))
+		if fn == 0x9D {
+			c.SetDE(uint16(done))
+			c.SetHL(buf + uint16(done))
+		}
 		ok()
 	case 0x9F: // F_SEEK
 		h := handle()
@@ -304,17 +317,18 @@ func (m *Machine) esxCall() {
 			return
 		}
 		off := int64(c.BC())<<16 | int64(c.DE())
-		switch c.L {
+		switch byte(c.IX()) { // seek mode in IXL (HL's L only for dot commands)
 		case 0:
 			h.pos = off
 		case 1:
 			h.pos += off
 		case 2:
-			h.pos = max(0, h.pos-off)
+			h.pos -= off
 		default:
 			fail(esxEINVAL)
 			return
 		}
+		h.pos = max(0, min(h.pos, h.size()))
 		c.SetBC(uint16(h.pos >> 16))
 		c.SetDE(uint16(h.pos))
 		ok()
@@ -338,13 +352,13 @@ func (m *Machine) esxCall() {
 			attr |= 0x01
 		}
 		sz := h.size()
-		st := []byte{'*', 0, attr, 0, 0, 0, 0, byte(sz), byte(sz >> 8), byte(sz >> 16), byte(sz >> 24)}
+		st := []byte{'*', 0x81, attr, 0, 0, 0, 0, byte(sz), byte(sz >> 8), byte(sz >> 16), byte(sz >> 24)}
 		for i, b := range st {
 			m.write(c.IX()+uint16(i), b)
 		}
 		ok()
 	default:
-		fail(esxEINVAL)
+		fail(esxENOCMD)
 	}
 }
 

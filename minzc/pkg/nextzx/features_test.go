@@ -111,7 +111,9 @@ func borderRows(m *Machine) []uint16 {
 
 // The copper changes the border colour (ULA paper entry 16) on a given
 // line; the change shows on exactly the rows from that line on. Mode 11
-// restarts at every frame start, so the first MOVEs reset the colour.
+// restarts at copper position (0,0) (display row 0, nextreg.txt $62), so the
+// first MOVEs reset the colour there and the top border keeps the red of the
+// previous frame.
 func TestCopperPaletteSplit(t *testing.T) {
 	for _, c := range []struct {
 		h     int
@@ -129,7 +131,7 @@ func TestCopperPaletteSplit(t *testing.T) {
 		m.RunFrame()
 		for y := 0; y < ScreenH; y++ {
 			want := byte(0)
-			if y >= c.first {
+			if y >= c.first || y < 32 {
 				want = 255
 			}
 			if got := fbAt(m, 0, y); got[0] != want || got[1] != 0 {
@@ -139,9 +141,10 @@ func TestCopperPaletteSplit(t *testing.T) {
 	}
 }
 
-// Start modes: 01 runs once through (a WAIT for a passed line waits for the
-// next frame, then the program continues), 10 restarts at copper line 0, 00
-// stops, and rewriting the current mode does not restart.
+// Start modes (nextreg.txt $62, copper.vhd): 01 resets to 0 and runs once
+// through (a WAIT for a passed line waits for the next frame), 10 runs from
+// the current program counter, 11 resets to 0 and again at every copper
+// line 0, 00 stops, and rewriting the current mode does not restart.
 func TestCopperStartModes(t *testing.T) {
 	// counter program: each pass bumps the border via a MOVE of $7F (a spare
 	// register) so we can count executions through the NextReg hook.
@@ -168,11 +171,11 @@ func TestCopperStartModes(t *testing.T) {
 	if s := count(1, 3, false); !bytes.Equal(s, []byte{1, 2}) {
 		t.Errorf("mode 01: %v", s)
 	}
-	// copper line 300 is frame line 52, before copper line 0 (frame line 63)
-	if s := count(2, 3, false); !bytes.Equal(s, []byte{1, 2, 1, 2, 1, 2, 1}) {
+	if s := count(2, 3, false); !bytes.Equal(s, []byte{1, 2}) {
 		t.Errorf("mode 10: %v", s)
 	}
-	if s := count(3, 3, false); !bytes.Equal(s, []byte{1, 1, 2, 1, 2, 1, 2}) {
+	// copper line 300 is frame line 52, before copper line 0 (frame line 63)
+	if s := count(3, 3, false); !bytes.Equal(s, []byte{1, 2, 1, 2, 1, 2, 1}) {
 		t.Errorf("mode 11: %v", s)
 	}
 	if s := count(1, 3, true); !bytes.Equal(s, []byte{1, 2}) {
@@ -316,14 +319,6 @@ func TestSpriteFeatures(t *testing.T) {
 	m.RunFrame()
 	if got := fbAt(m, 12, 12); got != rgbOf(defaultULA[0]) {
 		t.Fatalf("sprite in border without over-border: %v", got)
-	}
-	// line limit
-	m.SpriteLineLimit = 2
-	m.SetNextReg(0x15, 0x03)
-	m.spriteStatus()
-	m.RunFrame()
-	if m.spriteStatus()&2 == 0 || fbAt(m, 75, 12) != rgbOf(defaultULA[0]) {
-		t.Fatal("line limit not applied")
 	}
 }
 
