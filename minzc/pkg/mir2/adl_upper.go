@@ -1264,7 +1264,7 @@ func (r *adlRegion) liveTransfer(i int, out uint64) uint64 {
 // adlSwap exchanges the DE and HL resource groups in a mask.
 func adlSwap(m, a, b, _ uint64) uint64 {
 	// a and b are pair masks with the same internal layout offsets
-	var out uint64 = m &^ (a | b)
+	out := m &^ (a | b)
 	ah, al, au := adlPairRes(apDE)
 	bh, bl, bu := adlPairRes(apHL)
 	mv := func(from, to uint64) {

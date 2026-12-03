@@ -1,0 +1,52 @@
+// x8: helpers that need the high and the low part of the same 16x16->32
+// product compute it twice (once widened and shifted, once as a wrapping
+// 16-bit multiply), and the caller computes the low parts a third time.
+// Wanted: each of the four products computed once per call.
+global gc: i16 = 15000
+global gs: i16 = -6100
+fun hi14(a: i16, b: i16) -> i16 {
+    return (a as i32 * b as i32 >> 14) as i16
+}
+fun low14(a: i16, b: i16) -> u16 {
+    return (u16(a) * u16(b)) & 0x3FFF
+}
+fun diff14(a: i16, c: i16, b: i16, s: i16) -> i16 {
+    var h: i16 = hi14(a, c) - hi14(b, s)
+    if low14(a, c) < low14(b, s) {
+        h = h - 1
+    }
+    return h
+}
+fun sum14(a: i16, c: i16, b: i16, s: i16) -> i16 {
+    var h: i16 = hi14(a, c) + hi14(b, s)
+    if low14(a, c) + low14(b, s) >= 0x4000 {
+        h = h + 1
+    }
+    return h
+}
+global ox: i16 = 0
+global ol: u16 = 0
+global oz: i16 = 0
+global om: u16 = 0
+fun rot(x: i16, z: i16) -> void {
+    ox = diff14(x, gc, z, gs)
+    ol = ((low14(x, gc) - low14(z, gs)) & 0x3FFF) >> 6
+    oz = sum14(x, gs, z, gc)
+    om = ((low14(x, gs) + low14(z, gc)) & 0x3FFF) >> 6
+}
+global g_p: [i16; 8] = [100, -300, 900, 5, -1000, 2000, 0, 7777]
+fun main() -> void {
+    var s: i16 = 0
+    var t: u16 = 0
+    var j: u8 = 0
+    cyc_mark()
+    while j < 8 {
+        rot(g_p[j], g_p[7 - j])
+        s = s + ox - oz
+        t = t + ol + om
+        j = j + 1
+    }
+    cyc_show()
+    show16(s)
+    show16(i16(t))
+}

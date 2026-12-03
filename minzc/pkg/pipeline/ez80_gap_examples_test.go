@@ -37,7 +37,9 @@ var gapExamples = []gapExample{
 	{"x4_call_in_loop", "4200b2c1", 14983, 10322, "A1 loop around a call"},
 	{"x5_inline_mul_helpers", "022a", 4206, 3608, "A4 inline a helper with a multiply, fold constant arguments"},
 	{"x6_guard_range_multiply", "9f3b", 4276, 3894, "A7 guard ranges -> narrow product"},
-	{"x7_step_loop_preamble", "d8fffbf8e6f1", 30910, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
+	{"x7_step_loop_preamble", "d8fffbf8e6f1", 30763, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
+	{"x8_shared_wide_product", "971b0807", 8840, 0, "shared 16x16 products: window and low word from one multiply"},
+	{"x9_early_exit_bound", "75ce", 13057, 0, "early return folded into the loop bound (FoldEarlyExitIntoLoopBound, opt-in)"},
 }
 
 // runGapExample compiles one example for the bare eZ80 shape and runs it
