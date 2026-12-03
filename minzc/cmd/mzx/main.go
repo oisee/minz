@@ -1153,6 +1153,8 @@ func main() {
 	trdLoad := flag.String("trd-load", "", "File to load from .trd/.scl (name:ext:addr, e.g. 'GAME:C:32768')")
 	trdRun := flag.String("trd-run", "", "Run BASIC program from disk (e.g. 'RAGE.B')")
 	trdDir := flag.Bool("trd-dir", false, "List disk directory and exit (use with --trd or --scl)")
+	trdAPI := flag.String("trd-api", "auto", trdAPIHelp)
+	trdTiming := flag.String("trd-timing", "instant", trdTimingHelp)
 	tapRealtimeFlag := flag.Bool("tap-realtime", false, "Load tape in real-time (with audio, minutes to load)")
 	execFlag := flag.String("exec", "", "Execute BASIC command after boot (e.g. 'LOAD \"\"' or 'RANDOMIZE USR 32768')")
 	typeFlag := flag.String("type", "", "Type text via keystroke injection (fallback for non-standard ROMs)")
@@ -1210,11 +1212,15 @@ LOADING:
   --snapshot FILE.sna    Load .sna snapshot
   --tap FILE.tap         Load .tap tape file (trap-loaded by default)
   --tap-realtime         Real-time tape loading (with audio, slow)
-  --trd FILE.trd         Load .trd TR-DOS disk image
-  --scl FILE.scl         Load .scl disk image (auto-converted to TRD)
+  --trd FILE.trd         Boot a .trd TR-DOS disk image: RUN "boot" (no TR-DOS ROM needed)
+  --scl FILE.scl         Boot a .scl disk image (unpacked to a TRD in memory)
   --trd-dir              List disk directory and exit
-  --trd-run NAME.EXT      Run BASIC program from disk (e.g. RAGE.B)
+  --trd-run NAME.EXT      Run this BASIC program from disk instead of "boot"
   --trd-load NAME:E:ADDR  Load CODE file to address
+  --trd-timing MODE      instant (default) or honest: DOS disk functions take real drive time
+  --trd-api API          trdos: TR-DOS emulation; sector: legacy $3D13 sector API for
+                         native programs, with the old boot heuristics. Default auto:
+                         sector when --snapshot/--run/--load supplies the program
 
 BARE-METAL CODE:
   --run FILE@ADDR        Load binary + set PC/SP/DI/IM1 (quick start)
@@ -1527,9 +1533,27 @@ VERSION: %s (build %s, %s)
 	if *sclFlag != "" {
 		diskPath = *sclFlag
 	}
+	// A program that is already in memory was built against whatever the
+	// emulator offered before: keep the sector API for it unless told otherwise.
+	programSupplied := *snapshotFlag != "" || len(loadFlags) > 0
+	diskAPI, err := resolveTRDAPI(*trdAPI, programSupplied)
+	if err != nil {
+		log.Fatal(err)
+	}
+	honestDisk, err := parseTRDTiming(*trdTiming)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if diskPath != "" {
 		var trd *formats.TRDFile
-		if *sclFlag != "" {
+		if diskAPI == "trdos" {
+			// Standard TRD layout, whichever container the image came in.
+			trd, err = formats.LoadDiskImage(diskPath)
+			if err != nil {
+				log.Fatalf("Error loading disk image: %v", err)
+			}
+			fmt.Printf("Loaded disk: %s\n", diskPath)
+		} else if *sclFlag != "" {
 			trd, err = formats.LoadSCL(diskPath)
 			if err != nil {
 				log.Fatalf("Error loading .scl file: %v", err)
@@ -1560,10 +1584,34 @@ VERSION: %s (build %s, %s)
 		}
 
 		trd.Writeback = *trdWriteback
-		formats.InstallTRDTraps(machine, trd, *verboseFlag)
-
-		// --trd-run: run a specific BASIC program from disk
-		if *trdRun != "" {
+		if diskAPI == "trdos" {
+			switch {
+			case *trdLoad != "":
+				name, ext, addr, parseErr := parseTRDLoad(*trdLoad)
+				if parseErr != nil {
+					log.Fatalf("Invalid --trd-load format: %v", parseErr)
+				}
+				at, n, err := loadTRDOSCode(machine, trd, programSupplied, name, ext, addr, honestDisk)
+				if err != nil {
+					log.Fatalf("Error loading file from disk: %v", err)
+				}
+				fmt.Printf("Loaded file from disk: %s.%c, %d bytes at $%04X\n", name, ext, n, at)
+			case *trdRun != "":
+				name, ext := parseTRDRun(*trdRun)
+				if ext != 'B' {
+					log.Fatalf("--trd-run runs BASIC files; %s.%c is not one (use --trd-load for CODE)", name, ext)
+				}
+				if err := startTRDOSDisk(machine, trd, false, name, honestDisk, *verboseFlag); err != nil {
+					log.Fatalf("Error running %s from disk: %v", name, err)
+				}
+			default:
+				// With a program already in memory the disk is only attached.
+				if err := startTRDOSDisk(machine, trd, programSupplied, "", honestDisk, *verboseFlag); err != nil {
+					fmt.Printf("TR-DOS boot: %v (continuing with ROM boot)\n", err)
+				}
+			}
+		} else if formats.InstallTRDTraps(machine, trd, *verboseFlag); *trdRun != "" {
+			// --trd-run: run a specific BASIC program from disk
 			name, ext := parseTRDRun(*trdRun)
 			if err := formats.LoadTRDFile(machine, trd, name, ext, 0); err != nil {
 				log.Fatalf("Error running %s.%c from disk: %v", name, ext, err)

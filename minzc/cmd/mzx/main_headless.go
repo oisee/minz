@@ -39,8 +39,11 @@ func main() {
 	modelFlag := flag.String("model", "48k", "Machine profile: 48k, 128k, pentagon, pentagon256, pentagon512, pentagon1024, scorpion-memory")
 	romFlag := flag.String("rom", "", "Path to ROM file")
 	snapshotFlag := flag.String("snapshot", "", "Path to .sna snapshot file")
-	trdFlag := flag.String("trd", "", "Attach a TR-DOS image through emulator API traps")
+	trdFlag := flag.String("trd", "", "TR-DOS disk image (.trd or .scl): booted with RUN \"boot\", or attached when a program is supplied")
 	trdWriteback := flag.Bool("trd-writeback", false, "persist disk writes to --trd image")
+	trdAPI := flag.String("trd-api", "auto", trdAPIHelp)
+	trdTiming := flag.String("trd-timing", "instant", trdTimingHelp)
+	trdRun := flag.String("trd-run", "", "BASIC file to RUN from the disk instead of \"boot\"")
 	tapFlag := flag.String("tap", "", "Path to .tap tape file")
 	screenshotFlag := flag.String("screenshot", "", "Save screenshot to PNG")
 	framesFlag := flag.String("frames", "50", "Frame count")
@@ -148,12 +151,32 @@ func main() {
 		log.Fatal("SNA cannot preserve Scorpion extended banks; extended snapshot format not implemented")
 	}
 	if *trdFlag != "" {
-		disk, err := formats.LoadTRD(*trdFlag)
+		programSupplied := *snapshotFlag != "" || *runFlag != "" || len(loadFlags) > 0 || *demoFlag != ""
+		api, err := resolveTRDAPI(*trdAPI, programSupplied)
 		if err != nil {
-			log.Fatalf("TRD: %v", err)
+			log.Fatal(err)
 		}
-		disk.Writeback = *trdWriteback
-		formats.InstallTRDTraps(machine, disk, false)
+		honest, err := parseTRDTiming(*trdTiming)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if api == "sector" {
+			disk, err := formats.LoadTRD(*trdFlag)
+			if err != nil {
+				log.Fatalf("TRD: %v", err)
+			}
+			disk.Writeback = *trdWriteback
+			formats.InstallTRDTraps(machine, disk, false)
+		} else {
+			disk, err := formats.LoadDiskImage(*trdFlag)
+			if err != nil {
+				log.Fatalf("TRD: %v", err)
+			}
+			disk.Writeback = *trdWriteback
+			if err := startTRDOSDisk(machine, disk, programSupplied, *trdRun, honest, false); err != nil {
+				log.Fatalf("TR-DOS: %v", err)
+			}
+		}
 	}
 
 	// Load snapshot
