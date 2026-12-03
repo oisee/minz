@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,7 +36,6 @@ type invProbe struct {
 	consts []invHome // constants: no home (LocRemat)
 	insts  []*Inst   // the operation
 	result []Reg     // values the sink always reads
-	extraM []string  // extra module functions (callee) by name
 	callee *Func     // optional callee added to the module
 	branch *TermBrIf // optional: a branch instead of fallthrough
 	writes map[string]bool
@@ -136,10 +134,7 @@ func invBuild(p invProbe, ctx invContext, empty bool) (*Module, *Func, *AllocRes
 			locs[h.reg] = PhysLoc{Kind: LocRemat, Name: RematLocName}
 		}
 	}
-	var sink []Reg
-	for _, r := range p.result {
-		sink = append(sink, r)
-	}
+	sink := slices.Clone(p.result)
 	if ctx != ctxDead {
 		for _, h := range p.params {
 			sink = append(sink, h.reg)
@@ -340,12 +335,12 @@ func pbqpAssignmentCost(f *Func, ct CostTable, ar *AllocResult) int {
 }
 
 type invResult struct {
-	group, row   string
-	ctx          invContext
-	emit, charge int // eZ80 cycles; allocator units / allocUnitsPerCycle (x4 kept in charge4)
-	charge4      int
-	text         string
-	err          error
+	group, row string
+	ctx        invContext
+	emit       int // eZ80 cycles
+	charge4    int // allocator units (allocUnitsPerCycle per cycle)
+	text       string
+	err        error
 }
 
 func invRun(group, row string, p invProbe) []invResult {
@@ -599,7 +594,6 @@ func TestPriceInventory(t *testing.T) {
 	}
 	var lines []string
 	var texts strings.Builder
-	type agg struct{ emit, charge map[invContext]int }
 	for _, r := range invProbes() {
 		res := invRun(r.group, r.row, r.p)
 		e := map[invContext]string{}
@@ -616,7 +610,6 @@ func TestPriceInventory(t *testing.T) {
 		}
 		lines = append(lines, fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", r.group, r.row, e[ctxDead], e[ctxLive], e[ctxFull], c[ctxDead], c[ctxLive], c[ctxFull]))
 	}
-	sort.SliceStable(lines, func(i, j int) bool { return false })
 	head := "group\trow\temit_dead\temit_live\temit_full\tcharge_dead\tcharge_live\tcharge_full\n"
 	if err := os.WriteFile(out, []byte(head+strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
