@@ -144,6 +144,11 @@ type Options struct {
 	// DisableSmallInline keeps eZ80 calls to small multi-block leaves
 	// (mir2.InlineSmall); an internal differential-testing switch.
 	DisableSmallInline bool `json:",omitempty"`
+	// DisableInvariantHoist turns off HoistInvariantPure (loop-invariant
+	// arithmetic to the preheader). Measurements of HIR Grace's own
+	// invariant hoist set it, since the default MIR pass performs the same
+	// hoist when the operands die in the loop.
+	DisableInvariantHoist bool `json:",omitempty"`
 
 	disableEZ80AccPressure bool // measurement switch for the eZ80 accumulator-pressure default
 
@@ -503,6 +508,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	for name, v := range opt.FunctionVariants {
 		inlineStats.KeepCallers[name] = v.KeepCalls
 	}
+	// Reads of read-only scalar globals (Nanz `const`) are immediates; the
+	// storage stays only for a const whose address is taken.
+	mir2.FoldConstGlobals(m)
 	mir2.InlineSingleCallSites(m, functionPruneRoots(hm), inlineStats)
 	// eZ80: small acyclic leaves (min/max/clamp/abs, bounded lookups) cost
 	// more as a CALL than as code; pointer operations are fine in ADL. Before
@@ -616,6 +624,11 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		}
 		mir2.HoistDiamondCommon(f)
 		mir2.SinkIntoSingleUseSuccessor(f)
+		// Loop-invariant arithmetic whose operands die in the loop moves to
+		// the preheader (n*4 of a wait loop was recomputed every pass).
+		if !opt.DisableInvariantHoist {
+			mir2.HoistInvariantPure(f)
+		}
 		if !variantFor(opt, f.Name).BitTests {
 			mir2.PrepareShiftCarry(f)
 		}
@@ -1248,6 +1261,7 @@ func CompileHIRWithOptions(hm *hir.Module, opts Options) (string, error) {
 	}
 	// Lower HIR → MIR2.
 	m := hir.LowerModuleWithOptions(hm, hir.LowerOptions{DisableCountedLoops: opts.DisableCountedLoops})
+	mir2.FoldConstGlobals(m)
 
 	// Per-function optimisation passes.
 	for _, f := range m.Funcs {

@@ -55,6 +55,58 @@ func init() {
 	instructionTable = append(instructionTable, stackInstructions...)
 	instructionTable = append(instructionTable, bitInstructions...)
 	instructionTable = append(instructionTable, miscInstructions...)
+	instructionTable = append(instructionTable, indexCopyInstructions()...)
+}
+
+// indexCopyRegs are the register codes of the undocumented DDCB/FDCB forms
+// that also copy the result into a register: RL (IX+d),B = DD CB d 10. Code
+// 6 is the documented form without a copy.
+var indexCopyRegs = []struct {
+	name string
+	code byte
+}{{"B", 0}, {"C", 1}, {"D", 2}, {"E", 3}, {"H", 4}, {"L", 5}, {"A", 7}}
+
+// indexCopyInstructions lists the undocumented "copy to register" forms of
+// the indexed rotate/shift and RES/SET instructions (sjasmplus syntax):
+//
+//	RLC/RRC/RL/RR/SLA/SRA/SLL/SRL (IX+d),r   DD CB d (op|r)
+//	RES/SET b,(IX+d),r                       DD CB d (base|b<<3|r)
+//
+// and the same with IY (FD). r is B, C, D, E, H, L or A. Without these
+// patterns the shift forms were split by the multi-argument expansion into
+// two separate instructions.
+func indexCopyInstructions() []InstructionPattern {
+	shifts := []struct {
+		mnemonic string
+		op       byte
+	}{{"RLC", 0x00}, {"RRC", 0x08}, {"RL", 0x10}, {"RR", 0x18}, {"SLA", 0x20}, {"SRA", 0x28}, {"SLL", 0x30}, {"SRL", 0x38}}
+	idx := []struct {
+		reg    string
+		prefix byte
+	}{{"IX", 0xDD}, {"IY", 0xFD}}
+	var out []InstructionPattern
+	for _, sh := range shifts {
+		for _, ix := range idx {
+			for _, r := range indexCopyRegs {
+				out = append(out, InstructionPattern{Mnemonic: sh.mnemonic,
+					Operands:     []OperandPattern{{OpTypeIndIdx, ix.reg}, {OpTypeReg8, r.name}},
+					EncodingFunc: encodeCBIdx, Encoding: []byte{ix.prefix, sh.op | r.code}})
+			}
+		}
+	}
+	for _, bit := range []struct {
+		mnemonic string
+		base     byte
+	}{{"RES", 0x80}, {"SET", 0xC0}} {
+		for _, ix := range idx {
+			for _, r := range indexCopyRegs {
+				out = append(out, InstructionPattern{Mnemonic: bit.mnemonic,
+					Operands:     []OperandPattern{{OpTypeBit, ""}, {OpTypeIndIdx, ix.reg}, {OpTypeReg8, r.name}},
+					EncodingFunc: encodeBitIdx, Encoding: []byte{ix.prefix, bit.base, r.code}})
+			}
+		}
+	}
+	return out
 }
 
 // LD instruction patterns - comprehensive coverage
@@ -68,7 +120,7 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeReg8, "E"}}, Encoding: []byte{0x7B}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeReg8, "H"}}, Encoding: []byte{0x7C}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x7D}},
-	
+
 	// LD B, r
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "B"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x47}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "B"}, {OpTypeReg8, "B"}}, Encoding: []byte{0x40}},
@@ -77,8 +129,8 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "B"}, {OpTypeReg8, "E"}}, Encoding: []byte{0x43}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "B"}, {OpTypeReg8, "H"}}, Encoding: []byte{0x44}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "B"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x45}},
-	
-	// LD C, r  
+
+	// LD C, r
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "C"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x4F}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "C"}, {OpTypeReg8, "B"}}, Encoding: []byte{0x48}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "C"}, {OpTypeReg8, "C"}}, Encoding: []byte{0x49}},
@@ -86,7 +138,7 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "C"}, {OpTypeReg8, "E"}}, Encoding: []byte{0x4B}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "C"}, {OpTypeReg8, "H"}}, Encoding: []byte{0x4C}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "C"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x4D}},
-	
+
 	// LD D, r
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "D"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x57}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "D"}, {OpTypeReg8, "B"}}, Encoding: []byte{0x50}},
@@ -95,7 +147,7 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "D"}, {OpTypeReg8, "E"}}, Encoding: []byte{0x53}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "D"}, {OpTypeReg8, "H"}}, Encoding: []byte{0x54}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "D"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x55}},
-	
+
 	// LD E, r
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "E"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x5F}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "E"}, {OpTypeReg8, "B"}}, Encoding: []byte{0x58}},
@@ -104,7 +156,7 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "E"}, {OpTypeReg8, "E"}}, Encoding: []byte{0x5B}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "E"}, {OpTypeReg8, "H"}}, Encoding: []byte{0x5C}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "E"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x5D}},
-	
+
 	// LD H, r
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "H"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x67}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "H"}, {OpTypeReg8, "B"}}, Encoding: []byte{0x60}},
@@ -113,7 +165,7 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "H"}, {OpTypeReg8, "E"}}, Encoding: []byte{0x63}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "H"}, {OpTypeReg8, "H"}}, Encoding: []byte{0x64}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "H"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x65}},
-	
+
 	// LD L, r
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "L"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x6F}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "L"}, {OpTypeReg8, "B"}}, Encoding: []byte{0x68}},
@@ -122,7 +174,7 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "L"}, {OpTypeReg8, "E"}}, Encoding: []byte{0x6B}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "L"}, {OpTypeReg8, "H"}}, Encoding: []byte{0x6C}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "L"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x6D}},
-	
+
 	// ========== 8-bit immediate loads ==========
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeImm8, ""}}, EncodingFunc: encodeLD8Imm, Encoding: []byte{0x3E}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "B"}, {OpTypeImm8, ""}}, EncodingFunc: encodeLD8Imm, Encoding: []byte{0x06}},
@@ -131,7 +183,7 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "E"}, {OpTypeImm8, ""}}, EncodingFunc: encodeLD8Imm, Encoding: []byte{0x1E}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "H"}, {OpTypeImm8, ""}}, EncodingFunc: encodeLD8Imm, Encoding: []byte{0x26}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "L"}, {OpTypeImm8, ""}}, EncodingFunc: encodeLD8Imm, Encoding: []byte{0x2E}},
-	
+
 	// ========== (HL) operations ==========
 	// LD r, (HL)
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeIndReg, "(HL)"}}, Encoding: []byte{0x7E}},
@@ -141,7 +193,7 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "E"}, {OpTypeIndReg, "(HL)"}}, Encoding: []byte{0x5E}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "H"}, {OpTypeIndReg, "(HL)"}}, Encoding: []byte{0x66}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "L"}, {OpTypeIndReg, "(HL)"}}, Encoding: []byte{0x6E}},
-	
+
 	// LD (HL), r
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x77}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}, {OpTypeReg8, "B"}}, Encoding: []byte{0x70}},
@@ -150,16 +202,16 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}, {OpTypeReg8, "E"}}, Encoding: []byte{0x73}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}, {OpTypeReg8, "H"}}, Encoding: []byte{0x74}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x75}},
-	
+
 	// LD (HL), n
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}, {OpTypeImm8, ""}}, EncodingFunc: encodeLD8Imm, Encoding: []byte{0x36}},
-	
+
 	// ========== (BC), (DE) operations ==========
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeIndReg, "(BC)"}}, Encoding: []byte{0x0A}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeIndReg, "(DE)"}}, Encoding: []byte{0x1A}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndReg, "(BC)"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x02}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndReg, "(DE)"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x12}},
-	
+
 	// ========== Special register loads (ED prefix) ==========
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeReg8, "I"}}, Encoding: []byte{0xED, 0x57}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeReg8, "R"}}, Encoding: []byte{0xED, 0x5F}},
@@ -171,38 +223,38 @@ var ldInstructions = []InstructionPattern{
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeIndImm, ""}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0x3A}},
 	// LD (nn), A
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndImm, ""}, {OpTypeReg8, "A"}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0x32}},
-	
+
 	// ========== 16-bit immediate loads ==========
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "BC"}, {OpTypeImm16, ""}}, EncodingFunc: encodeLD16Imm, Encoding: []byte{0x01}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "DE"}, {OpTypeImm16, ""}}, EncodingFunc: encodeLD16Imm, Encoding: []byte{0x11}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "HL"}, {OpTypeImm16, ""}}, EncodingFunc: encodeLD16Imm, Encoding: []byte{0x21}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "SP"}, {OpTypeImm16, ""}}, EncodingFunc: encodeLD16Imm, Encoding: []byte{0x31}},
-	
+
 	// IX/IY immediate loads
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "IX"}, {OpTypeImm16, ""}}, EncodingFunc: encodeLD16Imm, Encoding: []byte{0xDD, 0x21}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "IY"}, {OpTypeImm16, ""}}, EncodingFunc: encodeLD16Imm, Encoding: []byte{0xFD, 0x21}},
-	
+
 	// ========== 16-bit memory operations ==========
 	// LD HL, (nn)
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "HL"}, {OpTypeIndImm, ""}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0x2A}},
 	// LD (nn), HL
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndImm, ""}, {OpTypeReg16, "HL"}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0x22}},
-	
+
 	// IX/IY memory operations
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "IX"}, {OpTypeIndImm, ""}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xDD, 0x2A}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndImm, ""}, {OpTypeReg16, "IX"}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xDD, 0x22}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "IY"}, {OpTypeIndImm, ""}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xFD, 0x2A}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndImm, ""}, {OpTypeReg16, "IY"}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xFD, 0x22}},
-	
+
 	// ED-prefixed 16-bit memory operations
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "BC"}, {OpTypeIndImm, ""}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xED, 0x4B}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "DE"}, {OpTypeIndImm, ""}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xED, 0x5B}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "SP"}, {OpTypeIndImm, ""}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xED, 0x7B}},
-	
+
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndImm, ""}, {OpTypeReg16, "BC"}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xED, 0x43}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndImm, ""}, {OpTypeReg16, "DE"}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xED, 0x53}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeIndImm, ""}, {OpTypeReg16, "SP"}}, EncodingFunc: encodeLDMemDirect, Encoding: []byte{0xED, 0x73}},
-	
+
 	// ========== Special 16-bit transfers ==========
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "SP"}, {OpTypeReg16, "HL"}}, Encoding: []byte{0xF9}},
 	{Mnemonic: "LD", Operands: []OperandPattern{{OpTypeReg16, "SP"}, {OpTypeReg16, "IX"}}, Encoding: []byte{0xDD, 0xF9}},
@@ -262,7 +314,7 @@ var jpInstructions = []InstructionPattern{
 	{Mnemonic: "JP", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}}, Encoding: []byte{0xE9}},
 	{Mnemonic: "JP", Operands: []OperandPattern{{OpTypeIndReg, "(IX)"}}, Encoding: []byte{0xDD, 0xE9}},
 	{Mnemonic: "JP", Operands: []OperandPattern{{OpTypeIndReg, "(IY)"}}, Encoding: []byte{0xFD, 0xE9}},
-	
+
 	// Conditional jumps
 	{Mnemonic: "JP", Operands: []OperandPattern{{OpTypeCondition, "NZ"}, {OpTypeImm16, ""}}, EncodingFunc: encodeJPImm, Encoding: []byte{0xC2}},
 	{Mnemonic: "JP", Operands: []OperandPattern{{OpTypeCondition, "Z"}, {OpTypeImm16, ""}}, EncodingFunc: encodeJPImm, Encoding: []byte{0xCA}},
@@ -272,19 +324,19 @@ var jpInstructions = []InstructionPattern{
 	{Mnemonic: "JP", Operands: []OperandPattern{{OpTypeCondition, "PE"}, {OpTypeImm16, ""}}, EncodingFunc: encodeJPImm, Encoding: []byte{0xEA}},
 	{Mnemonic: "JP", Operands: []OperandPattern{{OpTypeCondition, "P"}, {OpTypeImm16, ""}}, EncodingFunc: encodeJPImm, Encoding: []byte{0xF2}},
 	{Mnemonic: "JP", Operands: []OperandPattern{{OpTypeCondition, "M"}, {OpTypeImm16, ""}}, EncodingFunc: encodeJPImm, Encoding: []byte{0xFA}},
-	
+
 	// Relative jumps
 	{Mnemonic: "JR", Operands: []OperandPattern{{OpTypeRelative, ""}}, EncodingFunc: encodeJRRel, Encoding: []byte{0x18}},
 	{Mnemonic: "JR", Operands: []OperandPattern{{OpTypeCondition, "NZ"}, {OpTypeRelative, ""}}, EncodingFunc: encodeJRRel, Encoding: []byte{0x20}},
 	{Mnemonic: "JR", Operands: []OperandPattern{{OpTypeCondition, "Z"}, {OpTypeRelative, ""}}, EncodingFunc: encodeJRRel, Encoding: []byte{0x28}},
 	{Mnemonic: "JR", Operands: []OperandPattern{{OpTypeCondition, "NC"}, {OpTypeRelative, ""}}, EncodingFunc: encodeJRRel, Encoding: []byte{0x30}},
 	{Mnemonic: "JR", Operands: []OperandPattern{{OpTypeCondition, "C"}, {OpTypeRelative, ""}}, EncodingFunc: encodeJRRel, Encoding: []byte{0x38}},
-	
+
 	// DJNZ
 	{Mnemonic: "DJNZ", Operands: []OperandPattern{{OpTypeRelative, ""}}, EncodingFunc: encodeJRRel, Encoding: []byte{0x10}},
 
 	// JJ - Collapsible jump (collapses to nothing/JR/JP based on distance)
-	{Mnemonic: "JJ", Operands: []OperandPattern{{OpTypeImm16, ""}}, EncodingFunc: encodeJJ, Encoding: []byte{0x18, 0xC3}},  // JR/JP opcodes
+	{Mnemonic: "JJ", Operands: []OperandPattern{{OpTypeImm16, ""}}, EncodingFunc: encodeJJ, Encoding: []byte{0x18, 0xC3}}, // JR/JP opcodes
 	{Mnemonic: "JJ", Operands: []OperandPattern{{OpTypeCondition, "NZ"}, {OpTypeImm16, ""}}, EncodingFunc: encodeJJCond, Encoding: []byte{0x20, 0xC2}},
 	{Mnemonic: "JJ", Operands: []OperandPattern{{OpTypeCondition, "Z"}, {OpTypeImm16, ""}}, EncodingFunc: encodeJJCond, Encoding: []byte{0x28, 0xCA}},
 	{Mnemonic: "JJ", Operands: []OperandPattern{{OpTypeCondition, "NC"}, {OpTypeImm16, ""}}, EncodingFunc: encodeJJCond, Encoding: []byte{0x30, 0xD2}},
@@ -314,7 +366,7 @@ var jpInstructions = []InstructionPattern{
 	{Mnemonic: "CALL", Operands: []OperandPattern{{OpTypeCondition, "PE"}, {OpTypeImm16, ""}}, EncodingFunc: encodeCALL, Encoding: []byte{0xEC}},
 	{Mnemonic: "CALL", Operands: []OperandPattern{{OpTypeCondition, "P"}, {OpTypeImm16, ""}}, EncodingFunc: encodeCALL, Encoding: []byte{0xF4}},
 	{Mnemonic: "CALL", Operands: []OperandPattern{{OpTypeCondition, "M"}, {OpTypeImm16, ""}}, EncodingFunc: encodeCALL, Encoding: []byte{0xFC}},
-	
+
 	// RET instructions
 	{Mnemonic: "RET", Operands: []OperandPattern{}, Encoding: []byte{0xC9}},
 	{Mnemonic: "RET", Operands: []OperandPattern{{OpTypeCondition, "NZ"}}, Encoding: []byte{0xC0}},
@@ -327,10 +379,10 @@ var jpInstructions = []InstructionPattern{
 	{Mnemonic: "RET", Operands: []OperandPattern{{OpTypeCondition, "M"}}, Encoding: []byte{0xF8}},
 	{Mnemonic: "RETI", Operands: []OperandPattern{}, Encoding: []byte{0xED, 0x4D}},
 	{Mnemonic: "RETN", Operands: []OperandPattern{}, Encoding: []byte{0xED, 0x45}},
-	
+
 	// RST instructions - use custom encoding function to handle any number base
 	{Mnemonic: "RST", Operands: []OperandPattern{{OpTypeImm8, ""}}, EncodingFunc: encodeRST},
-	
+
 	// I/O instructions
 	{Mnemonic: "IN", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeIndImm, ""}}, EncodingFunc: encodeIN},
 	{Mnemonic: "IN", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeIndReg, "(C)"}}, Encoding: []byte{0xED, 0x78}},
@@ -672,7 +724,7 @@ func encodeJJ(a *Assembler, pattern *InstructionPattern, values []interface{}) (
 		}
 	}
 
-	jpOpcode := pattern.Encoding[1]  // 0xC3 for unconditional JP
+	jpOpcode := pattern.Encoding[1] // 0xC3 for unconditional JP
 
 	// Pass 1: Always use worst-case size (JP = 3 bytes) for label calculation
 	// Forward references return 0 in pass 1, so offset calculation would be wrong
@@ -687,7 +739,7 @@ func encodeJJ(a *Assembler, pattern *InstructionPattern, values []interface{}) (
 	currentPC := a.currentAddr + 2
 	offset := int(target) - int(currentPC)
 
-	jrOpcode := pattern.Encoding[0]  // 0x18 for unconditional JR
+	jrOpcode := pattern.Encoding[0] // 0x18 for unconditional JR
 
 	switch a.OptMode {
 	case OptSpeed:
@@ -728,7 +780,7 @@ func encodeJJCond(a *Assembler, pattern *InstructionPattern, values []interface{
 		}
 	}
 
-	jpOpcode := pattern.Encoding[1]  // Conditional JP opcode
+	jpOpcode := pattern.Encoding[1] // Conditional JP opcode
 
 	// Pass 1: Reserve 3 bytes for JP
 	if a.pass == 1 {
@@ -739,7 +791,7 @@ func encodeJJCond(a *Assembler, pattern *InstructionPattern, values []interface{
 	currentPC := a.currentAddr + 2
 	offset := target - currentPC
 
-	jrOpcode := pattern.Encoding[0]  // Conditional JR opcode
+	jrOpcode := pattern.Encoding[0] // Conditional JR opcode
 
 	switch a.OptMode {
 	case OptSpeed:
@@ -878,7 +930,7 @@ var arithmeticInstructions = []InstructionPattern{
 	{Mnemonic: "ADD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeReg8, "L"}}, Encoding: []byte{0x85}},
 	{Mnemonic: "ADD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeIndReg, "(HL)"}}, Encoding: []byte{0x86}},
 	{Mnemonic: "ADD", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeImm8, ""}}, EncodingFunc: encodeArithImm, Encoding: []byte{0xC6}},
-	
+
 	// ADC A, r
 	{Mnemonic: "ADC", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeReg8, "A"}}, Encoding: []byte{0x8F}},
 	{Mnemonic: "ADC", Operands: []OperandPattern{{OpTypeReg8, "A"}, {OpTypeReg8, "B"}}, Encoding: []byte{0x88}},
@@ -929,7 +981,7 @@ var arithmeticInstructions = []InstructionPattern{
 	{Mnemonic: "SUB", Operands: []OperandPattern{{OpTypeReg8, "L"}}, Encoding: []byte{0x95}},
 	{Mnemonic: "SUB", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}}, Encoding: []byte{0x96}},
 	{Mnemonic: "SUB", Operands: []OperandPattern{{OpTypeImm8, ""}}, EncodingFunc: encodeArithImm, Encoding: []byte{0xD6}},
-	
+
 	// INC/DEC
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeReg8, "A"}}, Encoding: []byte{0x3C}},
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeReg8, "B"}}, Encoding: []byte{0x04}},
@@ -939,7 +991,7 @@ var arithmeticInstructions = []InstructionPattern{
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeReg8, "H"}}, Encoding: []byte{0x24}},
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeReg8, "L"}}, Encoding: []byte{0x2C}},
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}}, Encoding: []byte{0x34}},
-	
+
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeReg8, "A"}}, Encoding: []byte{0x3D}},
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeReg8, "B"}}, Encoding: []byte{0x05}},
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeReg8, "C"}}, Encoding: []byte{0x0D}},
@@ -948,13 +1000,13 @@ var arithmeticInstructions = []InstructionPattern{
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeReg8, "H"}}, Encoding: []byte{0x25}},
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeReg8, "L"}}, Encoding: []byte{0x2D}},
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}}, Encoding: []byte{0x35}},
-	
+
 	// 16-bit INC/DEC
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeReg16, "BC"}}, Encoding: []byte{0x03}},
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeReg16, "DE"}}, Encoding: []byte{0x13}},
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeReg16, "HL"}}, Encoding: []byte{0x23}},
 	{Mnemonic: "INC", Operands: []OperandPattern{{OpTypeReg16, "SP"}}, Encoding: []byte{0x33}},
-	
+
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeReg16, "BC"}}, Encoding: []byte{0x0B}},
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeReg16, "DE"}}, Encoding: []byte{0x1B}},
 	{Mnemonic: "DEC", Operands: []OperandPattern{{OpTypeReg16, "HL"}}, Encoding: []byte{0x2B}},
@@ -984,7 +1036,7 @@ var stackInstructions = []InstructionPattern{
 	{Mnemonic: "PUSH", Operands: []OperandPattern{{OpTypeReg16, "HL"}}, Encoding: []byte{0xE5}},
 	{Mnemonic: "PUSH", Operands: []OperandPattern{{OpTypeReg16, "IX"}}, Encoding: []byte{0xDD, 0xE5}},
 	{Mnemonic: "PUSH", Operands: []OperandPattern{{OpTypeReg16, "IY"}}, Encoding: []byte{0xFD, 0xE5}},
-	
+
 	{Mnemonic: "POP", Operands: []OperandPattern{{OpTypeReg16, "AF"}}, Encoding: []byte{0xF1}},
 	{Mnemonic: "POP", Operands: []OperandPattern{{OpTypeReg16, "BC"}}, Encoding: []byte{0xC1}},
 	{Mnemonic: "POP", Operands: []OperandPattern{{OpTypeReg16, "DE"}}, Encoding: []byte{0xD1}},
@@ -1135,7 +1187,7 @@ var bitInstructions = []InstructionPattern{
 	{Mnemonic: "AND", Operands: []OperandPattern{{OpTypeReg8, "L"}}, Encoding: []byte{0xA5}},
 	{Mnemonic: "AND", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}}, Encoding: []byte{0xA6}},
 	{Mnemonic: "AND", Operands: []OperandPattern{{OpTypeImm8, ""}}, EncodingFunc: encodeArithImm, Encoding: []byte{0xE6}},
-	
+
 	// OR
 	{Mnemonic: "OR", Operands: []OperandPattern{{OpTypeReg8, "A"}}, Encoding: []byte{0xB7}},
 	{Mnemonic: "OR", Operands: []OperandPattern{{OpTypeReg8, "B"}}, Encoding: []byte{0xB0}},
@@ -1146,7 +1198,7 @@ var bitInstructions = []InstructionPattern{
 	{Mnemonic: "OR", Operands: []OperandPattern{{OpTypeReg8, "L"}}, Encoding: []byte{0xB5}},
 	{Mnemonic: "OR", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}}, Encoding: []byte{0xB6}},
 	{Mnemonic: "OR", Operands: []OperandPattern{{OpTypeImm8, ""}}, EncodingFunc: encodeArithImm, Encoding: []byte{0xF6}},
-	
+
 	// XOR
 	{Mnemonic: "XOR", Operands: []OperandPattern{{OpTypeReg8, "A"}}, Encoding: []byte{0xAF}},
 	{Mnemonic: "XOR", Operands: []OperandPattern{{OpTypeReg8, "B"}}, Encoding: []byte{0xA8}},
@@ -1157,7 +1209,7 @@ var bitInstructions = []InstructionPattern{
 	{Mnemonic: "XOR", Operands: []OperandPattern{{OpTypeReg8, "L"}}, Encoding: []byte{0xAD}},
 	{Mnemonic: "XOR", Operands: []OperandPattern{{OpTypeIndReg, "(HL)"}}, Encoding: []byte{0xAE}},
 	{Mnemonic: "XOR", Operands: []OperandPattern{{OpTypeImm8, ""}}, EncodingFunc: encodeArithImm, Encoding: []byte{0xEE}},
-	
+
 	// CP
 	{Mnemonic: "CP", Operands: []OperandPattern{{OpTypeReg8, "A"}}, Encoding: []byte{0xBF}},
 	{Mnemonic: "CP", Operands: []OperandPattern{{OpTypeReg8, "B"}}, Encoding: []byte{0xB8}},
@@ -1177,7 +1229,7 @@ var miscInstructions = []InstructionPattern{
 	{Mnemonic: "HALT", Operands: []OperandPattern{}, Encoding: []byte{0x76}},
 	{Mnemonic: "DI", Operands: []OperandPattern{}, Encoding: []byte{0xF3}},
 	{Mnemonic: "EI", Operands: []OperandPattern{}, Encoding: []byte{0xFB}},
-	
+
 	// Returns
 	{Mnemonic: "RET", Operands: []OperandPattern{}, Encoding: []byte{0xC9}},
 	{Mnemonic: "RET", Operands: []OperandPattern{{OpTypeCondition, "NZ"}}, Encoding: []byte{0xC0}},
@@ -1188,7 +1240,7 @@ var miscInstructions = []InstructionPattern{
 	{Mnemonic: "RET", Operands: []OperandPattern{{OpTypeCondition, "PE"}}, Encoding: []byte{0xE8}},
 	{Mnemonic: "RET", Operands: []OperandPattern{{OpTypeCondition, "P"}}, Encoding: []byte{0xF0}},
 	{Mnemonic: "RET", Operands: []OperandPattern{{OpTypeCondition, "M"}}, Encoding: []byte{0xF8}},
-	
+
 	// Calls
 	{Mnemonic: "CALL", Operands: []OperandPattern{{OpTypeImm16, ""}}, EncodingFunc: encodeCALL, Encoding: []byte{0xCD}},
 	{Mnemonic: "CALL", Operands: []OperandPattern{{OpTypeCondition, "NZ"}, {OpTypeImm16, ""}}, EncodingFunc: encodeCALL, Encoding: []byte{0xC4}},
@@ -1199,7 +1251,7 @@ var miscInstructions = []InstructionPattern{
 	{Mnemonic: "CALL", Operands: []OperandPattern{{OpTypeCondition, "PE"}, {OpTypeImm16, ""}}, EncodingFunc: encodeCALL, Encoding: []byte{0xEC}},
 	{Mnemonic: "CALL", Operands: []OperandPattern{{OpTypeCondition, "P"}, {OpTypeImm16, ""}}, EncodingFunc: encodeCALL, Encoding: []byte{0xF4}},
 	{Mnemonic: "CALL", Operands: []OperandPattern{{OpTypeCondition, "M"}, {OpTypeImm16, ""}}, EncodingFunc: encodeCALL, Encoding: []byte{0xFC}},
-	
+
 	// Exchanges
 	{Mnemonic: "EX", Operands: []OperandPattern{{OpTypeReg16, "DE"}, {OpTypeReg16, "HL"}}, Encoding: []byte{0xEB}},
 	{Mnemonic: "EX", Operands: []OperandPattern{{OpTypeReg16, "AF"}, {OpTypeReg16, "AF'"}}, Encoding: []byte{0x08}},
@@ -1207,13 +1259,13 @@ var miscInstructions = []InstructionPattern{
 	{Mnemonic: "EX", Operands: []OperandPattern{{OpTypeIndReg, "(SP)"}, {OpTypeReg16, "IX"}}, Encoding: []byte{0xDD, 0xE3}},
 	{Mnemonic: "EX", Operands: []OperandPattern{{OpTypeIndReg, "(SP)"}, {OpTypeReg16, "IY"}}, Encoding: []byte{0xFD, 0xE3}},
 	{Mnemonic: "EXX", Operands: []OperandPattern{}, Encoding: []byte{0xD9}},
-	
+
 	// Rotates
 	{Mnemonic: "RLCA", Operands: []OperandPattern{}, Encoding: []byte{0x07}},
 	{Mnemonic: "RLA", Operands: []OperandPattern{}, Encoding: []byte{0x17}},
 	{Mnemonic: "RRCA", Operands: []OperandPattern{}, Encoding: []byte{0x0F}},
 	{Mnemonic: "RRA", Operands: []OperandPattern{}, Encoding: []byte{0x1F}},
-	
+
 	// Misc
 	{Mnemonic: "DAA", Operands: []OperandPattern{}, Encoding: []byte{0x27}},
 	{Mnemonic: "CPL", Operands: []OperandPattern{}, Encoding: []byte{0x2F}},

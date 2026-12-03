@@ -688,7 +688,7 @@ func disasmDDFD(mem []byte, pc uint16, idx string) (string, int) {
 	case 0xCB:
 		// DD CB d op or FD CB d op - bit operations on (IX+d)/(IY+d)
 		if len(mem) >= 3 {
-			disp := int8(mem[1])
+			disp := int(int8(mem[1]))
 			bitOp := mem[2]
 			var dispS string
 			if disp >= 0 {
@@ -697,16 +697,25 @@ func disasmDDFD(mem []byte, pc uint16, idx string) (string, int) {
 				dispS = fmt.Sprintf("(%s-$%02X)", idx, -disp)
 			}
 			bit := (bitOp >> 3) & 0x07
+			// The low three bits name a register (6 = none). The
+			// undocumented forms with a register also copy the result
+			// there: DD CB d 14 is RL (IX+d),H (sjasmplus syntax, which mza
+			// assembles back to the same bytes). BIT only reads, so its
+			// register variants behave as the plain form and print as it.
+			copyReg := ""
+			if r := bitOp & 0x07; r != 6 {
+				copyReg = "," + []string{"B", "C", "D", "E", "H", "L", "", "A"}[r]
+			}
 			switch bitOp >> 6 {
 			case 0:
 				ops := []string{"RLC", "RRC", "RL", "RR", "SLA", "SRA", "SLL", "SRL"}
-				return fmt.Sprintf("%s %s", ops[bit], dispS), 4
+				return fmt.Sprintf("%s %s%s", ops[bit], dispS, copyReg), 4
 			case 1:
 				return fmt.Sprintf("BIT %d,%s", bit, dispS), 4
 			case 2:
-				return fmt.Sprintf("RES %d,%s", bit, dispS), 4
+				return fmt.Sprintf("RES %d,%s%s", bit, dispS, copyReg), 4
 			case 3:
-				return fmt.Sprintf("SET %d,%s", bit, dispS), 4
+				return fmt.Sprintf("SET %d,%s%s", bit, dispS, copyReg), 4
 			}
 		}
 	case 0xE1:

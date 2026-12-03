@@ -94,9 +94,9 @@
     "research/crystal-hir/export.cr": "a96d3c756cb0798120aad69427b13259f761908ea95c9cf8f6b58317249cc663",
     "research/crystal-hir/typed_export.cr": "d06f1a8e22dec408b7ada5b5482023cb69fbf32d49183bf8d344683b44b3655c"
   },
-  "reused_positive_sha256": "5f48692a8efd2f5214a7f8fc4a36a9367b4ae35b14ea560812061a348f108b10",
-  "reused_musical_sha256": "a5e8827f25310eb51d2a34a5fba0d13025e0edc67dd6ae0f0643d7fc52be2362",
-  "reused_arrangement_sha256": "13aa41af9fb52a5ffb153c2bd1d99092b7d175d00308d13f8042ade445f986e0",
+  "reused_positive_sha256": "7937408a747398a3f5d4d49f9f68df50aa2aa3df191e980bb612611b0226fd8f",
+  "reused_musical_sha256": "09cfa98464dea08c4782b7a9fc99e8b4e18d090cdd47e549183bfabcfef95189",
+  "reused_arrangement_sha256": "6acadb28b960c0463e82d595337fadb3e003be3fe788d9d2ae769c07b62bd518",
   "proofs": {
     "invalid": {
       "protocol": "autosiril-echo-invalid/v1",
@@ -285,9 +285,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -404,9 +404,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -523,9 +523,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -642,9 +642,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -761,9 +761,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -880,9 +880,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -999,9 +999,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -1118,9 +1118,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -1237,9 +1237,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -1356,9 +1356,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -1475,9 +1475,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -1594,9 +1594,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -1713,9 +1713,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -1868,9 +1868,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -2041,9 +2041,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -2214,9 +2214,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -2387,9 +2387,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -2560,9 +2560,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -2733,9 +2733,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -2906,9 +2906,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -3079,9 +3079,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -3127,7 +3127,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 176280,
+            "t_states": 176276,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -3252,9 +3252,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -3300,7 +3300,7 @@
             "ring_peak": 2,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 259125,
+            "t_states": 259117,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -3425,9 +3425,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -3473,7 +3473,7 @@
             "ring_peak": 2,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 260933,
+            "t_states": 260925,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -3598,9 +3598,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -3771,9 +3771,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -3819,7 +3819,7 @@
             "ring_peak": 2,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 261161,
+            "t_states": 261153,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -3944,9 +3944,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -3992,7 +3992,7 @@
             "ring_peak": 2,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 263828,
+            "t_states": 263820,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -4081,9 +4081,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -4200,9 +4200,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -4319,9 +4319,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -4438,9 +4438,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -4557,9 +4557,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -5444,9 +5444,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -5858,7 +5858,7 @@
             "ring_peak": 0,
             "sector_calls": 67,
             "stack_below_entry": 42,
-            "t_states": 8484526,
+            "t_states": 8484468,
             "wire_sha256": "8f706bdd115df428603c9fe0f514e7581652ac856e688c154720c8c4f0c5fccd"
           },
           {
@@ -6607,9 +6607,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -7092,9 +7092,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -7140,7 +7140,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 215032,
+            "t_states": 215024,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -7265,9 +7265,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -7313,7 +7313,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 215665,
+            "t_states": 215657,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -7438,9 +7438,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -7486,7 +7486,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 215698,
+            "t_states": 215690,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -7611,9 +7611,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -7659,7 +7659,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 216248,
+            "t_states": 216240,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -7784,9 +7784,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -7832,7 +7832,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 215897,
+            "t_states": 215889,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -7957,9 +7957,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -8005,7 +8005,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 216002,
+            "t_states": 215994,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -8130,9 +8130,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -8178,7 +8178,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 215765,
+            "t_states": 215757,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -8303,9 +8303,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -8351,7 +8351,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 216336,
+            "t_states": 216328,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -8476,9 +8476,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -8524,7 +8524,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 216582,
+            "t_states": 216574,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -8649,9 +8649,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -8697,7 +8697,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 216789,
+            "t_states": 216781,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -8822,9 +8822,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -8870,7 +8870,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 216909,
+            "t_states": 216901,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -8995,9 +8995,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -9043,7 +9043,7 @@
             "ring_peak": 2,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 266672,
+            "t_states": 266664,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -9168,9 +9168,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -9216,7 +9216,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 186312,
+            "t_states": 186308,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -9341,9 +9341,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -9389,7 +9389,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 186381,
+            "t_states": 186377,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -9514,9 +9514,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -9562,7 +9562,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 186665,
+            "t_states": 186661,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -9687,9 +9687,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -9735,7 +9735,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 189817,
+            "t_states": 189813,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -9860,9 +9860,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -9908,7 +9908,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 190584,
+            "t_states": 190580,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -10033,9 +10033,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -10081,7 +10081,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 196079,
+            "t_states": 196075,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -10206,9 +10206,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -10254,7 +10254,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 183652,
+            "t_states": 183648,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -10379,9 +10379,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -10427,7 +10427,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 228703,
+            "t_states": 228695,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -11500,9 +11500,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -12022,7 +12022,7 @@
             "ring_peak": 0,
             "sector_calls": 85,
             "stack_below_entry": 42,
-            "t_states": 26019119,
+            "t_states": 26016793,
             "wire_sha256": "00521349bd23263eff309cf5d90f8dd5a25ccdf32377ed32d7c59806d2e4e8f5"
           },
           {
@@ -13035,9 +13035,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -13527,7 +13527,7 @@
             "ring_peak": 0,
             "sector_calls": 80,
             "stack_below_entry": 42,
-            "t_states": 25526102,
+            "t_states": 25523862,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -13748,9 +13748,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -13844,7 +13844,7 @@
             "ring_peak": 0,
             "sector_calls": 14,
             "stack_below_entry": 42,
-            "t_states": 2654179,
+            "t_states": 2653919,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -13969,9 +13969,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -14017,7 +14017,7 @@
             "ring_peak": 1,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 248937,
+            "t_states": 248929,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -14142,9 +14142,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -14190,7 +14190,7 @@
             "ring_peak": 1,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 245562,
+            "t_states": 245554,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -14315,9 +14315,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -14363,7 +14363,7 @@
             "ring_peak": 1,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 245550,
+            "t_states": 245542,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -17740,9 +17740,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -19414,7 +19414,7 @@
             "ring_peak": 3,
             "sector_calls": 277,
             "stack_below_entry": 46,
-            "t_states": 156388429,
+            "t_states": 156376145,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -19503,9 +19503,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -19658,9 +19658,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -19706,7 +19706,7 @@
             "ring_peak": 2,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 259031,
+            "t_states": 259023,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -19831,9 +19831,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -20004,9 +20004,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -20141,9 +20141,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -20296,9 +20296,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -20344,7 +20344,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 216246,
+            "t_states": 216238,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -20469,9 +20469,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -20517,7 +20517,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 216373,
+            "t_states": 216365,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -20642,9 +20642,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -20690,7 +20690,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 217025,
+            "t_states": 217017,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -20815,9 +20815,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -20863,7 +20863,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 188428,
+            "t_states": 188424,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -20988,9 +20988,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -21036,7 +21036,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 218875,
+            "t_states": 218867,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -21161,9 +21161,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -21209,7 +21209,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 230914,
+            "t_states": 230906,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -21334,9 +21334,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -21382,7 +21382,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 228087,
+            "t_states": 228079,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -21433,9 +21433,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -21495,9 +21495,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -21557,9 +21557,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -21576,7 +21576,7 @@
         "scope": "initial actual Ruby musical matrix; full malformed/IO/CPM/CI pending"
       },
       "cpm": {
-        "binary_sha256": "d21d1b83c541512f5ecd58792a66d2489d3807fc5d8ad5128e60b8a640ffcc07",
+        "binary_sha256": "1efb27ef63cac26070563bafea4fc2cf0f577fa0e3933e2626eeec34b49d741e",
         "cases": [
           {
             "bdos_calls": {
@@ -23232,7 +23232,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 356845
+            "t_states": 356841
           },
           {
             "bdos_calls": {
@@ -23310,7 +23310,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 358653
+            "t_states": 358649
           },
           {
             "bdos_calls": {
@@ -23463,7 +23463,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 360863
+            "t_states": 360859
           },
           {
             "bdos_calls": {
@@ -23541,7 +23541,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 516468
+            "t_states": 516464
           },
           {
             "bdos_calls": {
@@ -23997,7 +23997,7 @@
             "physical_sha256": "a30ea62130dde2b2deabeb1779e809d36956a9c63f47c7c2597e85cec885dec1",
             "ring_peak": 0,
             "stack_below_entry": 26,
-            "t_states": 8165667
+            "t_states": 8165651
           },
           {
             "bdos_calls": {
@@ -24150,7 +24150,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 312752
+            "t_states": 312748
           },
           {
             "bdos_calls": {
@@ -24228,7 +24228,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 313385
+            "t_states": 313381
           },
           {
             "bdos_calls": {
@@ -24306,7 +24306,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 313418
+            "t_states": 313414
           },
           {
             "bdos_calls": {
@@ -24384,7 +24384,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 313968
+            "t_states": 313964
           },
           {
             "bdos_calls": {
@@ -24462,7 +24462,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 313617
+            "t_states": 313613
           },
           {
             "bdos_calls": {
@@ -24540,7 +24540,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 313722
+            "t_states": 313718
           },
           {
             "bdos_calls": {
@@ -24618,7 +24618,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 313485
+            "t_states": 313481
           },
           {
             "bdos_calls": {
@@ -24696,7 +24696,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 314056
+            "t_states": 314052
           },
           {
             "bdos_calls": {
@@ -24774,7 +24774,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 314302
+            "t_states": 314298
           },
           {
             "bdos_calls": {
@@ -24852,7 +24852,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 314509
+            "t_states": 314505
           },
           {
             "bdos_calls": {
@@ -24930,7 +24930,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 314629
+            "t_states": 314625
           },
           {
             "bdos_calls": {
@@ -25008,7 +25008,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 364035
+            "t_states": 364031
           },
           {
             "bdos_calls": {
@@ -25632,7 +25632,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 26,
-            "t_states": 515073
+            "t_states": 515069
           },
           {
             "bdos_calls": {
@@ -25713,7 +25713,7 @@
             "physical_sha256": "00521349bd23263eff309cf5d90f8dd5a25ccdf32377ed32d7c59806d2e4e8f5",
             "ring_peak": 0,
             "stack_below_entry": 34,
-            "t_states": 25386327
+            "t_states": 25384043
           },
           {
             "bdos_calls": {
@@ -25794,7 +25794,7 @@
             "physical_sha256": "c51bf05aedc0c5ee7e288483c079cf9c92f9959e156bba9d75b769d8cb9cd52b",
             "ring_peak": 0,
             "stack_below_entry": 34,
-            "t_states": 24837197
+            "t_states": 24834961
           },
           {
             "bdos_calls": {
@@ -25875,7 +25875,7 @@
             "physical_sha256": "ed01029b469addae1104d67c1cb668d2647f2e2d90ff08ae85d972d261353af8",
             "ring_peak": 0,
             "stack_below_entry": 34,
-            "t_states": 2666212
+            "t_states": 2665956
           },
           {
             "bdos_calls": {
@@ -25953,7 +25953,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 1,
             "stack_below_entry": 46,
-            "t_states": 346657
+            "t_states": 346653
           },
           {
             "bdos_calls": {
@@ -26031,7 +26031,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 1,
             "stack_below_entry": 46,
-            "t_states": 343282
+            "t_states": 343278
           },
           {
             "bdos_calls": {
@@ -26109,7 +26109,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 1,
             "stack_below_entry": 46,
-            "t_states": 343270
+            "t_states": 343266
           },
           {
             "bdos_calls": {
@@ -26190,7 +26190,7 @@
             "physical_sha256": "8425aa4e81817dd562c2d1f7e7da6c17737748768468490c5db2f7f50a3e8854",
             "ring_peak": 3,
             "stack_below_entry": 46,
-            "t_states": 153600056
+            "t_states": 153587776
           },
           {
             "bdos_calls": {
@@ -26343,7 +26343,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 356751
+            "t_states": 356747
           },
           {
             "bdos_calls": {
@@ -26646,7 +26646,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 313966
+            "t_states": 313962
           },
           {
             "bdos_calls": {
@@ -26724,7 +26724,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 314093
+            "t_states": 314089
           },
           {
             "bdos_calls": {
@@ -26802,7 +26802,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 314745
+            "t_states": 314741
           },
           {
             "bdos_calls": {
@@ -26958,7 +26958,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 316595
+            "t_states": 316591
           },
           {
             "bdos_calls": {
@@ -27036,7 +27036,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 328634
+            "t_states": 328630
           },
           {
             "bdos_calls": {
@@ -27114,7 +27114,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 0,
             "stack_below_entry": 24,
-            "t_states": 325807
+            "t_states": 325803
           },
           {
             "bdos_calls": {},
@@ -27297,8 +27297,8 @@
             "t_states": 1651
           }
         ],
-        "code_and_bootstrap_bytes": 10565,
-        "image_bytes": 13819,
+        "code_and_bootstrap_bytes": 10564,
+        "image_bytes": 13818,
         "loaded_globals_bytes": 2997,
         "matrix_sha256": "7c7d45218cb618e6a553c19cbd7d86f2e71540d9f8d2591afdc389e207b39e80",
         "protocol": "autosiril-echo-cpm-musical/v1",
@@ -27470,9 +27470,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -27565,9 +27565,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -27678,9 +27678,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -27809,9 +27809,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -27958,9 +27958,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -28125,9 +28125,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -28310,9 +28310,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -28364,7 +28364,7 @@
             "ring_peak": 2,
             "sector_calls": 7,
             "stack_below_entry": 46,
-            "t_states": 397370,
+            "t_states": 397342,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -28513,9 +28513,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -28573,7 +28573,7 @@
             "ring_peak": 2,
             "sector_calls": 8,
             "stack_below_entry": 46,
-            "t_states": 409900,
+            "t_states": 409872,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -28734,9 +28734,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -28800,7 +28800,7 @@
             "ring_peak": 2,
             "sector_calls": 9,
             "stack_below_entry": 46,
-            "t_states": 422211,
+            "t_states": 422183,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -28973,9 +28973,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -29045,7 +29045,7 @@
             "ring_peak": 2,
             "sector_calls": 10,
             "stack_below_entry": 46,
-            "t_states": 433660,
+            "t_states": 433632,
             "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
           },
           {
@@ -29230,9 +29230,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -29308,7 +29308,7 @@
             "ring_peak": 2,
             "sector_calls": 11,
             "stack_below_entry": 46,
-            "t_states": 446113,
+            "t_states": 446047,
             "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
           },
           {
@@ -29385,9 +29385,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -29486,9 +29486,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -29587,9 +29587,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -29700,9 +29700,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -29819,9 +29819,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -29926,9 +29926,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -30063,9 +30063,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -30218,9 +30218,9 @@
             "input_opens": 1,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -30337,9 +30337,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -30486,9 +30486,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -30534,7 +30534,7 @@
             "ring_peak": 0,
             "sector_calls": 6,
             "stack_below_entry": 42,
-            "t_states": 182476,
+            "t_states": 182472,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -30659,9 +30659,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -30707,7 +30707,7 @@
             "ring_peak": 2,
             "sector_calls": 6,
             "stack_below_entry": 46,
-            "t_states": 265431,
+            "t_states": 265423,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -30784,9 +30784,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -30885,9 +30885,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -30974,9 +30974,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -31057,9 +31057,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -31152,9 +31152,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -31253,9 +31253,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -31402,9 +31402,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -31743,9 +31743,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -32060,9 +32060,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -32138,7 +32138,7 @@
             "ring_peak": 2,
             "sector_calls": 11,
             "stack_below_entry": 46,
-            "t_states": 446040,
+            "t_states": 445974,
             "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
           },
           {
@@ -32263,9 +32263,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -32376,9 +32376,9 @@
             "input_opens": 0,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -32579,9 +32579,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -32657,7 +32657,7 @@
             "ring_peak": 2,
             "sector_calls": 11,
             "stack_below_entry": 46,
-            "t_states": 779750,
+            "t_states": 779684,
             "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
           },
           {
@@ -32866,9 +32866,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -32956,7 +32956,7 @@
             "ring_peak": 2,
             "sector_calls": 13,
             "stack_below_entry": 46,
-            "t_states": 829658,
+            "t_states": 829592,
             "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
           },
           {
@@ -33309,9 +33309,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -33471,7 +33471,7 @@
             "ring_peak": 2,
             "sector_calls": 25,
             "stack_below_entry": 46,
-            "t_states": 3824388,
+            "t_states": 3824322,
             "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
           },
           {
@@ -38372,9 +38372,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -40808,7 +40808,7 @@
             "ring_peak": 13,
             "sector_calls": 404,
             "stack_below_entry": 46,
-            "t_states": 305992666,
+            "t_states": 305979716,
             "wire_sha256": "2b115c050b50dfa0b3cececdc84dfb4144eaae6daa37c67600b2df9058093b25"
           },
           {
@@ -45649,9 +45649,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -48055,7 +48055,7 @@
             "ring_peak": 13,
             "sector_calls": 399,
             "stack_below_entry": 46,
-            "t_states": 305914721,
+            "t_states": 305901809,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -48672,9 +48672,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -48966,7 +48966,7 @@
             "ring_peak": 6,
             "sector_calls": 47,
             "stack_below_entry": 46,
-            "t_states": 7200843,
+            "t_states": 7200779,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -51683,9 +51683,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -53027,7 +53027,7 @@
             "ring_peak": 13,
             "sector_calls": 222,
             "stack_below_entry": 46,
-            "t_states": 154649879,
+            "t_states": 154643371,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -57880,9 +57880,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -60292,7 +60292,7 @@
             "ring_peak": 13,
             "sector_calls": 400,
             "stack_below_entry": 46,
-            "t_states": 305943996,
+            "t_states": 305931084,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -65157,9 +65157,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -67575,7 +67575,7 @@
             "ring_peak": 13,
             "sector_calls": 401,
             "stack_below_entry": 46,
-            "t_states": 305956526,
+            "t_states": 305943614,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -72452,9 +72452,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -74876,7 +74876,7 @@
             "ring_peak": 13,
             "sector_calls": 402,
             "stack_below_entry": 46,
-            "t_states": 305968837,
+            "t_states": 305955925,
             "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           },
           {
@@ -79765,9 +79765,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -82195,7 +82195,7 @@
             "ring_peak": 13,
             "sector_calls": 403,
             "stack_below_entry": 46,
-            "t_states": 305980286,
+            "t_states": 305967374,
             "wire_sha256": "2b115c050b50dfa0b3cececdc84dfb4144eaae6daa37c67600b2df9058093b25"
           },
           {
@@ -87096,9 +87096,9 @@
             "input_opens": 2,
             "native": {
               "bounce_bank_reserved_bytes": 16384,
-              "code_and_stub_bytes": 13070,
+              "code_and_stub_bytes": 13065,
               "external_fixed_reserved_bytes": 2048,
-              "image_bytes": 14291,
+              "image_bytes": 14286,
               "loaded_globals_bytes": 905,
               "static_spill_bytes": 316
             },
@@ -89532,7 +89532,7 @@
             "ring_peak": 13,
             "sector_calls": 404,
             "stack_below_entry": 46,
-            "t_states": 305992739,
+            "t_states": 305979789,
             "wire_sha256": "2b115c050b50dfa0b3cececdc84dfb4144eaae6daa37c67600b2df9058093b25"
           }
         ],
@@ -89540,7 +89540,7 @@
         "scope": "initial actual Ruby musical matrix; full malformed/IO/CPM/CI pending"
       },
       "cpm": {
-        "binary_sha256": "d21d1b83c541512f5ecd58792a66d2489d3807fc5d8ad5128e60b8a640ffcc07",
+        "binary_sha256": "1efb27ef63cac26070563bafea4fc2cf0f577fa0e3933e2626eeec34b49d741e",
         "cases": [
           {
             "bdos_calls": {
@@ -90068,7 +90068,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 622173
+            "t_states": 622149
           },
           {
             "bdos_calls": {
@@ -90149,7 +90149,7 @@
             "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 622624
+            "t_states": 622600
           },
           {
             "bdos_calls": {
@@ -90230,7 +90230,7 @@
             "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
             "ring_peak": 2,
             "stack_below_entry": 46,
-            "t_states": 622624
+            "t_states": 622600
           },
           {
             "bdos_calls": {
@@ -90464,7 +90464,7 @@
             "physical_sha256": "c784a74bba531e480e20731eeec5d132fed7f1790f898f2c0d8b5932aff5fd57",
             "ring_peak": 13,
             "stack_below_entry": 46,
-            "t_states": 130360465
+            "t_states": 130354993
           },
           {
             "bdos_calls": {
@@ -90545,7 +90545,7 @@
             "physical_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             "ring_peak": 5,
             "stack_below_entry": 46,
-            "t_states": 6315427
+            "t_states": 6315399
           },
           {
             "bdos_calls": {
@@ -90626,7 +90626,7 @@
             "physical_sha256": "7d923161cd1bde0b8a0048008bd3cafac306eb152f347e1ece615f875cfae9d5",
             "ring_peak": 13,
             "stack_below_entry": 46,
-            "t_states": 151493016
+            "t_states": 151486540
           },
           {
             "bdos_calls": {
@@ -90707,11 +90707,11 @@
             "physical_sha256": "fd7738e37b8b53c494351a069150e223541337632dd7ce4c68fdc829ccc16760",
             "ring_peak": 13,
             "stack_below_entry": 46,
-            "t_states": 301796548
+            "t_states": 301783640
           }
         ],
-        "code_and_bootstrap_bytes": 10565,
-        "image_bytes": 13819,
+        "code_and_bootstrap_bytes": 10564,
+        "image_bytes": 13818,
         "loaded_globals_bytes": 2997,
         "matrix_sha256": "cd5a31502251590bd20c59c2856d65f03b349ed1397dadcf2d00e6008d7f3989",
         "protocol": "autosiril-echo-cpm-musical/v1",
@@ -91040,9 +91040,9 @@
               "input_opens": 1,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13132,
+                "code_and_stub_bytes": 13127,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14358,
+                "image_bytes": 14353,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 320
               },
@@ -91148,9 +91148,9 @@
               "input_opens": 1,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13132,
+                "code_and_stub_bytes": 13127,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14358,
+                "image_bytes": 14353,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 320
               },
@@ -91256,9 +91256,9 @@
               "input_opens": 1,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13132,
+                "code_and_stub_bytes": 13127,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14358,
+                "image_bytes": 14353,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 320
               },
@@ -91364,9 +91364,9 @@
               "input_opens": 1,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13132,
+                "code_and_stub_bytes": 13127,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14358,
+                "image_bytes": 14353,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 320
               },
@@ -91580,9 +91580,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13150,
+                "code_and_stub_bytes": 13145,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14377,
+                "image_bytes": 14372,
                 "loaded_globals_bytes": 907,
                 "static_spill_bytes": 320
               },
@@ -91658,7 +91658,7 @@
               "ring_peak": 2,
               "sector_calls": 11,
               "stack_below_entry": 46,
-              "t_states": 448070,
+              "t_states": 448004,
               "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
             }
           ]
@@ -91742,9 +91742,9 @@
               "input_opens": 1,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13089,
+                "code_and_stub_bytes": 13084,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14311,
+                "image_bytes": 14306,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 316
               },
@@ -91850,9 +91850,9 @@
               "input_opens": 1,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13089,
+                "code_and_stub_bytes": 13084,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14311,
+                "image_bytes": 14306,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 316
               },
@@ -91958,9 +91958,9 @@
               "input_opens": 1,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13089,
+                "code_and_stub_bytes": 13084,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14311,
+                "image_bytes": 14306,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 316
               },
@@ -92102,9 +92102,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13133,
+                "code_and_stub_bytes": 13128,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14359,
+                "image_bytes": 14354,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 320
               },
@@ -92264,9 +92264,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13133,
+                "code_and_stub_bytes": 13128,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14359,
+                "image_bytes": 14354,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 320
               },
@@ -92426,9 +92426,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13133,
+                "code_and_stub_bytes": 13128,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14359,
+                "image_bytes": 14354,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 320
               },
@@ -92588,9 +92588,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13133,
+                "code_and_stub_bytes": 13128,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14359,
+                "image_bytes": 14354,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 320
               },
@@ -92822,9 +92822,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13151,
+                "code_and_stub_bytes": 13146,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14378,
+                "image_bytes": 14373,
                 "loaded_globals_bytes": 907,
                 "static_spill_bytes": 320
               },
@@ -92900,7 +92900,7 @@
               "ring_peak": 2,
               "sector_calls": 11,
               "stack_below_entry": 46,
-              "t_states": 448085,
+              "t_states": 448019,
               "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
             }
           ]
@@ -93020,9 +93020,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13090,
+                "code_and_stub_bytes": 13085,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14312,
+                "image_bytes": 14307,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 316
               },
@@ -93182,9 +93182,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13090,
+                "code_and_stub_bytes": 13085,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14312,
+                "image_bytes": 14307,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 316
               },
@@ -93344,9 +93344,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13090,
+                "code_and_stub_bytes": 13085,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14312,
+                "image_bytes": 14307,
                 "loaded_globals_bytes": 906,
                 "static_spill_bytes": 316
               },
@@ -93542,9 +93542,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13071,
+                "code_and_stub_bytes": 13066,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 14292,
+                "image_bytes": 14287,
                 "loaded_globals_bytes": 905,
                 "static_spill_bytes": 316
               },
@@ -93602,7 +93602,7 @@
               "ring_peak": 15,
               "sector_calls": 8,
               "stack_below_entry": 46,
-              "t_states": 1821396,
+              "t_states": 1821332,
               "wire_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
             }
           ]
@@ -93794,9 +93794,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13596,
+                "code_and_stub_bytes": 13591,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 15085,
+                "image_bytes": 15080,
                 "loaded_globals_bytes": 1165,
                 "static_spill_bytes": 324
               },
@@ -93872,7 +93872,7 @@
               "ring_peak": 2,
               "sector_calls": 11,
               "stack_below_entry": 46,
-              "t_states": 676583,
+              "t_states": 676517,
               "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
             },
             {
@@ -94261,9 +94261,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13596,
+                "code_and_stub_bytes": 13591,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 15085,
+                "image_bytes": 15080,
                 "loaded_globals_bytes": 1165,
                 "static_spill_bytes": 324
               },
@@ -94441,7 +94441,7 @@
               "ring_peak": 65,
               "sector_calls": 28,
               "stack_below_entry": 46,
-              "t_states": 29318573,
+              "t_states": 29317859,
               "wire_sha256": "f9d358c9456d6d4c9c65faffd8bfaa510fd458acfde2b032d0d87a7844de2757"
             }
           ]
@@ -94633,9 +94633,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13596,
+                "code_and_stub_bytes": 13591,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 15085,
+                "image_bytes": 15080,
                 "loaded_globals_bytes": 1165,
                 "static_spill_bytes": 324
               },
@@ -94711,7 +94711,7 @@
               "ring_peak": 2,
               "sector_calls": 11,
               "stack_below_entry": 46,
-              "t_states": 505757,
+              "t_states": 505691,
               "wire_sha256": "5e3bba9321c16b249d05d43dbfa2b2229d2d3b0d1f3b9f7dac968d0089953938"
             },
             {
@@ -95100,9 +95100,9 @@
               "input_opens": 2,
               "native": {
                 "bounce_bank_reserved_bytes": 16384,
-                "code_and_stub_bytes": 13596,
+                "code_and_stub_bytes": 13591,
                 "external_fixed_reserved_bytes": 2048,
-                "image_bytes": 15085,
+                "image_bytes": 15080,
                 "loaded_globals_bytes": 1165,
                 "static_spill_bytes": 324
               },
@@ -95280,7 +95280,7 @@
               "ring_peak": 65,
               "sector_calls": 28,
               "stack_below_entry": 46,
-              "t_states": 25683107,
+              "t_states": 25682393,
               "wire_sha256": "f9d358c9456d6d4c9c65faffd8bfaa510fd458acfde2b032d0d87a7844de2757"
             }
           ]
@@ -95685,7 +95685,7 @@
               "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
               "ring_peak": 2,
               "stack_below_entry": 46,
-              "t_states": 624805
+              "t_states": 624781
             }
           ]
         },
@@ -96417,7 +96417,7 @@
               "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
               "ring_peak": 2,
               "stack_below_entry": 46,
-              "t_states": 624820
+              "t_states": 624796
             }
           ]
         },
@@ -96833,7 +96833,7 @@
               "physical_sha256": "20d4c1f337e1f5438e04721fc888c4fc8e5b93ff3d1661b16c16b874b387043c",
               "ring_peak": 7,
               "stack_below_entry": 46,
-              "t_states": 931661
+              "t_states": 931633
             }
           ]
         },
@@ -96921,7 +96921,7 @@
               "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
               "ring_peak": 2,
               "stack_below_entry": 46,
-              "t_states": 1327445
+              "t_states": 1327421
             },
             {
               "bdos_calls": {
@@ -97002,7 +97002,7 @@
               "physical_sha256": "58d7554f0c4dc43b447dc0d0ead1376744719cfb61301f1ab2f65065953e70dd",
               "ring_peak": 65,
               "stack_below_entry": 46,
-              "t_states": 29701274
+              "t_states": 29700602
             }
           ]
         },
@@ -97090,7 +97090,7 @@
               "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
               "ring_peak": 2,
               "stack_below_entry": 46,
-              "t_states": 802937
+              "t_states": 802913
             },
             {
               "bdos_calls": {
@@ -97171,7 +97171,7 @@
               "physical_sha256": "58d7554f0c4dc43b447dc0d0ead1376744719cfb61301f1ab2f65065953e70dd",
               "ring_peak": 65,
               "stack_below_entry": 46,
-              "t_states": 25767464
+              "t_states": 25766792
             }
           ]
         },
@@ -97259,7 +97259,7 @@
               "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
               "ring_peak": 2,
               "stack_below_entry": 46,
-              "t_states": 622595
+              "t_states": 622571
             }
           ]
         },
@@ -97347,7 +97347,7 @@
               "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
               "ring_peak": 2,
               "stack_below_entry": 46,
-              "t_states": 622595
+              "t_states": 622571
             }
           ]
         },
@@ -97435,7 +97435,7 @@
               "physical_sha256": "f4a3f060d57137943783a01e8ee9ea8bb7e4cbedebf4351e4b2cc617b50a00f7",
               "ring_peak": 2,
               "stack_below_entry": 46,
-              "t_states": 622595
+              "t_states": 622571
             }
           ]
         }
