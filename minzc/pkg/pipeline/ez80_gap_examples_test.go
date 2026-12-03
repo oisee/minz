@@ -39,7 +39,7 @@ var gapExamples = []gapExample{
 	{"x6_guard_range_multiply", "9f3b", 4132, 3894, "A7 guard ranges -> narrow product"},
 	{"x7_step_loop_preamble", "d8fffbf8e6f1", 30358, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
 	{"x8_shared_wide_product", "971b0807", 8728, 0, "shared 16x16 products: window and low word from one multiply"},
-	{"x9_early_exit_bound", "75ce", 12803, 0, "early return folded into the loop bound (FoldEarlyExitIntoLoopBound, opt-in)"},
+	{"x9_early_exit_bound", "75ce", 12715, 0, "early return folded into the loop bound (FoldEarlyExitIntoLoopBound, opt-in)"},
 }
 
 // runGapExample compiles one example for the bare eZ80 shape and runs it

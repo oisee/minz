@@ -554,3 +554,9 @@ restructured +16.2k and `mul8x8` 2.18x slower). Measured weights still lose
 (+1.8 %), so part of the loss is that price; the rest is in operations
 whose cost depends on the result home (shifts, word add/sub into BC or
 IX) that the class costs price alike.
+
+Loop weight base 7 instead of 8 (`MZ_W39_LOOPBASE`), retried on top of
+(1) and (2): natural 2,057,539 → 2,047,627, restructured 1,564,312 →
+1,563,818, x9 12803 → 12715, benchmark and profile results unchanged; now
+the default for the eZ80. The early-exit bound fold still loses (natural,
+fold on: 2,071,626) and stays opt-in.
