@@ -1,5 +1,7 @@
 package mir2
 
+import "slices"
+
 // Widening multiplies for the eZ80 ADL target (W29; ADR 0054).
 //
 // The scene code of the first real ADL program multiplies 16-bit values by
@@ -242,6 +244,10 @@ func RecognizeADLWideMul(f *Func) int {
 				retired[o.ext] = true
 			}
 		}
+		// 16 x 16 single products (k >= 8) whose operands are registers:
+		// candidates for taking over a plain word multiply of the same
+		// operands (shareADLWordProducts).
+		var words []*Inst
 		for i, t := range b.Insts {
 			if retired[t] || t.Op != OpTrunc || width(t.Ty) != 16 || t.ClsHard || t.SrcTy == nil {
 				continue
@@ -279,6 +285,9 @@ func RecognizeADLWideMul(f *Func) int {
 				retired[s], retired[x] = true, true
 				retireOperand(a)
 				retireOperand(bb)
+				if a.width == 16 && bb.width == 16 && !a.konst && !bb.konst && k >= 8 {
+					words = append(words, t)
+				}
 				n++
 				continue
 			}
@@ -369,6 +378,7 @@ func RecognizeADLWideMul(f *Func) int {
 			retired[s], retired[t] = true, true
 			n++
 		}
+		n += shareADLWordProducts(f, b, words, retired, defs, uses)
 		// Whole products: a widening 16 x 8 multiply left over by the shapes
 		// above keeps its wide type and loses its extensions.
 		for i, x := range b.Insts {
@@ -411,6 +421,115 @@ func RecognizeADLWideMul(f *Func) int {
 			kept = append(kept, in)
 		}
 		b.Insts = kept
+	}
+	return n
+}
+
+// shareADLWordProducts gives a 16 x 16 window multiply `mul a, b {Shift k}`
+// (k >= 8) the low word of its product as a second result when the same
+// block also computes the wrapping word product of the same two values
+// (`mul x, y : u16/i16`, either operand order): bits 0..15 of the exact
+// product are the wrapping product whatever the operands' extensions, and
+// the window code computes them on the way (z80codegen_mlt_wide.go).
+// Operands are the same values when they are, or are word moves (bit
+// reinterpretations such as u16(v)) of, the same register, every register
+// on the way defined once. The plain multiply goes, with the moves that only
+// fed it; its result becomes the window multiply's ExtraRets[0]. The merged
+// instruction stands at the earlier of the two positions and reads the
+// operands that instruction read. It returns the number of products shared.
+func shareADLWordProducts(f *Func, b *Block, words []*Inst, retired map[*Inst]bool, defs, uses map[Reg]int) int {
+	if len(words) == 0 {
+		return 0
+	}
+	defInst := map[Reg]*Inst{}
+	width := map[Reg]int{}
+	for _, p := range f.Contract.Params {
+		if p.Ty != nil {
+			width[p.Reg] = p.Ty.Width()
+		}
+	}
+	for _, bb := range f.Blocks {
+		for _, p := range bb.Params {
+			if p.Ty != nil {
+				width[p.Dst] = p.Ty.Width()
+			}
+		}
+		for _, x := range bb.Insts {
+			if x.Dst != NoReg {
+				defInst[x.Dst] = x
+				if x.Ty != nil {
+					width[x.Dst] = x.Ty.Width()
+				}
+			}
+		}
+	}
+	root := func(r Reg) Reg {
+		for i := 0; i < 8; i++ {
+			d := defInst[r]
+			if d == nil || d.Op != OpMove || d.ClsHard || defs[r] != 1 || width[r] != 16 || d.Src[0] == NoReg || width[d.Src[0]] != 16 {
+				break
+			}
+			r = d.Src[0]
+		}
+		if defs[r] != 1 {
+			return NoReg
+		}
+		return r
+	}
+	pos := map[*Inst]int{}
+	for i, in := range b.Insts {
+		pos[in] = i
+	}
+	n := 0
+	for _, w := range words {
+		if retired[w] || len(w.ExtraRets) != 0 {
+			continue
+		}
+		wa, wb := root(w.Src[0]), root(w.Src[1])
+		if wa == NoReg || wb == NoReg || wa == wb {
+			continue
+		}
+		wi := pos[w]
+		for pi, p := range b.Insts {
+			if retired[p] || p == w || p.Op != OpMul || p.WideMul != nil || p.ClsHard || p.Volatile ||
+				p.Ty == nil || p.Ty.Width() != 16 || p.Dst == NoReg || defs[p.Dst] != 1 || len(p.ExtraRets) != 0 {
+				continue
+			}
+			pa, pb := root(p.Src[0]), root(p.Src[1])
+			same := pa == wa && pb == wb
+			if !same && !(pa == wb && pb == wa) {
+				continue
+			}
+			merged := *w
+			merged.ExtraRets = []Reg{p.Dst}
+			merged.ExtraRetTys = []Ty{p.Ty}
+			merged.ExtraRetClasses = []RegClass{p.Cls}
+			dead := p
+			if pi < wi {
+				// p's slot takes the merged instruction with p's operands
+				// (defined before it, same values), in w's order; nothing
+				// before w reads w's result (defined once).
+				if same {
+					merged.Src = p.Src
+				} else {
+					merged.Src = [2]Reg{p.Src[1], p.Src[0]}
+				}
+				dead = &Inst{Src: w.Src}
+				*p = merged
+				retired[w] = true
+			} else {
+				*w = merged
+				retired[p] = true
+			}
+			// Moves that fed only the multiply that went.
+			for _, r := range dead.Src {
+				if d := defInst[r]; d != nil && d.Op == OpMove && uses[r] == 1 && slices.Contains(b.Insts, d) && r != merged.Src[0] && r != merged.Src[1] {
+					retired[d] = true
+				}
+			}
+			n++
+			break
+		}
 	}
 	return n
 }
