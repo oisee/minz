@@ -21,6 +21,10 @@ sum wraps to 0 .. K-1. The shapes:
   - ext:   s = s*3 + arr[u16(b >> SH) + K] or arr[u16(b & M) + K], b a byte;
   - byte:  j: u8 = start; while j < bound { s = s*3 + tab[j] + tab[j + K] }
            (the u8 index wraps at 256; adjacent elements, index sharing).
+  - exitb: a helper whose loop leaves the function when its index passes a
+           constant, first thing in the body (the early-exit bound fold),
+           with near misses (a store before the test, another result after
+           the loop).
 
 Every statement's parameters get two value sets chosen by the generator (both
 keep every executed access in bounds); the oracle is a Python model of the
@@ -57,6 +61,7 @@ class Gen:
         s.tmul = s.r.randrange(1, 256, 2)
         s.tadd = s.r.randrange(256)
         s.locals = []          # (name, type) declared at the top
+        s.helpers = []         # (c_lines, nanz_lines) functions before f
 
     def param(s, values):
         name = f"p{len(s.params)}"
@@ -502,6 +507,102 @@ class Gen:
             return (s_ + 5) & 0xFFFF
         s.stmts.append((cs, ns, ev))
 
+    def exitb(s, r):
+        """A loop at the end of a helper whose first statement leaves the
+        function when the index passes a constant (mir2
+        FoldEarlyExitIntoLoopBound, MZ_W90_EXITBOUND=1):
+        c = st; while c <= en (or <) { if c > K (or >= K) { return t }; t = t*3 + arr[c & 31]; c += 1 }; return t
+        with signed or unsigned word or byte c, the exit test first or after a
+        pure statement, and near misses the fold must leave alone: a store
+        before the test, a different value returned after the loop."""
+        ty = r.choice(['u16', 'i16', 'u8', 'i8'])
+        signed = ty[0] == 'i'
+        w = 16 if ty.endswith('16') else 8
+        lo, hi = (-(1 << (w - 1)), (1 << (w - 1)) - 1) if signed else (0, (1 << w) - 1)
+        k = r.choice([lo + 1, hi - 1, 0, 1, 40, -3 if signed else 3, r.randint(lo + 1, hi - 1)])
+        k = max(lo + 1, min(hi - 1, k))
+        hop = r.choice(['<=', '<'])
+        xop = r.choice(['>', '>='])
+        variant = r.choice(['plain', 'plain', 'plain', 'pure', 'store', 'diffret', 'mixed' if signed else 'plain'])
+        uty = 'u16' if w == 16 else 'u8'
+        if variant == 'mixed':
+            # the exit test reads c's bits unsigned: k as an unsigned bound
+            k = r.choice([1, 3, 40, (1 << w) - 2, (1 << (w - 1)) + 5, r.randint(1, (1 << w) - 2)])
+        def near(x):
+            return max(lo, min(hi, x + r.randint(-8, 8)))
+        def pick():
+            c = r.random()
+            if c < 0.3:
+                return near(k)
+            if c < 0.5:
+                return r.randint(lo, hi)
+            return near(r.choice([lo, hi, 0, k - 30]))
+        sts, ens = [], []
+        for _ in range(SETS):
+            st = pick()
+            en = pick()
+            # at most MAXIT iterations
+            stop = en if variant == 'mixed' else min(en, k if xop == '>' else k - 1)
+            if stop - st > MAXIT:
+                st = stop - r.randint(0, MAXIT)
+            if variant == 'mixed' and en >= hi:
+                en = hi - 1
+            sts.append(st)
+            ens.append(en)
+        ps = s.param([x & 0xFFFF for x in sts])
+        pe = s.param([x & 0xFFFF for x in ens])
+        name = f"ex{len(s.helpers)}"
+        cty = {'u16': 'unsigned short', 'i16': 'short', 'u8': 'unsigned char', 'i8': 'signed char'}[ty]
+        nconv = {'u16': '{}', 'i16': 'i16({})', 'u8': 'u8({})', 'i8': 'i8(u8({}))'}[ty]
+        idx_c, idx_n = "arr[(unsigned char)c & 31]", "arr[u8(c) & 31]"
+        cl = [f"unsigned short {name}({cty} st, {cty} en, unsigned short t) {{", f"    {cty} c = st;", "    unsigned short q = 1;", "    sink = 0;",
+              f"    while (c {hop} en) {{"]
+        nl = [f"fun {name}(st: {ty}, en: {ty}, t: u16) -> u16 {{", "    var c: " + ty + " = st", "    var u: u16 = t", "    var q: u16 = 1", "    sink = 0",
+              f"    while c {hop} en {{"]
+        if variant == 'pure':
+            cl.append("        unsigned short z = (unsigned short)(t * 5);")
+            nl.append("        let z: u16 = u * 5")
+        if variant == 'store':
+            cl.append("        sink = (unsigned short)c;")
+            nl.append(f"        sink = u16({'i16(c)' if ty == 'i8' else 'c'})")
+        tc = f"({'unsigned short' if w == 16 else 'unsigned char'})c" if variant == 'mixed' else "c"
+        tn = f"{uty}(c)" if variant == 'mixed' else "c"
+        # diffret: the loop's end returns another loop value (q) than the exit (t)
+        cl += [f"        if ({tc} {xop} {k}) return t;", f"        t = (unsigned short)(t * 3 + {idx_c}{' + z' if variant == 'pure' else ''});",
+               "        q = (unsigned short)(q * 5 + 1);", "        c++;", "    }",
+               f"    return {'q' if variant == 'diffret' else 't'};", "}"]
+        nl += [f"        if {tn} {xop} {k} {{ return u }}", f"        u = u * 3 + u16({idx_n}){' + z' if variant == 'pure' else ''}",
+               "        q = q * 5 + 1", "        c = c + 1", "    }",
+               f"    return {'q' if variant == 'diffret' else 'u'}", "}"]
+        s.helpers.append((cl, nl))
+        s.stmts.append(([f"s = (unsigned short)(s * 7 + {name}(({cty}){ps}, ({cty}){pe}, s) + sink);"],
+                        [f"s = s * 7 + {name}({nconv.format(ps)}, {nconv.format(pe)}, s) + sink"], None))
+        stmt = len(s.stmts) - 1
+
+        def ev(s_, v, _n):
+            def val(x):
+                x &= (1 << w) - 1
+                return x - (1 << w) if signed and x >= 1 << (w - 1) else x
+            c, en, t = val(v[s.params.index(ps)]), val(v[s.params.index(pe)]), s_
+            out, q = None, 1
+            s.sink = 0
+            while (c <= en if hop == '<=' else c < en):
+                z = (t * 5) & 0xFFFF
+                if variant == 'store':
+                    s.sink = c & 0xFFFF
+                cx = c & ((1 << w) - 1) if variant == 'mixed' else c
+                if (cx > k if xop == '>' else cx >= k):
+                    out = t
+                    break
+                t = (t * 3 + s.a(c & 31) + (z if variant == 'pure' else 0)) & 0xFFFF
+                q = (q * 5 + 1) & 0xFFFF
+                c += 1
+            if out is None:
+                out = q if variant == 'diffret' else t
+            return (s_ * 7 + out + s.sink) & 0xFFFF
+        cs, ns, _ = s.stmts[stmt]
+        s.stmts[stmt] = (cs, ns, ev)
+
     def fresh(s, base):
         s.ntmp = getattr(s, 'ntmp', 0) + 1
         return f"{base}{s.ntmp}"
@@ -519,6 +620,9 @@ class Gen:
             s.gwalk(r2)
         if r2.random() < 0.3:
             s.srange(r2)
+        r3 = random.Random(f"exit-{s.seed}")
+        if r3.random() < 0.5:
+            s.exitb(r3)
         if not s.params:
             s.param([s.r.randrange(0x10000) for _ in range(SETS)])
 
@@ -526,6 +630,7 @@ class Gen:
         out = []
         for n in range(SETS):
             acc = 0
+            s.sink = 0
             for (_, _, ev) in s.stmts:
                 acc = ev(acc, s.vals[n], n)
             out.append(acc)
@@ -536,7 +641,9 @@ def render(g, lang, want):
     arr = ', '.join(str(arr_val(k, g.mul, g.add)) for k in range(N))
     tab = ', '.join(str(arr_val(k, g.tmul, g.tadd)) for k in range(256))
     if lang == 'c':
-        out = [f"unsigned char arr[{N}] = {{{arr}}};", f"unsigned char tab[256] = {{{tab}}};"]
+        out = [f"unsigned char arr[{N}] = {{{arr}}};", f"unsigned char tab[256] = {{{tab}}};", "unsigned short sink;"]
+        for (cl, _) in g.helpers:
+            out += cl
         sig = ', '.join(f"unsigned short {p}" for p in g.params)
         out.append(f"unsigned short f({sig}) {{")
         out.append("    unsigned short s = 0;")
@@ -548,7 +655,9 @@ def render(g, lang, want):
         for n in range(SETS):
             out.append(f"// assert f({', '.join(str(v) for v in g.vals[n])}) == {want[n]}")
         return '\n'.join(out) + '\n'
-    out = [f"global arr: [u8; {N}] = [{arr}]", f"global tab: [u8; 256] = [{tab}]"]
+    out = [f"global arr: [u8; {N}] = [{arr}]", f"global tab: [u8; 256] = [{tab}]", "global sink: u16 = 0"]
+    for (_, nl) in g.helpers:
+        out += nl
     sig = ', '.join(f"{p}: u16" for p in g.params)
     out.append(f"fun f({sig}) -> u16 {{")
     out.append("    var s: u16 = 0")
@@ -571,13 +680,14 @@ def run(cmd, timeout):
 
 
 FOLD = re.compile(r'\b(arr|tab)\+\d+')
+EXITB = re.compile(r'^\.\w+_eb_min:', re.M)
 
 
 def fuzz_one(seed, mz, timeout, outdir):
     g = Gen(seed)
     g.program()
     want = g.expected()
-    res = {'seed': seed, 'want': want, 'folds': 0}
+    res = {'seed': seed, 'want': want, 'folds': 0, 'exitb': 0}
     failures = []
     with tempfile.TemporaryDirectory(prefix='fuzz-nowrap-') as t:
         t = Path(t)
@@ -590,7 +700,9 @@ def fuzz_one(seed, mz, timeout, outdir):
                 rc, out = run([mz, str(path), '-b', 'ez80', '--asserts-force', 'ez80', '--assert-receipt', '-o', str(asm)] + prof, timeout)
                 ok = rc == 0 and f'executed={SETS} passed={SETS}' in out
                 if ok and asm.exists():
-                    res['folds'] += len(FOLD.findall(asm.read_text(errors='replace')))
+                    text = asm.read_text(errors='replace')
+                    res['folds'] += len(FOLD.findall(text))
+                    res['exitb'] += len(EXITB.findall(text))
                 if not ok:
                     err = next((l for l in out.splitlines() if 'rror' in l or 'got' in l), out.strip()[-200:])
                     failures.append({'lang': lang, 'profile': prof[0] if prof else 'default', 'error': err})
@@ -628,7 +740,8 @@ def main():
         if r['status'] != 'pass':
             print(f"seed {r['seed']}: {r['status']}: {r.get('failures')}")
     print(f"folded addresses (arr+K / tab+K) in passing products: {sum(r['folds'] for r in results)}, "
-          f"seeds with a fold: {sum(1 for r in results if r['folds'])}")
+          f"seeds with a fold: {sum(1 for r in results if r['folds'])}; "
+          f"early exits folded into a bound: {sum(r['exitb'] for r in results)}")
     print(f"Passing seeds: {by.get('pass', 0)}/{len(results)} (C and Nanz, default and --Osize each)")
     return 0 if by.get('pass', 0) == len(results) else 1
 

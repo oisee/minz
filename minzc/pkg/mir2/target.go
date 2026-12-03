@@ -110,6 +110,10 @@ const (
 	// redundant stores go and block-parameter stores move to the edges
 	// that change the value (sinkSpillStores, W83).
 	PolicySpillStoreSink
+	// PolicyEarlyExitBound: a loop's first-in-the-body constant exit test
+	// that leaves the function the same way as the bound folds into the
+	// bound (FoldEarlyExitIntoLoopBound, W90).
+	PolicyEarlyExitBound
 )
 
 // Applies reports whether the speed-profile policy p is enabled for the
@@ -296,7 +300,7 @@ var (
 		DataBytes: 0x0B0000 - 0x040000, // Agon RAM below the stack region
 		Features:  FeatMLT | FeatLEA | FeatPEA | FeatTST | FeatWide24,
 		costs:     ez80Costs,
-		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams | PolicyRotatedZeroTest | PolicyNarrowCarryWords | PolicyGuardedPointerWalks | PolicyRangeTestFold | PolicySpillStoreSink,
+		Policies:  PolicyLoopAwareAlloc | PolicyAccPressure | PolicySmallInline | PolicyInvariantParams | PolicyRotatedZeroTest | PolicyNarrowCarryWords | PolicyGuardedPointerWalks | PolicyRangeTestFold | PolicySpillStoreSink | PolicyEarlyExitBound,
 		// Stage B step 4: the PUSH/POP staging around MLT priced in eZ80
 		// cycles paid on the eZ80 benchmark and the large eZ80 benchmark
 		// program; memory homes, call saves and pair copies in eZ80 cycles
