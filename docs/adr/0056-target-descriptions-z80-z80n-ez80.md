@@ -345,3 +345,15 @@ types take the main+alternate pair paths. Steps, each eZ80 byte-identical:
   HIR→MIR lowering, widened words as MIR conversions, `pairs24()` as value
   queries, the target asked by `affinePointerProfitable`, the inliner and the
   splitter), and the allocator follow-up above.
+
+### Tooling: Next machine model (2026-12-03)
+
+`pkg/nextzx` and `mzx --model next` (headless) now render line by line and
+model the copper, sprites, the tilemap, layer order and blending, clip
+windows, Layer 2 scroll, esxDOS file calls against a host directory
+(`--sd`, `--sd-write`, `--sd-rate`) and selectable video timings
+(`--video`). The tests are self-consistency checks (programs assembled with
+`mza -t next`, compared with frames computed in the test). No reference
+emulator or Next documentation was used; hardware details taken from memory
+are marked `UNVERIFIED:` in the package sources and still need checking.
+zxnDMA, contention and line interrupts are not modelled.

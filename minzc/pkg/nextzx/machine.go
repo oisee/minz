@@ -1,3 +1,46 @@
+// Package nextzx is a headless, deterministic subset of the ZX Spectrum Next
+// for automated checks.
+//
+// Modelled:
+//   - the Z80N CPU (pkg/z80n), 1792 KB of RAM in 8 KB pages behind MMU0-7,
+//     the CPU speed register with the 28 MHz wait state;
+//   - video timing selectable per mode (timing.go: vga50 default with the
+//     128K geometry, vga50-48k, pentagon, hdmi50), one maskable interrupt
+//     at each frame start;
+//   - per-scanline rendering (raster.go): each 320x256 window row is drawn
+//     when the raster reaches it, so CPU or copper changes of registers,
+//     palettes and memory show from the next row on; resolution is one
+//     instruction / one row;
+//   - the copper ($60-$63, four start modes, WAIT/MOVE through the NextReg
+//     write path);
+//   - the ULA screen and border through the ULA palette, with its clip window;
+//   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp shown as the
+//     left pixel of each pair) with palette offset, scroll ($16/$17/$71),
+//     clip window and the palette priority bit;
+//   - sprites (sprites.go): 128 sprites, 8-bit and 4-bit patterns, ports
+//     $303B/$57/$5B, attributes 0-4, mirror/rotate, scale x1-x8, anchor and
+//     relative (composite and unified) sprites, over-border mode, clip
+//     window, priority order, a per-row sprite limit, status bits;
+//   - the tilemap (tilemap.go): 40x32 and 80x32, with or without attribute
+//     bytes, 512-tile and text modes, offsets, clip window, transparency;
+//   - layer order ($15: the six SLU orders and two blend modes), global
+//     transparency $14, fallback colour $4A, all eight palettes ($40-$44);
+//   - TurboSound Next (three AY chips through port $FFFD);
+//   - esxDOS file calls through RST $08 against a host directory
+//     (esxdos.go), with a modelled transfer rate;
+//   - .nex loading with Layer 2 / ULA loading screens and the file handle
+//     option (nex.go).
+//
+// Not modelled: zxnDMA, ULA contention, line interrupts, ULANext, LoRes
+// and Timex modes, the shadow ULA screen and the 128K/+3 paging ports,
+// Layer 2 write/read mapping through port $123B, flash attributes,
+// raster effects inside a row, copper instruction timing, sprite attribute
+// mirror NextRegs, NextZXOS beyond the file calls.
+//
+// No Next documentation is present in this repository, and nothing here was
+// checked against real hardware or a reference emulator. Behaviour written
+// from knowledge of the hardware is marked "UNVERIFIED:" in the comments of
+// each file, with the exact assumption, so it can be checked later.
 package nextzx
 
 import (
