@@ -50,6 +50,10 @@ const nextUsage = `mzx --model next: headless ZX Spectrum Next subset
   --wav FILE.wav          write the mixed TurboSound output (44.1 kHz stereo)
   --psg PREFIX            write PREFIX_chipN.psg for each AY that was written
   --stats                 print frame count, CPU speed, Layer 2 state, last PC
+  --until-halt            stop at HALT with interrupts disabled and print the T-states used
+                          (at the speed set by --speed or by the program)
+  --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
+  --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
 
 Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, Layer 2 (256x192x8,
 320x256x8, 640x256x4 left pixels), Layer 2 and ULA palettes, ULA screen,
@@ -75,6 +79,10 @@ func runNext(args []string) {
 	wav := fs.String("wav", "", "")
 	psg := fs.String("psg", "", "")
 	stats := fs.Bool("stats", false, "")
+	untilHalt := fs.Bool("until-halt", false, "")
+	speed := fs.Int("speed", 0, "")
+	var peeks multiFlag
+	fs.Var(&peeks, "peek", "")
 	fs.Parse(args)
 
 	m := nextzx.New()
@@ -136,6 +144,13 @@ func runNext(args []string) {
 		fs.Usage()
 		os.Exit(2)
 	}
+	m.SetNextReg(0x07, byte(*speed&3))
+	if *untilHalt {
+		t, ok := m.RunUntilHalt(*frames)
+		fmt.Printf("T-states %d (%s), speed x%d, %.3f ms\n", t, map[bool]string{true: "halted", false: "frame limit"}[ok],
+			m.Speed(), float64(t)/(3.5e3*float64(m.Speed())))
+		return
+	}
 	if *wav != "" {
 		m.KeepAudio(true)
 	}
@@ -174,6 +189,22 @@ func runNext(args []string) {
 				}
 			}
 		}
+	}
+	for _, pk := range peeks {
+		a, n, ok := strings.Cut(pk, ":")
+		if !ok {
+			log.Fatalf("--peek %q: want ADDR:LEN", pk)
+		}
+		_, addr := split("x@" + a)
+		ln, err := strconv.Atoi(n)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("%04X:", addr)
+		for i := 0; i < ln; i++ {
+			fmt.Printf(" %02X", m.Peek(uint16(addr+i)))
+		}
+		fmt.Println()
 	}
 	if *stats {
 		fmt.Printf("frames %d speed x%d layer2 %v mode %d bank %d PC %04X halted %v\n", m.Frames(), m.Speed(),

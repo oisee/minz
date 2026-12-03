@@ -166,3 +166,20 @@ func TestFrameInterruptIM1(t *testing.T) {
 		t.Fatalf("interrupts in 10 frames: %d", n)
 	}
 }
+
+func TestRunUntilHalt(t *testing.T) {
+	prog := []byte{0x06, 10, 0x10, 0xFE, 0xF3, 0x76} // LD B,10; DJNZ $; DI; HALT
+	for _, c := range []struct {
+		speed byte
+		want  int
+	}{{0, 7 + 9*13 + 8 + 4}, {3, 9 + 9*15 + 10 + 5}} {
+		m := New()
+		m.SetNextReg(0x07, c.speed)
+		m.Load(0x8000, prog)
+		m.CPU.SetPC(0x8000)
+		got, ok := m.RunUntilHalt(5)
+		if !ok || got != c.want {
+			t.Errorf("speed %d: %d T (halted %v), want %d", c.speed, got, ok, c.want)
+		}
+	}
+}

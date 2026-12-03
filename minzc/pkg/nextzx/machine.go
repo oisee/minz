@@ -231,6 +231,22 @@ func (m *Machine) RunFrame() {
 	m.frames++
 }
 
+// RunUntilHalt runs without interrupts until HALT with IFF1 = 0 (or the
+// frame budget is used) and returns the T-states spent; the speed must not
+// change on the way (the count is in CPU T-states at that speed).
+func (m *Machine) RunUntilHalt(maxFrames int) (int, bool) {
+	c := m.CPU
+	start := c.Tstates
+	limit := maxFrames * m.FrameT()
+	for c.Tstates-start < limit {
+		if c.Halted && c.IFF1 == 0 {
+			return c.Tstates - start - 4, true // the HALT itself
+		}
+		m.step()
+	}
+	return c.Tstates - start, false
+}
+
 func (m *Machine) step() {
 	c := m.CPU
 	if !c.Halted {
