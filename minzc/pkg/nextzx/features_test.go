@@ -585,3 +585,102 @@ func TestLoadNEXScreenAndHandle(t *testing.T) {
 		t.Fatal("LoRes screen accepted")
 	}
 }
+
+// TestULAShadowScreen: NextReg $69 bit 6 shows bank 7 (page 14) instead of
+// bank 5 (nextreg.txt $69: "Enable ULA shadow display (alias port 0x7FFD
+// bit 3)"); writes through the MMU to page 14 appear on the shadow screen.
+func TestULAShadowScreen(t *testing.T) {
+	m := New()
+	idle(m)
+	m.Poke(0x5800, 2<<3) // bank 5: paper red at cell (0,0)
+	m.SetNextReg(0x56, 14)
+	m.Poke(0xC000+0x1800, 4<<3) // bank 7: paper green at cell (0,0)
+	m.Poke(0xC000, 0x80)        // and its first pixel set (ink 0)
+	m.Render()
+	if got := fbAt(m, 32, 32); got != rgbOf(defaultULA[2]) {
+		t.Fatalf("bank 5 shown: %v", got)
+	}
+	m.SetNextReg(0x69, 0x40)
+	m.Render()
+	if got := fbAt(m, 32, 32); got != rgbOf(defaultULA[0]) {
+		t.Fatalf("shadow ink pixel: %v", got)
+	}
+	if got := fbAt(m, 33, 32); got != rgbOf(defaultULA[4]) {
+		t.Fatalf("shadow paper: %v", got)
+	}
+	m.SetNextReg(0x69, 0)
+	m.Render()
+	if got := fbAt(m, 33, 32); got != rgbOf(defaultULA[2]) {
+		t.Fatalf("back to bank 5: %v", got)
+	}
+}
+
+// TestPort7FFD: the 128K paging port on the Next (zxnext.vhd, port_7ffd and
+// the MMU process): bank bits to MMU6/7, MMU0/1 back to ROM, MMU2-5 kept,
+// bit 3 the shadow screen (reads back as $69 bit 6), bit 5 the lock that
+// NextReg $08 bit 7 clears; $1FFD and the DAC ports $xxF1/$xxF9 are not it.
+func TestPort7FFD(t *testing.T) {
+	m := New()
+	idle(m)
+	for i := 0; i < 8; i++ {
+		m.SetNextReg(0x50+byte(i), 20+byte(i))
+	}
+	m.out(0x7FFD, 0x03)
+	if got, want := m.slot, [8]byte{ROMPage, ROMPage, 22, 23, 24, 25, 6, 7}; got != want {
+		t.Fatalf("slots after $7FFD=3: %v", got)
+	}
+	if m.Regs[0x56] != 6 || m.Regs[0x50] != ROMPage {
+		t.Fatalf("MMU registers not updated: %d %d", m.Regs[0x56], m.Regs[0x50])
+	}
+	m.out(0x00FD, 0x01) // incomplete decode: A15 = 0, A1-0 = 01
+	if m.slot[6] != 2 {
+		t.Fatalf("$00FD not decoded as $7FFD: slot 6 = %d", m.slot[6])
+	}
+	m.out(0x1FFD, 0x05)
+	m.out(0x7FF1, 0x05)
+	m.out(0x7FF9, 0x05)
+	m.out(0xFFFD, 0x05)
+	if m.slot[6] != 2 {
+		t.Fatalf("a foreign port paged memory: slot 6 = %d", m.slot[6])
+	}
+
+	m.SetNextReg(0x52, 10)
+	m.Poke(0x5800, 2<<3)
+	m.SetNextReg(0x56, 14)
+	m.Poke(0xC000+0x1800, 4<<3)
+	m.out(0x7FFD, 0x08)
+	if m.slot[6] != 0 {
+		t.Fatalf("bank 0 not paged: slot 6 = %d", m.slot[6])
+	}
+	m.Render()
+	if got := fbAt(m, 33, 32); got != rgbOf(defaultULA[4]) {
+		t.Fatalf("shadow screen through $7FFD bit 3: %v", got)
+	}
+	m.sel = 0x69
+	if got := m.in(0x253B); got&0x40 == 0 {
+		t.Fatalf("$69 bit 6 does not read the shadow bit: %02X", got)
+	}
+	m.SetNextReg(0x69, 0)
+	m.Render()
+	if got := fbAt(m, 33, 32); got != rgbOf(defaultULA[2]) {
+		t.Fatalf("$69 did not clear the shadow bit: %v", got)
+	}
+
+	m.sel = 0x08
+	if m.in(0x253B)&0x80 == 0 {
+		t.Fatal("$08 bit 7 reads locked before the lock")
+	}
+	m.out(0x7FFD, 0x25) // bank 5 and lock
+	m.out(0x7FFD, 0x02)
+	if m.slot[6] != 10 {
+		t.Fatalf("locked port paged memory: slot 6 = %d", m.slot[6])
+	}
+	if m.in(0x253B)&0x80 != 0 {
+		t.Fatal("$08 bit 7 reads unlocked after the lock")
+	}
+	m.SetNextReg(0x08, 0x80)
+	m.out(0x7FFD, 0x02)
+	if m.slot[6] != 4 {
+		t.Fatalf("unlock through $08 bit 7: slot 6 = %d", m.slot[6])
+	}
+}

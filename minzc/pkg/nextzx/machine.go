@@ -37,8 +37,9 @@
 //     handle option (nex.go).
 //
 // Not modelled: zxnDMA, ULA contention, hardware IM2 and the interrupt
-// status registers, CTC and UART, ULANext, ULA+, LoRes and Timex modes, the
-// shadow ULA screen and the 128K/+3 paging ports, ULA scroll ($26/$27),
+// status registers, CTC and UART, ULANext, ULA+, LoRes and Timex modes,
+// the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
+// unified paging register $8E, ULA scroll ($26/$27),
 // flash attributes, raster effects inside a row, reading sprite attributes
 // or patterns back, NextZXOS beyond the file calls.
 //
@@ -117,6 +118,7 @@ type Machine struct {
 	intPending  bool // an interrupt pulse is active
 	intEnd      int  // CPU T-state at which the pulse ends
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
+	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -336,8 +338,34 @@ func (m *Machine) SetNextReg(r, v byte) {
 		} else {
 			m.l2Port &^= 2
 		}
+		m.p7ffd = m.p7ffd&^8 | v>>3&8 // zxnext.vhd: nr_69_we sets port_7ffd_reg(3)
+	case r == 0x08:
+		if v&0x80 != 0 {
+			m.p7ffd &^= 0x20 // nextreg.txt $08 bit 7: unlock port $7FFD
+		}
 	}
 	m.Regs[r] = v
+}
+
+// out7FFD is a write to the 128K paging port. zxnext.vhd decodes it as A15 = 0,
+// A1-0 = 01 (port_7ffd; on the +3 machine type A14 must be 1 as well, which is
+// not modelled), minus $1FFD and minus the low bytes $F1/$F9 that the
+// Specdrum/Covox DAC ports claim (port_fd_conflict_wr). Unless bit 5 has locked
+// the port, the write latches the value and remaps memory (the process under
+// "MMUs are set by nextreg and spectrum ports"): MMU0/1 go back to ROM, MMU6/7
+// to the two pages of bank bits 2-0, MMU2-5 stay. Bit 3 selects the shadow
+// screen and reads back as $69 bit 6. Bit 4 (ROM select) is latched only: the
+// model has one ROM image.
+func (m *Machine) out7FFD(v byte) {
+	if m.p7ffd&0x20 != 0 {
+		return
+	}
+	m.p7ffd = v
+	m.Regs[0x69] = m.Regs[0x69]&^0x40 | v<<3&0x40
+	m.slot[0], m.slot[1], m.slot[6], m.slot[7] = ROMPage, ROMPage, v&7*2, v&7*2+1
+	for _, s := range [4]int{0, 1, 6, 7} {
+		m.Regs[0x50+s] = m.slot[s]
+	}
 }
 
 // palSel maps NextReg $43 bits 6-4 to a palette: 0 ULA, 1 Layer 2, 2 sprites,
@@ -518,6 +546,8 @@ func (m *Machine) in(a uint16) byte {
 			return byte(l)
 		case 0x07: // bits 5-4: current speed, 1-0: programmed speed
 			return m.Regs[0x07]&3<<4 | m.Regs[0x07]&3
+		case 0x08: // bit 7 reads as "port $7FFD is not locked"
+			return m.Regs[0x08]&0x7F | (^m.p7ffd<<2)&0x80
 		}
 		return m.Regs[m.sel]
 	case a == 0x123B:
@@ -550,6 +580,8 @@ func (m *Machine) out(a uint16, v byte) {
 		m.spritePatWrite(v)
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
+	case a&0x8003 == 0x0001 && a&0xF000 != 0x1000 && a&0xF7 != 0xF1:
+		m.out7FFD(v)
 	case a&0xC002 == 0xC000: // $FFFD (ports.txt; AY clock 1.75 MHz per zxnext_top_issue5.vhd)
 		// Not modelled: the $08 bit 1 TurboSound enable and the L/R enable bits.
 		if v&0x9C == 0x9C {

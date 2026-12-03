@@ -116,6 +116,13 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 			return u
 		}
 		scr := &m.pages[10] // bank 5: the bitmap and attributes fit in page 10
+		if m.p7ffd&8 != 0 {
+			// The shadow screen, bank 7 (its first 8 KB, page 14): port $7FFD
+			// bit 3 or its alias NextReg $69 bit 6 (zxnext.vhd: port_7ffd_reg(3)
+			// drives i_ula_shadow_en; the ULA then reads vram_bank7_do, the copy
+			// of bank 7's first 8 KB that every CPU write to that bank updates).
+			scr = &m.pages[14]
+		}
 		addr := (sy&0xC0)<<5 | (sy&7)<<8 | (sy&0x38)<<2 | sx>>3
 		bit := scr[addr]>>(7-uint(sx&7))&1 != 0
 		at := scr[0x1800+(sy>>3)*32+sx>>3]
