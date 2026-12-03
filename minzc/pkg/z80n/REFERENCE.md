@@ -13,14 +13,19 @@ target description (`pkg/mir2/target.go`) all read it.
 - **W2**: wiki.specnext.dev, *Z80 Instruction Table*: T-states and flags for
   every Z80 and Z80N instruction. No encodings.
 - **W3**: table.specnext.dev: the opcode matrix (encodings only).
+- **C** (read 2026-12-03): the official FPGA core, gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA
+  commit b047011d (2025-11-06, GPL-3.0), `cores/zxnext/src/cpu/t80n_mcode.vhd`
+  (machine cycles and T-states per instruction) and `t80n.vhd` (the Z80N
+  operations and flag updates). Read only; nothing copied.
 - **V**: `docs/2026-01-02-266-Z80N_eZ80_Extended_Support_Vision.md`, the
   MinZ vision note from 2026-01. It is not a source; it is listed because
   it disagrees with W1 in places.
 
-No reference emulator was run. The work was limited to reading those three
-pages, so the T-states have not been checked against a second implementation
-(for example ZEsarUX, CSpect or the Next FPGA source). That check is still
-open.
+No reference emulator was run. The 2026-12-03 check against C confirms every
+encoding and T-state count in the table (M1 4 T, memory cycles 3 T, the extra
+T-state of an I/O cycle in JP (C) and OUTINB, the 5 T cycles of the block
+copies). It changed the flags of the LDIX group (Z2) and the PIXELDN wrap at
+the last line (Z10).
 
 ## Table (from W1; W2 and W3 agree unless noted below)
 
@@ -52,12 +57,12 @@ Flags are in the order S Z H P/V N C: `-` unchanged, `*` from the result,
 | PIXELAD | 2 | ED 94 | 8 | ------ | HL = ULA address of (x=E, y=D) |
 | SETAE | 2 | ED 95 | 8 | ------ | A = $80 >> (E&7) |
 | JP (C) | 2 | ED 98 | 13 | ?????? | PC = (PC & $C000) + IN(C)<<6 |
-| LDIX | 2 | ED A4 | 16 | ------ | if (HL)!=A: (DE)=(HL); DE++; HL++; BC-- |
+| LDIX | 2 | ED A4 | 16 | --0\*0- | if (HL)!=A: (DE)=(HL); DE++; HL++; BC-- |
 | LDWS | 2 | ED A5 | 14 | \*\*\*V0- | (DE)=(HL); INC L; INC D (flags of INC D) |
-| LDDX | 2 | ED AC | 16 | ------ | if (HL)!=A: (DE)=(HL); DE++; **HL--**; BC-- |
-| LDIRX | 2 | ED B4 | 21/16 | ------ | repeat LDIX while BC != 0 |
-| LDPIRX | 2 | ED B7 | 21/16 | ------ | t=((HL&$FFF8)+(E&7)); if t!=A: (DE)=t; DE++; BC--; repeat |
-| LDDRX | 2 | ED BC | 21/16 | ------ | repeat LDDX while BC != 0 |
+| LDDX | 2 | ED AC | 16 | --0\*0- | if (HL)!=A: (DE)=(HL); DE++; **HL--**; BC-- |
+| LDIRX | 2 | ED B4 | 21/16 | --0\*0- | repeat LDIX while BC != 0 |
+| LDPIRX | 2 | ED B7 | 21/16 | --0\*0- | t=((HL&$FFF8)+(E&7)); if t!=A: (DE)=t; DE++; BC--; repeat |
+| LDDRX | 2 | ED BC | 21/16 | --0\*0- | repeat LDDX while BC != 0 |
 
 Operand order quirks:
 - `PUSH nn` is the only Z80N instruction whose 16-bit operand is
@@ -72,8 +77,8 @@ Operand order quirks:
 
 | # | Point | Sources | MinZ (assembler / emulator / compiler) |
 |---|---|---|---|
-| Z1 | Carry after `ADD HL/DE/BC,A` | W1/W2 table: `?`. W1 2021 note (core 3.1.5): undefined, not preserved. W1 2025 note (core 3.02.x): "most probably always reset". | Emulator **resets C** (2025 note). The compiler treats C as clobbered and never reads it after `ADD rr,A`. All other flags are unchanged in every source. |
-| Z2 | Flags of LDIX/LDDX/LDIRX/LDDRX | W1/W2 table: no flags changed. W1 2025 note (core 3.02.x): like LDI/LDD/LDIR/LDDR. | Emulator follows the **table** (flags unchanged). The compiler does not emit these instructions. |
+| Z1 | Carry after `ADD HL/DE/BC,A` (C: assigns the carry from an unset bit 16 of a temporary, i.e. not a real carry) | W1/W2 table: `?`. W1 2021 note (core 3.1.5): undefined, not preserved. W1 2025 note (core 3.02.x): "most probably always reset". | Emulator **resets C** (2025 note). The compiler treats C as clobbered and never reads it after `ADD rr,A`. All other flags are unchanged in every source. |
+| Z2 | Flags of LDIX/LDDX/LDIRX/LDDRX/LDPIRX | W1/W2 table: no flags changed. W1 2025 note (core 3.02.x): like LDI/LDD/LDIR/LDDR. C: they share the LDI/LDD block-transfer microcode (`I_BT`). | Since 2026-12-03 both executors follow **C**: S, Z, C kept; H=0, N=0, P/V = (BC≠0) after the decrement; F3/F5 = bits 3/1 of A + the byte read (LDPIRX keeps F3/F5). `z80n.BlockFlags`. The compiler does not emit these instructions. |
 | Z3 | N after `TEST n` | W1/W2: N is `?`; W1 calls it "like AND". | Emulator uses the AND n flags exactly: S, Z, F5/F3 from the result, H=1, P/V=parity, N=0, C=0. The compiler reads only Z (and S) after `TEST`. |
 | Z4 | Flags of OUTINB, JP (C) | W1/W2: all `?`. | Emulator leaves F unchanged; the compiler does not emit these instructions. |
 | Z5 | JP (C) base PC | W1: `PC&$C000` uses the PC *after* the instruction; at ..FE/..FF of a 16K block the jump lands in the next block. | Emulator uses PC after the two opcode bytes. |
@@ -81,11 +86,13 @@ Operand order quirks:
 | Z7 | `MIRROR DE` | W1: existed on early cores, removed. | Not assembled, not decoded. |
 | Z8 | LDIX skip condition | V: "skip if 0". W1: skip when the byte equals **A**. | W1. |
 | Z9 | LDDX direction | V: "LDD, skip". W1 pseudo-code: DE **increments**, HL decrements. | W1. |
-| Z10 | PIXELDN, LDPIRX, BRLC pseudo-code precedence | W1 writes `HL&$F8FF+$20`, `HL&$FFF8+E&7`, `DE>>(16-B&15)` without parentheses. | Read as `(HL&$F8FF)+$20`, `(HL&$FFF8)+(E&7)`, `DE>>(16-(B&15))`, the only readings that give a pixel row step, an aligned 8-byte table, and a rotate. |
+| Z10 | PIXELDN, LDPIRX, BRLC pseudo-code precedence | W1 writes `HL&$F8FF+$20`, `HL&$FFF8+E&7`, `DE>>(16-B&15)` without parentheses. C computes PIXELDN as y+1 in 8 bits (y = H4-3:L7-5:H2-0) and keeps H7-5, so line 255 wraps to line 0 of the same 16 KB third ($5FFF -> $401F); W1's last case would give $601F. | Read as `(HL&$F8FF)+$20`, `(HL&$FFF8)+(E&7)`, `DE>>(16-(B&15))`. PIXELDN follows **C** since 2026-12-03 (identical to W1 for lines 0-254). |
 | Z11 | Cycle claims in V | V's speedup table compares with guessed Z80 counts ("Add A to HL ~11 cycles"). | Not used; the compiler's costs come from `table.go` and `pkg/z80timing`. |
 
-T-states: W1 and W2 agree on every entry. W3 has no timings. No
-disagreement on encodings between W1 and W3.
+T-states: W1, W2 and C agree on every entry. W3 has no timings. No
+disagreement on encodings between W1, W3 and C. Still open: the flags of
+LDWS (C runs an ADD of 1 to D through the ALU and the block-transfer flag
+path in the same cycle; W1 says "flags of INC D", which the executors keep).
 
 ## How the data is verified
 

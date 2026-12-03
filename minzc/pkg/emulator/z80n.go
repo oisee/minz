@@ -222,17 +222,12 @@ func (z *RemogattoZ80) stepZ80N(pc uint16) bool {
 		z.z80n.writeReg(m, b2, b3, z.cycles)
 	case 0x92: // NEXTREG reg,A
 		z.z80n.writeReg(m, b2, c.A, z.cycles)
-	case 0x93: // PIXELDN
-		hl := c.HL()
-		switch {
-		case hl&0x0700 != 0x0700:
-			hl += 0x100
-		case hl&0x00E0 != 0x00E0:
-			hl = hl&0xF8FF + 0x20
-		default:
-			hl = hl&0xF81F + 0x800
-		}
-		c.SetHL(hl)
+	case 0x93: // PIXELDN: y+1 within the 256-line ULA address space (official core t80n.vhd)
+		h, l := c.H, c.L
+		y := (h>>3&3)<<6 | (l>>5)<<3 | h&7
+		y++
+		c.H = h&0xE0 | (y>>6)<<3 | y&7
+		c.L = (y>>3&7)<<5 | l&0x1F
 	case 0x94: // PIXELAD
 		d, e := uint16(c.D), uint16(c.E)
 		c.SetHL(0x4000 + (d&0xC0)<<5 + (d&0x07)<<8 + (d&0x38)<<2 + e>>3)
@@ -253,6 +248,7 @@ func (z *RemogattoZ80) stepZ80N(pc uint16) bool {
 			c.SetHL(c.HL() - 1)
 		}
 		c.SetBC(c.BC() - 1)
+		c.F = z80n.BlockFlags(c.F, c.A+v, c.BC())
 		if in.TLast != 0 {
 			if c.BC() != 0 {
 				next = pc
@@ -283,6 +279,7 @@ func (z *RemogattoZ80) stepZ80N(pc uint16) bool {
 		}
 		c.SetDE(c.DE() + 1)
 		c.SetBC(c.BC() - 1)
+		c.F = z80n.BlockFlags(c.F, 0, c.BC())&^(z80.FLAG_3|z80.FLAG_5) | c.F&(z80.FLAG_3|z80.FLAG_5)
 		if c.BC() != 0 {
 			next = pc
 		} else {

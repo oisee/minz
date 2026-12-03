@@ -147,6 +147,45 @@ func TestZ80NStackPortsAndJumps(t *testing.T) {
 	}
 }
 
+// The LDIX group sets flags like LDI (official core t80n_mcode.vhd runs them
+// through the block-transfer path): S, Z, C kept, H = N = 0, P/V = BC != 0,
+// F3 / F5 = bits 3 / 1 of A + the byte read.
+func TestZ80NBlockCopyFlags(t *testing.T) {
+	for _, op := range []byte{0xA4, 0xAC} {
+		z := z80nCPU(0xED, op)
+		z.SetMemory(0x7000, 0x05)
+		z.cpu.SetHL(0x7000)
+		z.cpu.SetDE(0x7100)
+		z.cpu.SetBC(2)
+		z.cpu.A, z.cpu.F = 0x05, 0x52 // Z, H, N set: n = $0A (bits 3 and 1)
+		step(t, z, op, false)
+		if want := byte(0x40 | 0x08 | 0x20 | 0x04); z.cpu.F != want {
+			t.Errorf("ED %02X: F %02X want %02X", op, z.cpu.F, want)
+		}
+	}
+	// LDPIRX: P/V clear on the last iteration, F3/F5 kept.
+	z := z80nCPU(0xED, 0xB7)
+	z.cpu.SetBC(1)
+	z.cpu.A, z.cpu.F = 0x00, 0x3E
+	step(t, z, 0xB7, true)
+	if z.cpu.F != 0x28 {
+		t.Errorf("LDPIRX: F %02X want 28", z.cpu.F)
+	}
+}
+
+// PIXELDN steps y+1 inside the 256-line ULA address space: line 255 wraps to
+// line 0 of the same 16 KB third (official core t80n.vhd).
+func TestZ80NPixelDNWrap(t *testing.T) {
+	for _, c := range []struct{ in, want uint16 }{{0x4000, 0x4100}, {0x47E0, 0x4800}, {0x57FF, 0x581F}, {0x5FFF, 0x401F}} {
+		z := z80nCPU(0xED, 0x93)
+		z.cpu.SetHL(c.in)
+		step(t, z, 0x93, false)
+		if z.cpu.HL() != c.want {
+			t.Errorf("PIXELDN %04X: %04X want %04X", c.in, z.cpu.HL(), c.want)
+		}
+	}
+}
+
 func TestZ80NBlockCopies(t *testing.T) {
 	src := []byte{0x11, 0x00, 0x22, 0x00}
 	// LDIRX with A = 0: zero bytes are skipped, the destination keeps $EE.
@@ -161,7 +200,7 @@ func TestZ80NBlockCopies(t *testing.T) {
 		step(t, z, 0xB4, i == 3)
 	}
 	got := []byte{z.GetMemory(0x7100), z.GetMemory(0x7101), z.GetMemory(0x7102), z.GetMemory(0x7103)}
-	if string(got) != string([]byte{0x11, 0xEE, 0x22, 0xEE}) || z.cpu.BC() != 0 || z.cpu.HL() != 0x7004 || z.cpu.DE() != 0x7104 || z.cpu.F != 0xC5 || z.GetPC() != 0x6002 {
+	if string(got) != string([]byte{0x11, 0xEE, 0x22, 0xEE}) || z.cpu.BC() != 0 || z.cpu.HL() != 0x7004 || z.cpu.DE() != 0x7104 || z.cpu.F != 0xC1 || z.GetPC() != 0x6002 {
 		t.Fatalf("LDIRX: % X BC %04X HL %04X DE %04X F %02X PC %04X", got, z.cpu.BC(), z.cpu.HL(), z.cpu.DE(), z.cpu.F, z.GetPC())
 	}
 

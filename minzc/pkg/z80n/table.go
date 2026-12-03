@@ -59,7 +59,9 @@ type Instr struct {
 // Table is every Z80N instruction, in opcode order. Encodings and T-states:
 // wiki.specnext.dev "Extended Z80 instruction set" (read 2026-11-30), cross
 // checked against wiki.specnext.dev "Z80 Instruction Table" (T-states) and
-// table.specnext.dev (opcode matrix). See REFERENCE.md.
+// table.specnext.dev (opcode matrix), and on 2026-12-03 against the official
+// FPGA core's CPU microcode (t80n_mcode.vhd), which agrees on every encoding
+// and T-state count and sets the LDIX-group flags like LDI. See REFERENCE.md.
 var Table = []Instr{
 	{Mnemonic: "SWAPNIB", Opcode: 0x23, T: 8, Flags: "------", Note: "A = A[3:0]:A[7:4]"},
 	{Mnemonic: "MIRROR A", Opcode: 0x24, T: 8, Flags: "------", Note: "A = bit-reversed A"},
@@ -84,12 +86,12 @@ var Table = []Instr{
 	{Mnemonic: "PIXELAD", Opcode: 0x94, T: 8, Flags: "------", Note: "HL = ULA address of pixel (x=E, y=D)"},
 	{Mnemonic: "SETAE", Opcode: 0x95, T: 8, Flags: "------", Note: "A = $80 >> (E&7)"},
 	{Mnemonic: "JP (C)", Opcode: 0x98, T: 13, Flags: "??????", Note: "PC = (PC & $C000) + IN(C) << 6"},
-	{Mnemonic: "LDIX", Opcode: 0xA4, T: 16, Flags: "------", Note: "if (HL) != A: (DE) = (HL); DE++; HL++; BC--"},
+	{Mnemonic: "LDIX", Opcode: 0xA4, T: 16, Flags: "--0*0-", Note: "if (HL) != A: (DE) = (HL); DE++; HL++; BC--"},
 	{Mnemonic: "LDWS", Opcode: 0xA5, T: 14, Flags: "***V0-", Note: "(DE) = (HL); INC L; INC D"},
-	{Mnemonic: "LDDX", Opcode: 0xAC, T: 16, Flags: "------", Note: "if (HL) != A: (DE) = (HL); DE++; HL--; BC--"},
-	{Mnemonic: "LDIRX", Opcode: 0xB4, T: 21, TLast: 16, Flags: "------", Note: "repeat LDIX while BC != 0"},
-	{Mnemonic: "LDPIRX", Opcode: 0xB7, T: 21, TLast: 16, Flags: "------", Note: "t = (HL&$FFF8 | E&7); if t != A: (DE) = t; DE++; BC--; repeat while BC != 0"},
-	{Mnemonic: "LDDRX", Opcode: 0xBC, T: 21, TLast: 16, Flags: "------", Note: "repeat LDDX while BC != 0"},
+	{Mnemonic: "LDDX", Opcode: 0xAC, T: 16, Flags: "--0*0-", Note: "if (HL) != A: (DE) = (HL); DE++; HL--; BC--"},
+	{Mnemonic: "LDIRX", Opcode: 0xB4, T: 21, TLast: 16, Flags: "--0*0-", Note: "repeat LDIX while BC != 0"},
+	{Mnemonic: "LDPIRX", Opcode: 0xB7, T: 21, TLast: 16, Flags: "--0*0-", Note: "t = (HL&$FFF8 | E&7); if t != A: (DE) = t; DE++; BC--; repeat while BC != 0"},
+	{Mnemonic: "LDDRX", Opcode: 0xBC, T: 21, TLast: 16, Flags: "--0*0-", Note: "repeat LDDX while BC != 0"},
 }
 
 var byOpcode = func() map[byte]*Instr {
