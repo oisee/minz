@@ -28,6 +28,8 @@ type Machine struct {
 	AY *AYChip
 	// AY2 is the second TurboSound chip (nil unless EnableTurboSound was called)
 	AY2 *AYChip
+	// AY3 is the third chip (nil unless EnableTurboSoundN(3) was called)
+	AY3 *AYChip
 
 	// Covox DAC (nil if not enabled)
 	Covox *Covox
@@ -200,6 +202,25 @@ func (m *Machine) EnableTurboSound() error {
 	return nil
 }
 
+// EnableTurboSoundN fits n AY chips in all (1, 2 or 3). Three chips are
+// selected the ZX Spectrum Next way (see Ports.SetTurboSound3).
+func (m *Machine) EnableTurboSoundN(n int) error {
+	if n < 1 || n > 3 {
+		return fmt.Errorf("AY chips: %d (1, 2 or 3)", n)
+	}
+	if n == 1 {
+		return nil
+	}
+	if err := m.EnableTurboSound(); err != nil {
+		return err
+	}
+	if n == 3 && m.AY3 == nil {
+		m.AY3 = NewAYChip(false, float64(m.Mode.CPUClockHz)/2, BeeperSampleRate)
+		m.Ports.SetTurboSound3(m.AY3)
+	}
+	return nil
+}
+
 // RunFrame executes one complete frame (1/50th of a second).
 func (m *Machine) RunFrame() {
 	if m.paused {
@@ -263,6 +284,9 @@ func (m *Machine) RunFrame() {
 	if m.AY2 != nil {
 		m.AY2.EndFrame()
 	}
+	if m.AY3 != nil {
+		m.AY3.EndFrame()
+	}
 	if m.Covox != nil {
 		m.Covox.EndFrame()
 	}
@@ -323,6 +347,9 @@ func (m *Machine) RunFrameFast() {
 	}
 	if m.AY2 != nil {
 		m.AY2.EndFrame()
+	}
+	if m.AY3 != nil {
+		m.AY3.EndFrame()
 	}
 	if m.Covox != nil {
 		m.Covox.EndFrame()

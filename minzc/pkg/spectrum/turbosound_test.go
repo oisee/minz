@@ -114,3 +114,54 @@ func TestNoTurboSoundKeepsSingleAY(t *testing.T) {
 		t.Error("EnableTurboSound on a 48K must fail")
 	}
 }
+
+// Three chips, ZX Spectrum Next convention: $FF / $FE / $FD select chips 0 / 1 / 2.
+func TestTurboSound3NextSelection(t *testing.T) {
+	m, _ := NewPentagon128(nil, nil)
+	if err := m.EnableTurboSoundN(3); err != nil {
+		t.Fatal(err)
+	}
+	var code []byte
+	for i, sel := range []byte{0xFF, 0xFE, 0xFD} {
+		code = append(code, out(0xFFFD, sel)...)
+		code = append(code, out(0xFFFD, 0x00)...)
+		code = append(code, out(0xBFFD, byte(0x10+i))...)
+	}
+	// read back chip 2 R0 via $FFFD
+	code = append(code, out(0xFFFD, 0xFD)...)
+	code = append(code, out(0xFFFD, 0x00)...)
+	code = append(code, 0x01, 0xFD, 0xFF, 0xED, 0x78, 0x32, 0x00, 0x90, 0x76)
+	runCode(t, m, code)
+	for i, ay := range []*AYChip{m.AY, m.AY2, m.AY3} {
+		if g := ay.ReadRegister(0); g != byte(0x10+i) {
+			t.Errorf("chip %d R0 = %02X, want %02X", i, g, 0x10+i)
+		}
+	}
+	if g := m.Memory.Read(0x9000); g != 0x12 {
+		t.Errorf("read back chip 2: %02X, want 12", g)
+	}
+}
+
+// On a two-chip machine a selection of chip 2 ($FD) is ignored (chip 1 stays selected).
+func TestTurboSound2IgnoresChip2(t *testing.T) {
+	m, _ := NewPentagon128(nil, nil)
+	if err := m.EnableTurboSoundN(2); err != nil {
+		t.Fatal(err)
+	}
+	var code []byte
+	code = append(code, out(0xFFFD, 0xFE)...)
+	code = append(code, out(0xFFFD, 0xFD)...)
+	code = append(code, out(0xFFFD, 0x00)...)
+	code = append(code, out(0xBFFD, 0x33)...)
+	code = append(code, 0x76)
+	runCode(t, m, code)
+	if g := m.AY2.ReadRegister(0); g != 0x33 {
+		t.Errorf("chip 1 R0 = %02X, want 33", g)
+	}
+	if m.AY3 != nil {
+		t.Error("AY3 fitted on a two-chip machine")
+	}
+	if err := m.EnableTurboSoundN(4); err == nil {
+		t.Error("4 chips accepted")
+	}
+}

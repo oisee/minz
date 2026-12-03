@@ -57,6 +57,7 @@ func main() {
 	rzxFlag := flag.String("rzx", "", "Replay RZX recording file (overrides --frames)")
 	keyScriptFlag := flag.String("key-script", "", "Native keyboard-matrix transitions JSON (zero-based frames)")
 	turboSoundFlag := flag.Bool("turbosound", false, "Add a second AY (TurboSound: $FF/$FE on $FFFD select chip 0/1); 128k/pentagon")
+	ayChipsFlag := flag.Int("ay-chips", 0, "AY chips in all, 1-3 (3: ZX Spectrum Next TurboSound selection, $FD = chip 2); 128k/pentagon")
 	psgFlag := flag.String("psg", "", "Write PREFIX_chipN.psg: the AY register writes of each chip (recording starts on its first write)")
 	wavFlag := flag.String("wav", "", "Write the AY output (both chips mixed with --turbosound) as a 44.1 kHz stereo WAV")
 	flag.Parse()
@@ -119,10 +120,15 @@ func main() {
 			log.Fatalf("--turbosound: %v", err)
 		}
 	}
+	if *ayChipsFlag != 0 {
+		if err := machine.EnableTurboSoundN(*ayChipsFlag); err != nil {
+			log.Fatalf("--ay-chips: %v", err)
+		}
+	}
 	if (*psgFlag != "" || *wavFlag != "") && machine.AY == nil {
 		log.Fatal("--psg/--wav need a machine with an AY (128k, pentagon)")
 	}
-	chips := []*spectrum.AYChip{machine.AY, machine.AY2}
+	chips := []*spectrum.AYChip{machine.AY, machine.AY2, machine.AY3}
 	if *psgFlag != "" {
 		for _, ay := range chips {
 			if ay != nil {
