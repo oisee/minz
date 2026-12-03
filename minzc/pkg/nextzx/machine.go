@@ -1,16 +1,3 @@
-// Package nextzx is a headless subset of the ZX Spectrum Next for automated
-// checks: the Z80N CPU (pkg/z80n), 2 MB of RAM in 8 KB pages behind the
-// MMU0-7 slots, the CPU speed register with the 28 MHz wait state, Layer 2
-// (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp) with its palettes and
-// double buffering, the ULA screen underneath, and TurboSound Next (three AY
-// chips through port $FFFD). Frames are 50 Hz with one maskable interrupt at
-// the start of each frame.
-//
-// Not modelled (yet): sprites, tilemap, copper, zxnDMA, ULA contention,
-// NextZXOS/esxDOS, the 128K/+3 paging ports, line interrupts, Layer 2 clip
-// windows and scrolling, per-scanline timing (a frame is rendered at its end).
-// The frame length is the 128K one (70908 T at 3.5 MHz) times the speed
-// multiplier; the real Next video timing differs by mode (HDMI/VGA, 50/60 Hz).
 package nextzx
 
 import (
@@ -22,7 +9,6 @@ import (
 const (
 	PageSize    = 0x2000
 	NumPages    = 224 // 1792 KB of RAM (a 2 MB Next minus the 256 KB the firmware keeps)
-	FrameT35    = 70908
 	ScreenW     = 320
 	ScreenH     = 256
 	SampleRate  = 44100
@@ -42,7 +28,7 @@ type Machine struct {
 	sel     byte      // port $243B
 	l2Port  byte      // port $123B
 	border  byte
-	palette [8][256]uint16 // 9-bit colours: ULA, L2, sprites, tilemap x first/second
+	palette [8][256]uint16 // 9-bit colours (bit 15: Layer 2 priority): ULA, L2, sprites, tilemap x first/second
 	palIdx  byte
 	pal44   bool // first byte of a $44 pair written
 	pal44v  byte
@@ -58,12 +44,27 @@ type Machine struct {
 	keepAudio bool
 	Trace     func(pc uint16) // optional per-instruction hook
 	NextReg   func(reg, v byte, frame uint64, t int)
+
+	timing   VideoTiming
+	frameSpd int // speed multiplier latched at the frame start
+	rowNext  int // next window row to render in this frame
+	cop      copperState
+	spr      spriteState
+	clip     [4][4]byte // x1, x2, y1, y2 of Layer 2, sprites, ULA, tilemap
+	clipIdx  [4]int
+	fs       *fileSys
+
+	rowSpr, rowL2, rowTile [ScreenW]pix
+
+	// SpriteLineLimit is the number of sprites drawn on one row (see sprites.go).
+	SpriteLineLimit int
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
 // off, default palettes.
 func New() *Machine {
-	m := &Machine{fb: make([]byte, ScreenW*ScreenH*4)}
+	m := &Machine{fb: make([]byte, ScreenW*ScreenH*4), timing: Timings[DefaultTiming],
+		SpriteLineLimit: DefaultSpriteLineLimit}
 	for i := range m.rom {
 		m.rom[i] = 0xFF
 	}
@@ -74,9 +75,19 @@ func New() *Machine {
 	m.Regs[0x12] = 8
 	m.Regs[0x13] = 11
 	m.Regs[0x14] = transparent
+	m.Regs[0x4B] = transparent
+	m.Regs[0x4C] = 0x0F
+	m.Regs[0x6E] = 0x6C
+	m.Regs[0x6F] = 0x0C
+	m.clip = [4][4]byte{{0, 255, 0, 191}, {0, 255, 0, 191}, {0, 255, 0, 191}, {0, 159, 0, 255}}
 	for p := 0; p < 8; p++ {
 		for i := 0; i < 256; i++ {
 			m.palette[p][i] = defaultColour(byte(i))
+		}
+	}
+	for _, p := range []int{0, 4} {
+		for i := 0; i < 32; i++ {
+			m.palette[p][i] = defaultULA[i&15]
 		}
 	}
 	for i := range m.AY {
@@ -84,7 +95,7 @@ func New() *Machine {
 	}
 	m.CPU = z80.NewZ80(&mem{m}, &ports{m})
 	m.CPU.Reset()
-	m.frameT = m.FrameT()
+	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	return m
 }
 
@@ -103,8 +114,8 @@ func (m *Machine) LoadROM(data []byte) { copy(m.rom[:], data) }
 // Speed returns the CPU speed multiplier (1, 2, 4, 8 for 3.5/7/14/28 MHz).
 func (m *Machine) Speed() int { return 1 << (m.Regs[0x07] & 3) }
 
-// FrameT is the frame length in CPU T-states at the current speed.
-func (m *Machine) FrameT() int { return FrameT35 * m.Speed() }
+// FrameT is the frame length in CPU T-states at the current speed and timing.
+func (m *Machine) FrameT() int { return m.frameBaseT() * m.Speed() }
 
 // Frames returns the number of frames run.
 func (m *Machine) Frames() uint64 { return m.frames }
@@ -184,9 +195,25 @@ func (m *Machine) SetNextReg(r, v byte) {
 			m.pal44, m.pal44v = true, v
 			break
 		}
-		m.palette[m.palSel()][m.palIdx] = uint16(m.pal44v)<<1 | uint16(v&1)
+		c := uint16(m.pal44v)<<1 | uint16(v&1)
+		if sel := m.palSel(); v&0x80 != 0 && sel&3 == 1 { // UNVERIFIED: bit 7 of the second byte = Layer 2 priority
+			c |= prioBit
+		}
+		m.palette[m.palSel()][m.palIdx] = c
 		m.pal44 = false
 		m.palInc()
+	case r >= 0x18 && r <= 0x1B: // clip windows: x1, x2, y1, y2 in turn
+		w := int(r - 0x18)
+		m.clip[w][m.clipIdx[w]] = v
+		m.clipIdx[w] = (m.clipIdx[w] + 1) & 3
+	case r == 0x1C: // bits 0-3 reset the Layer 2 / sprite / ULA / tilemap clip index
+		for w := 0; w < 4; w++ {
+			if v>>w&1 != 0 {
+				m.clipIdx[w] = 0
+			}
+		}
+	case r >= 0x60 && r <= 0x63:
+		m.copperWrite(r, v)
 	case r == 0x69:
 		if v&0x80 != 0 {
 			m.l2Port |= 2
@@ -213,20 +240,24 @@ func (m *Machine) palInc() {
 // Palette returns the 9-bit colour of entry i of palette p (see palSel).
 func (m *Machine) Palette(p int, i byte) uint16 { return m.palette[p][i] }
 
-// RunFrame runs one 50 Hz frame: interrupt, instructions to the frame end,
-// then video and sound for the frame.
+// RunFrame runs one frame: the interrupt, then instructions to the frame
+// end with the video rendered row by row as the raster reaches each row and
+// the copper running alongside (raster.go), then the frame's sound.
 func (m *Machine) RunFrame() {
 	c := m.CPU
 	c.Interrupt()
+	m.beginFrame()
 	for c.Tstates < m.frameT {
+		m.catchUp(c.Tstates / m.frameSpd)
 		if m.Trace != nil {
 			m.Trace(c.PC())
 		}
 		m.step()
 	}
+	m.finishFrame()
 	c.Tstates -= m.frameT
-	m.frameT = m.FrameT() // a speed change takes effect at the next frame
-	m.render()
+	// a speed or timing change takes effect at the next frame
+	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	m.sound()
 	m.frames++
 }
@@ -249,6 +280,10 @@ func (m *Machine) RunUntilHalt(maxFrames int) (int, bool) {
 
 func (m *Machine) step() {
 	c := m.CPU
+	if !c.Halted && m.fs != nil && m.slot[0] == ROMPage && m.read(c.PC()) == 0xCF {
+		m.esxCall() // RST $08 with a file system attached
+		return
+	}
 	if !c.Halted {
 		var size int
 		if m.read(c.PC()) == 0xED {
@@ -348,6 +383,8 @@ func (m *Machine) in(a uint16) byte {
 		return m.Regs[m.sel]
 	case a == 0x123B:
 		return m.l2Port
+	case a == 0x303B:
+		return m.spriteStatus()
 	case a&0xC002 == 0xC000: // $FFFD: register of the selected AY
 		return m.AY[m.ayCur].ReadRegister(m.ayRegs[m.ayCur])
 	}
@@ -364,6 +401,12 @@ func (m *Machine) out(a uint16, v byte) {
 		if v&0x10 == 0 { // bit 4 set = bank offset write, not modelled
 			m.l2Port = v
 		}
+	case a == 0x303B:
+		m.spriteSelect(v)
+	case a&0xFF == 0x57:
+		m.spriteAttrWrite(v)
+	case a&0xFF == 0x5B:
+		m.spritePatWrite(v)
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
 	case a&0xC002 == 0xC000: // $FFFD
