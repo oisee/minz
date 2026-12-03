@@ -164,7 +164,7 @@ func adlSaveBatch(r *adlRegion, nodes []*adlNode, liveOut func(int) uint64, fail
 // "@adluse" requirement may lie in between (each edit is verified).
 func adlSaveNext(nodes []*adlNode, i int) int {
 	for k := i + 1; k < len(nodes); k++ {
-		if nodes[k].label != "" || nodes[k].dir || nodes[k].marker != "" && !(strings.HasPrefix(nodes[k].marker, "@adluse ") && nodes[k].insn == nil) {
+		if nodes[k].label != "" || nodes[k].dir || nodes[k].marker != "" && (!strings.HasPrefix(nodes[k].marker, "@adluse ") || nodes[k].insn != nil) {
 			return -1
 		}
 		if nodes[k].insn != nil {
@@ -240,16 +240,16 @@ func adlSaveSumToDE(r *adlRegion, nodes []*adlNode, js []int, liveOut func(int) 
 		return adlSaveEdit{}, false
 	}
 	ld, add, ex, pop := nodes[js[1]].insn, nodes[js[2]].insn, nodes[js[3]].insn, nodes[js[4]].insn
-	if !(add.mn == "ADD" && len(add.ops) == 2 && add.ops[0] == "HL" && (add.ops[1] == "BC" || add.ops[1] == "DE")) ||
-		!(ex.mn == "EX" && len(ex.ops) == 2 && ex.ops[0] == "DE" && ex.ops[1] == "HL") ||
-		!(pop.mn == "POP" && len(pop.ops) == 1 && pop.ops[0] == "HL") {
+	if (add.mn != "ADD" || len(add.ops) != 2 || add.ops[0] != "HL" || add.ops[1] != "BC" && add.ops[1] != "DE") ||
+		(ex.mn != "EX" || len(ex.ops) != 2 || ex.ops[0] != "DE" || ex.ops[1] != "HL") ||
+		(pop.mn != "POP" || len(pop.ops) != 1 || pop.ops[0] != "HL") {
 		return adlSaveEdit{}, false
 	}
-	if !(ld.mn == "LD" || ld.mn == "LEA") || len(ld.ops) != 2 || ld.ops[0] != "HL" {
+	if (ld.mn != "LD" && ld.mn != "LEA") || len(ld.ops) != 2 || ld.ops[0] != "HL" {
 		return adlSaveEdit{}, false
 	}
 	x := ld.ops[1]
-	if ld.mn == "LEA" && !(strings.HasPrefix(x, "IX") || strings.HasPrefix(x, "IY")) {
+	if ld.mn == "LEA" && (!strings.HasPrefix(x, "IX") && !strings.HasPrefix(x, "IY")) {
 		return adlSaveEdit{}, false
 	}
 	e := r.effs[js[1]]
@@ -280,8 +280,7 @@ func adlSaveNegToPair(nodes []*adlNode, js []int, is func(int, string, ...string
 	if js == nil {
 		return adlSaveEdit{}, false
 	}
-	if !(is(js[1], "XOR", "A") && is(js[2], "SUB", "L") && is(js[3], "LD", "L", "A") && is(js[4], "SBC", "A", "A") &&
-		is(js[5], "SUB", "H") && is(js[6], "LD", "H", "A") && is(js[7], "LD", "A", "L") && is(js[10], "POP", "HL")) {
+	if !is(js[1], "XOR", "A") || !is(js[2], "SUB", "L") || !is(js[3], "LD", "L", "A") || !is(js[4], "SBC", "A", "A") || !is(js[5], "SUB", "H") || !is(js[6], "LD", "H", "A") || !is(js[7], "LD", "A", "L") || !is(js[10], "POP", "HL") {
 		return adlSaveEdit{}, false
 	}
 	var x, y string
@@ -358,7 +357,7 @@ func adlSaveAccDirect(r *adlRegion, nodes []*adlNode, i int, is func(int, string
 		mid = append(mid, k)
 	}
 	st := k
-	if x := nodes[st].insn; !(x.mn == "LD" && len(x.ops) == 2 && x.ops[1] == "A" && x.ops[0] != "A") {
+	if x := nodes[st].insn; x.mn != "LD" || len(x.ops) != 2 || x.ops[1] != "A" || x.ops[0] == "A" {
 		return adlSaveEdit{}, false
 	}
 	pop := adlSaveNext(nodes, st)
