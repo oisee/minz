@@ -726,7 +726,9 @@
     "TestLoopInvariantMultiplyLeavesWaitLoop",
     "TestWordSubOperandsInPlaceNoShuffle",
     "TestCastToPointerType",
-    "TestLiteralForPinnedParamLoadsItsRegister"
+    "TestLiteralForPinnedParamLoadsItsRegister",
+    "TestEZ80StoreSinkTiedValueLiveAtEdge",
+    "TestEZ80WideMulLeafInlined"
   ],
   "deep": [
     "TestByteWordFusionAudit",

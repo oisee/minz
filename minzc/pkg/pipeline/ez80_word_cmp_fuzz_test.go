@@ -284,7 +284,9 @@ func TestEZ80WordCompareHomes(t *testing.T) {
 			}
 		}
 		if dir := os.Getenv("MZ_WORDCMP_DUMP"); dir != "" {
-			os.WriteFile(fmt.Sprintf("%s/wordcmp%d.nanz", dir, seed), []byte(src.String()), 0o644)
+			if err := os.WriteFile(fmt.Sprintf("%s/wordcmp%d.nanz", dir, seed), []byte(src.String()), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) {
 			runEZ80Native(t, fmt.Sprintf("wordcmp%d.nanz", seed), src.String())
