@@ -330,6 +330,11 @@ i8(expr)    // reinterpret as signed 8-bit
 i16(expr)   // reinterpret as signed 16-bit
 ```
 
+The postfix form `expr as T` takes the same scalar names (`u8`, `u16`, `u24`,
+`u32`, `i8`, `i16`, `i24`, `i32`, `bool`, `ptr`) and also a pointer type:
+`addr as ^u8`, `(base + 2) as ^u16` turn an integer address into a typed
+pointer.
+
 Casts are explicit — there is no implicit widening. This is intentional: on Z80, widening a `u8` to `u16` requires extra instructions (`LD H, 0` / `LD L, A`), and the compiler will not hide that cost.
 
 ```nanz

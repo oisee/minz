@@ -1073,6 +1073,9 @@ type z80cg struct {
 	// callAddrArgs[r] = sym: r is an address constant a call loads straight
 	// into its parameter register (call_address_args.go).
 	callAddrArgs map[Reg]string
+	// callPinnedConsts[r] = v: r is a byte constant a call loads straight
+	// into a pinned parameter register (callArgumentPinnedConstants).
+	callPinnedConsts map[Reg]int64
 
 	// globalU16LoadSym[addrReg] = sym: addrReg holds the address of a u16 global load.
 	// Enables emitting LD HL, (sym) (20T, no A clobber) instead of the
@@ -1502,6 +1505,9 @@ func deadConstsWith(f *Func, ar *AllocResult, width func(Ty) int) map[Reg]bool {
 	for r := range callArgumentAddressConstantsWith(f, ar, width) {
 		dead[r] = true
 	}
+	for r := range callArgumentPinnedConstants(f, ar) {
+		dead[r] = true
+	}
 	return dead
 }
 
@@ -1578,6 +1584,7 @@ func (g *z80cg) genFunc(f *Func) {
 		g.adlNoWrap = adlNoWrapIncrements(f)
 	}
 	g.callAddrArgs = callArgumentAddressConstantsWith(f, g.ar, regWidth)
+	g.callPinnedConsts = callArgumentPinnedConstants(f, g.ar)
 	g.ptrAddFolds = ptrAddConstantFolds(f, functionConstants(f))
 	g.ptrAddFoldedAdd = make(map[*Inst]bool, len(g.ptrAddFolds))
 	for _, fold := range g.ptrAddFolds {

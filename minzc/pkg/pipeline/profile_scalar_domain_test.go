@@ -40,7 +40,9 @@ func TestMeasuredScalarInvariantDomain(t *testing.T) {
 	}
 	p, _ := json.Marshal(raw.Profile)
 	for _, size := range []bool{false, true} {
-		r, err := MeasureGraceVariantSets(factory, p, w, Options{AssertMode: "none", UseHIRGrace: true, OptSize: size}, 4)
+		// HIR Grace's hoist measured on its own: the default MIR pass
+		// (HoistInvariantPure) makes the same hoist when the operands die.
+		r, err := MeasureGraceVariantSets(factory, p, w, Options{AssertMode: "none", UseHIRGrace: true, OptSize: size, DisableInvariantHoist: true}, 4)
 		if err != nil {
 			t.Fatal(err)
 		}

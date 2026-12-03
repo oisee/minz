@@ -284,3 +284,102 @@ func ForwardCallArgumentMoves(f *Func) int {
 	}
 	return changed
 }
+
+// callArgumentPinnedConstants maps each byte constant of f whose single use
+// is an argument of a direct call, in the same block after its definition,
+// to its value, when the parameter's home is B, C, D, E, H or L. Like
+// callArgumentAddressConstants, computeDeadConsts reports them dead, so they
+// get no home of their own, and emitCallArgsForInst loads the value straight
+// into the parameter register: `LD E,15` for `@z80_e v: u8`, where the
+// constant used to be built in the positional class's register and copied,
+// `LD C,15 / LD E,C`. A keeps its own constant forms.
+func callArgumentPinnedConstants(f *Func, ar *AllocResult) map[Reg]int64 {
+	if f == nil || f.mod == nil || ar == nil {
+		return nil
+	}
+	defs := map[Reg]int{}
+	consts := map[Reg]*Inst{}
+	uses := map[Reg]int{}
+	for _, b := range f.Blocks {
+		for _, p := range b.Params {
+			defs[p.Dst] += 2
+		}
+		for _, x := range b.Insts {
+			if x.Dst != NoReg {
+				defs[x.Dst]++
+				if x.Op == OpConst && !x.ClsHard && x.Ty != nil && x.Ty.Width() == 8 {
+					consts[x.Dst] = x
+				}
+			}
+			for _, r := range x.ExtraRets {
+				defs[r] += 2
+			}
+			for _, r := range x.Uses() {
+				uses[r]++
+			}
+		}
+		if b.Term != nil {
+			for _, r := range b.Term.termUses() {
+				uses[r]++
+			}
+		}
+	}
+	for _, p := range f.Contract.Params {
+		defs[p.Reg] += 2
+	}
+	if len(consts) == 0 {
+		return nil
+	}
+	var out map[Reg]int64
+	for _, b := range f.Blocks {
+		seen := map[Reg]bool{}
+		for _, x := range b.Insts {
+			if x.Op == OpConst && consts[x.Dst] == x {
+				seen[x.Dst] = true
+			}
+			if x.Op != OpCall || x.ByteLoop != nil || x.Sym == "" || x.Sym[0] == '@' {
+				continue
+			}
+			var callee *Func
+			for _, g := range f.mod.Funcs {
+				if sanitizeIdent(g.Name) == sanitizeIdent(x.Sym) {
+					if callee != nil {
+						callee = nil
+						break
+					}
+					callee = g
+				}
+			}
+			if callee == nil || callee.Attrs.IsExtern || callee.Attrs.FixedIndirectABI {
+				continue
+			}
+			for i, arg := range x.Args {
+				if !seen[arg] || defs[arg] != 1 || uses[arg] != 1 || i >= len(callee.Contract.Params) {
+					continue
+				}
+				param := callee.Contract.Params[i]
+				if param.Ty == nil || param.Ty.Width() != 8 {
+					continue
+				}
+				// Only a callee already allocated to a register: a constant
+				// reported dead has no home to fall back on if the
+				// parameter later turns out to live in memory.
+				loc, ok := ar.Locs[param.Reg]
+				if !ok || loc.Name == "" || loc.Kind != LocReg {
+					continue
+				}
+				home := physName(loc)
+				switch home {
+				case "B", "C", "D", "E", "H", "L":
+				default:
+					continue // A keeps its own constant forms (XOR A)
+				}
+				if out == nil {
+					out = map[Reg]int64{}
+				}
+				out[arg] = consts[arg].Imm & 0xFF
+			}
+		}
+	}
+	return out
+}

@@ -89,6 +89,11 @@ type Assembler struct {
 	// defined so far in the current pass.
 	symbolLine  map[string]*Line
 	passDefined map[string]bool
+
+	// display collects the current pass's DISPLAY output; device is the
+	// sjasmplus DEVICE in effect.
+	display []string
+	device  string
 }
 
 // macroDefinitionState tracks a macro being defined
@@ -281,7 +286,8 @@ type Result struct {
 	Listing    []ListingLine
 	Errors     []AssemblerError
 	Warnings   []string
-	EZ80       bool // assembled (at least partly) for the eZ80: addresses are 24-bit
+	EZ80       bool     // assembled (at least partly) for the eZ80: addresses are 24-bit
+	Display    []string // DISPLAY output of the final pass, one entry per directive
 }
 
 // ListingLine represents a line in the assembly listing
@@ -585,6 +591,7 @@ func (a *Assembler) AssembleString(source string) (*Result, error) {
 		Listing:    make([]ListingLine, 0),
 		Errors:     a.errors,
 		EZ80:       a.usedEZ80,
+		Display:    a.display,
 	}
 
 	// Copy symbols
@@ -620,9 +627,12 @@ func (a *Assembler) reset() {
 		for symbol, addr := range a.target.Conventions.CommonSymbols {
 			symbolName := a.symbolKey(symbol)
 			targetSymbols[symbolName] = &Symbol{
-				Name:    symbolName,
-				Value:   addr,
-				Defined: true,
+				Name:       symbolName,
+				Value:      addr,
+				Defined:    true,
+				Predefined: true,
+				// The value a source definition must agree with.
+				PredefinedValue: addr,
 			}
 		}
 	}
@@ -652,6 +662,8 @@ func (a *Assembler) performPass() {
 	a.errors = nil
 	a.firstPassErr = nil
 	a.passDefined = map[string]bool{}
+	a.display = nil
+	a.device = ""
 
 	for _, line := range a.lines {
 		if err := a.processLine(line); err != nil {
@@ -743,11 +755,37 @@ func (a *Assembler) symbolKey(name string) string {
 // defineLabel defines a label at the current address
 func (a *Assembler) defineLabel(label string, line *Line) error {
 	label = a.symbolKey(label)
+	if err := a.predefinedClash(label, line, a.currentAddr); err != nil {
+		return err
+	}
 	if a.redefines(label, line) {
 		return fmt.Errorf("label '%s' already defined", label)
 	}
 	a.defineSymbol(label, line, a.currentAddr)
 	return nil
+}
+
+// predefinedClash checks a source definition of a symbol the target
+// predefines. The same value is accepted (the source states what the
+// platform already says: ATTR_BASE EQU $5800 on the Spectrum); a different
+// value is an error naming both. Pass 1 values of forward expressions are
+// placeholders, so only later passes report the clash.
+func (a *Assembler) predefinedClash(label string, line *Line, value int) error {
+	sym, ok := a.symbols[label]
+	if !ok || !sym.Predefined {
+		return nil
+	}
+	if owner := a.symbolLine[label]; owner != nil && owner != line {
+		return nil // a source line already took it over: redefines() decides
+	}
+	if value == sym.PredefinedValue || a.pass == 1 {
+		return nil
+	}
+	target := "the target"
+	if a.target != nil {
+		target = "target " + a.target.Name
+	}
+	return fmt.Errorf("symbol '%s' = $%04X conflicts with %s's predefined %s = $%04X (use another name, or the same value)", label, value, target, label, sym.PredefinedValue)
 }
 
 // redefines reports whether line defining label is a redefinition: another
@@ -758,6 +796,12 @@ func (a *Assembler) redefines(label string, line *Line) bool {
 		return true
 	}
 	sym, exists := a.symbols[label]
+	if exists && sym.Predefined {
+		// A target symbol: the first source line to define it owns it
+		// (predefinedClash checked the value).
+		owner := a.symbolLine[label]
+		return owner != nil && owner != line
+	}
 	return exists && sym.Defined && a.symbolLine[label] != line
 }
 

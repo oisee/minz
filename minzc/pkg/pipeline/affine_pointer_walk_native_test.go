@@ -98,7 +98,11 @@ func TestAffinePointerWalkNativeCAndNanz(t *testing.T) {
 							}
 							// Forward word bounds can exceed the pair budget; size mode
 							// may choose indexed code. Keep checking both VMs and native memory.
-							requireWalk := direction != "forward" && (mode != "size" || language == "c" && direction == "reverse" && width == 1 && !parameter)
+							// (C reverse byte stores in size mode were required to walk
+							// too; since a word ADD into DE commutes into EX DE,HL /
+							// ADD HL,rr / EX DE,HL, the indexed loop is the smaller
+							// product there: 4 bytes smaller and 10 T per element faster.)
+							requireWalk := direction != "forward" && mode != "size"
 							for _, f := range s.MIR2Module.Funcs {
 								for _, l := range mir2.AnalyzeNaturalLoops(f) {
 									for _, b := range f.Blocks {
