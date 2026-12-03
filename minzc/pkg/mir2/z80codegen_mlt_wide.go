@@ -597,6 +597,8 @@ func (g *z80cg) genADLWideMul(inst *Inst) {
 				g.adlWindowRight(k-8, w.ASigned || w.BSigned, false)
 			}
 		})
+	case len(inst.ExtraRets) == 1:
+		g.genADLWideMulLow(inst)
 	default:
 		k := w.Shift
 		g.comment(fmt.Sprintf("wide mul (%s * %s) >> %d → HL (MLT 16x16)", g.loc(a), g.loc(b), k))

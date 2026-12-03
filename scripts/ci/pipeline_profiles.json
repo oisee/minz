@@ -728,7 +728,9 @@
     "TestCastToPointerType",
     "TestLiteralForPinnedParamLoadsItsRegister",
     "TestEZ80StoreSinkTiedValueLiveAtEdge",
-    "TestEZ80WideMulLeafInlined"
+    "TestEZ80WideMulLeafInlined",
+    "TestEZ80SharedWordProducts",
+    "TestEZ80EarlyExitBound"
   ],
   "deep": [
     "TestByteWordFusionAudit",

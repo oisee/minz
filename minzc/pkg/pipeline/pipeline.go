@@ -642,6 +642,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		if mir2.FuseByteAbsDiffCFG(f) {
 			tr.FuseAbsDiff++
 		}
+		if opt.target().Applies(mir2.PolicyEarlyExitBound) && w39Int("MZ_W90_EXITBOUND", 0) != 0 {
+			mir2.FoldEarlyExitIntoLoopBound(f)
+		}
 		if (opt.z80Backend() || opt.wide24()) && opt.Runtime == "" && !opt.CPMApplicationEntry && !opt.ZXApplicationEntry {
 			tr.PtrThreading += mir2.RecognizeByteLoops(f)
 		}
