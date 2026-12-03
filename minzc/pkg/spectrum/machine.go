@@ -26,6 +26,8 @@ type Machine struct {
 
 	// AY sound chip (nil for 48K without AY)
 	AY *AYChip
+	// AY2 is the second TurboSound chip (nil unless EnableTurboSound was called)
+	AY2 *AYChip
 
 	// Covox DAC (nil if not enabled)
 	Covox *Covox
@@ -165,6 +167,21 @@ func newBankedMachine(rom0, rom1 []byte, scorpionMemory bool) (*Machine, error) 
 	return m, nil
 }
 
+// EnableTurboSound adds a second AY chip selected through port $FFFD
+// (TurboSound: $FF selects chip 0, $FE chip 1). It returns an error on a
+// machine without an AY (48K). Calling it twice keeps the existing chip.
+func (m *Machine) EnableTurboSound() error {
+	if m.AY == nil {
+		return fmt.Errorf("TurboSound needs a machine with an AY")
+	}
+	if m.AY2 != nil {
+		return nil
+	}
+	m.AY2 = NewAYChip(false, float64(m.Mode.CPUClockHz)/2, BeeperSampleRate)
+	m.Ports.SetTurboSound(m.AY2)
+	return nil
+}
+
 // RunFrame executes one complete frame (1/50th of a second).
 func (m *Machine) RunFrame() {
 	if m.paused {
@@ -225,6 +242,9 @@ func (m *Machine) RunFrame() {
 	if m.AY != nil {
 		m.AY.EndFrame()
 	}
+	if m.AY2 != nil {
+		m.AY2.EndFrame()
+	}
 	if m.Covox != nil {
 		m.Covox.EndFrame()
 	}
@@ -282,6 +302,9 @@ func (m *Machine) RunFrameFast() {
 	m.Beeper.EndFrame()
 	if m.AY != nil {
 		m.AY.EndFrame()
+	}
+	if m.AY2 != nil {
+		m.AY2.EndFrame()
 	}
 	if m.Covox != nil {
 		m.Covox.EndFrame()

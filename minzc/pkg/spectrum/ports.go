@@ -29,6 +29,9 @@ type Ports struct {
 
 	// AY-3-8912 sound chip (nil if not present)
 	ay *AYChip
+	// TurboSound: second AY and the chip selected by writing $FE/$FF to $FFFD
+	ay2   *AYChip
+	ayCur int
 
 	// Covox DAC (nil if not present)
 	covox *Covox
@@ -227,22 +230,45 @@ func (p *Ports) SetAY(ay *AYChip) {
 	})
 }
 
+// SetTurboSound attaches a second AY (TurboSound, as on many Pentagons).
+// Writing $FF to $FFFD selects chip 0 and $FE selects chip 1; register
+// selects and data writes then go to the selected chip. Chip 0 is selected
+// after attaching. Without a second chip these values are ordinary register
+// selects (masked to 0-15, as before).
+func (p *Ports) SetTurboSound(ay2 *AYChip) {
+	p.ay2 = ay2
+	p.ayCur = 0
+}
+
+// curAY returns the chip that register selects and data writes address.
+func (p *Ports) curAY() *AYChip {
+	if p.ayCur == 1 && p.ay2 != nil {
+		return p.ay2
+	}
+	return p.ay
+}
+
 func (p *Ports) readAY(addr uint16) byte {
-	if p.ay == nil {
+	ay := p.curAY()
+	if ay == nil {
 		return 0xFF
 	}
-	return p.ay.ReadRegister(p.ay.selectedReg)
+	return ay.ReadRegister(ay.selectedReg)
 }
 
 func (p *Ports) writeAYSelect(addr uint16, val byte) {
-	if p.ay != nil {
-		p.ay.selectedReg = val & 0x0F
+	if p.ay2 != nil && val >= 0xFE {
+		p.ayCur = int(0xFF - val)
+		return
+	}
+	if ay := p.curAY(); ay != nil {
+		ay.selectedReg = val & 0x0F
 	}
 }
 
 func (p *Ports) writeAYData(addr uint16, val byte) {
-	if p.ay != nil {
-		p.ay.WriteRegister(p.ay.selectedReg, val)
+	if ay := p.curAY(); ay != nil {
+		ay.WriteRegister(ay.selectedReg, val)
 	}
 }
 
