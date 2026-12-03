@@ -347,6 +347,9 @@ func pbqpProblem(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) 
 		// only meaningful for a table that understands those classes.
 		applyAsmClobberCosts(f, lr, states, allLocs, ct)
 		applyADLWideMulClobberCosts(f, lr, states, allLocs, wideMulWeights(f, ct), prices.MulStage, own && z.TargetCosts&CostMulStage != 0)
+		if own && z.TargetCosts&CostShiftHomes != 0 && z.Target != nil {
+			applyWordShiftHomeCosts(f, states, allLocs, loopWeightsFor(f, ct), z.Target)
+		}
 	}
 
 	if z, ok := AllocKnobs(ct); ok && z.Pins != nil {
@@ -356,6 +359,14 @@ func pbqpProblem(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) 
 		aff = buildCopyAffinity(f, ig, states, loopWeightsFor(f, ct))
 		if p, own := z.prices(); own {
 			aff.pairCopy = p.PairCopy
+			if t, parts := z.Target, z.TargetCosts&(CostHalfCopies|CostWordCopies); parts != 0 && t != nil {
+				aff.price = func(from, to PhysLoc, width int) (int, bool) {
+					if width <= 8 && parts&CostHalfCopies == 0 || width > 8 && parts&CostWordCopies == 0 {
+						return 0, false
+					}
+					return t.copyPrice(from, to, width)
+				}
+			}
 		}
 	}
 	return info, ig, allLocs, states, raw, aff

@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -286,6 +287,9 @@ func invExec(m *Module, ar *AllocResult, regs map[string]uint32, a byte, mem map
 func invSpeedTable(m *Module, writes map[string]map[string]bool) Z80CostTable {
 	ct := Z80CostTable{Target: TargetEZ80, AccumulatorPressure: true, LoopWeightCap: 3, LoopWeightBase: 8,
 		AccPressurePerUse: 8, CopyAffinity: true, ShiftCarryPreference: true, TargetCosts: TargetEZ80.AllocCostParts}
+	if v, err := strconv.Atoi(os.Getenv("MZ_W51_TCOST")); err == nil && v >= 0 {
+		ct.TargetCosts = TargetCostParts(v) // as the pipeline's measurement switch
+	}
 	if writes != nil {
 		ct.Calls = NewCallCostModel(m, writes)
 	}
@@ -644,4 +648,120 @@ func invBody(text string) string {
 		out = append(out, s)
 	}
 	return "    " + strings.Join(out, " / ")
+}
+
+// TestEZ80CopyFormsMatchEmitter: the allocator's copy price (copyForms on
+// TargetEZ80, ADR 0056 decision 3) is what the emitter emits for that copy
+// when the source dies at it, for every register pair-to-pair copy of a word
+// and of a pointer and every byte copy that touches an index half.
+func TestEZ80CopyFormsMatchEmitter(t *testing.T) {
+	for _, r := range invProbes() {
+		var from, to string
+		if _, err := fmt.Sscanf(strings.Replace(r.row, "->", " ", 1), "%s %s", &from, &to); err != nil {
+			continue
+		}
+		switch {
+		case r.group == "pair copy u16":
+			// (the probe's pointer rows store into word globals, whose
+			// padding makes the upper byte dead: they measure a word copy)
+		case r.group == "byte move" && (strings.HasPrefix(from, "I") || strings.HasPrefix(to, "I")):
+		case r.group == "word shl 1":
+			from, to = strings.Fields(r.row)[0], strings.Fields(r.row)[2]
+			if from != to {
+				continue
+			}
+			res := invRun(r.group, r.row, r.p)
+			seq, _ := shiftForms(to, 1)
+			c, _ := TargetEZ80.SeqCost(seq...)
+			if res[0].emit != c.T {
+				t.Errorf("%s %s: emitted %d cycles, priced %d\n%s", r.group, r.row, res[0].emit, c.T, invBody(res[0].text))
+			}
+			continue
+		default:
+			continue
+		}
+		if from == "mem" || to == "mem" {
+			continue
+		}
+		if r.group == "word shl 1" {
+			continue
+		}
+		res := invRun(r.group, r.row, invProbe{params: r.p.params, temps: r.p.temps, insts: r.p.insts, result: r.p.result})
+		width := r.p.params[0].ty.Width()
+		price, ok := TargetEZ80.copyPrice(invLoc(from, 1, "probe"), invLoc(to, 2, "probe"), width)
+		if !ok {
+			t.Errorf("%s %s: no copy price", r.group, r.row)
+			continue
+		}
+		if got := res[0].emit; got*allocUnitsPerCycle != price || res[0].err != nil {
+			t.Errorf("%s %s: emitted %d cycles (%v), priced %d\n%s", r.group, r.row, got, res[0].err, price/allocUnitsPerCycle, invBody(res[0].text))
+		}
+	}
+}
+
+// invZ80TStates emits the probe module for the Z80 and sums the T-states of
+// probe's straight-line body (the Z80 rows have no branch).
+func invZ80TStates(m *Module, ar *AllocResult) (int, string, error) {
+	text, err := Z80Codegen(m, ar, Z80CodegenOptions{Target: TargetZ80})
+	if err != nil {
+		return 0, text, err
+	}
+	in, total := false, 0
+	for _, l := range strings.Split(text, "\n") {
+		s := strings.TrimSpace(l)
+		if s == "probe:" {
+			in = true
+			continue
+		}
+		if !in {
+			continue
+		}
+		if strings.HasSuffix(s, ":") && !strings.HasPrefix(s, ".") && !strings.HasPrefix(s, ";") {
+			break
+		}
+		p, _ := z80TStates(l)
+		total += p
+	}
+	return total, text, nil
+}
+
+// TestPriceInventoryZ80 is TestPriceInventory for the Z80 (T-states summed
+// statically; the allocator charge is the Z80 speed table without the eZ80
+// frequency, affinity and target-price terms). MZ_PRICE_INVENTORY_Z80=FILE.
+func TestPriceInventoryZ80(t *testing.T) {
+	out := os.Getenv("MZ_PRICE_INVENTORY_Z80")
+	if out == "" {
+		t.Skip("set MZ_PRICE_INVENTORY_Z80=FILE to write the Z80 price inventory")
+	}
+	ct := Z80CostTable{Target: TargetZ80, ShiftCarryPreference: true}
+	var lines []string
+	var texts strings.Builder
+	for _, r := range invProbes() {
+		if r.p.branch != nil || r.p.callee != nil || r.group == "word mul" || r.group == "word add const 3" {
+			continue
+		}
+		var e, c []string
+		for _, ctx := range invContexts {
+			m, f, ar := invBuild(r.p, ctx, false)
+			mb, fb, arb := invBuild(r.p, ctx, true)
+			cyc, text, err := invZ80TStates(m, ar)
+			base, _, errb := invZ80TStates(mb, arb)
+			if err != nil || errb != nil {
+				e, c = append(e, "ERR"), append(c, "")
+				fmt.Fprintf(&texts, "## %s | %s | %s: %v %v\n", r.group, r.row, ctx, err, errb)
+				continue
+			}
+			ch := pbqpAssignmentCost(f, ct, ar) - pbqpAssignmentCost(fb, ct, arb)
+			e, c = append(e, fmt.Sprint(cyc-base)), append(c, fmt.Sprint(ch))
+			fmt.Fprintf(&texts, "## %s | %s | %s: %d T, charged %d\n%s\n", r.group, r.row, ctx, cyc-base, ch, invBody(text))
+		}
+		lines = append(lines, strings.Join(append(append([]string{r.group, r.row}, e...), c...), "\t"))
+	}
+	head := "group\trow\temit_dead\temit_live\temit_full\tcharge_dead\tcharge_live\tcharge_full\n"
+	if err := os.WriteFile(out, []byte(head+strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out+".asm", []byte(texts.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

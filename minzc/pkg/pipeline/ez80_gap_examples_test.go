@@ -33,13 +33,13 @@ type gapExample struct {
 var gapExamples = []gapExample{
 	{"x1_loop_regs", "960073001f00", 6745, 3664, "A1 leaf-loop register allocation"},
 	{"x2_bounded_index_walk", "96008c004800", 7573, 2792, "A2 exit -> trip count, index -> pointer, byte fraction"},
-	{"x3_affine_phase_sr", "10ff0300f102", 9319, 3233, "A3 loop invariants, induction-variable strength reduction"},
-	{"x4_call_in_loop", "4200b2c1", 14983, 10322, "A1 loop around a call"},
+	{"x3_affine_phase_sr", "10ff0300f102", 9285, 3233, "A3 loop invariants, induction-variable strength reduction"},
+	{"x4_call_in_loop", "4200b2c1", 14652, 10322, "A1 loop around a call"},
 	{"x5_inline_mul_helpers", "022a", 4206, 3608, "A4 inline a helper with a multiply, fold constant arguments"},
-	{"x6_guard_range_multiply", "9f3b", 4276, 3894, "A7 guard ranges -> narrow product"},
-	{"x7_step_loop_preamble", "d8fffbf8e6f1", 30763, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
-	{"x8_shared_wide_product", "971b0807", 8840, 0, "shared 16x16 products: window and low word from one multiply"},
-	{"x9_early_exit_bound", "75ce", 13057, 0, "early return folded into the loop bound (FoldEarlyExitIntoLoopBound, opt-in)"},
+	{"x6_guard_range_multiply", "9f3b", 4132, 3894, "A7 guard ranges -> narrow product"},
+	{"x7_step_loop_preamble", "d8fffbf8e6f1", 30358, 0, "A1 loop-carried words kept in registers past a preamble that needs every pair"},
+	{"x8_shared_wide_product", "971b0807", 8728, 0, "shared 16x16 products: window and low word from one multiply"},
+	{"x9_early_exit_bound", "75ce", 12803, 0, "early return folded into the loop bound (FoldEarlyExitIntoLoopBound, opt-in)"},
 }
 
 // runGapExample compiles one example for the bare eZ80 shape and runs it

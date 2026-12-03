@@ -25,8 +25,15 @@ type copyAffinity = *copyEdges
 type copyEdges struct {
 	e        map[Reg]map[Reg]int
 	pairCopy int
+	// into[x][y] is the part of e[x][y] where y is copied into x (the
+	// edges are symmetric, a copy's price is not: HL -> IX is not IX -> HL).
+	into map[Reg]map[Reg]int
+	// price, when set, is the target's price of one copy between two
+	// homes (Target.copyPrice; CostHalfCopies, CostWordCopies).
+	price func(from, to PhysLoc, width int) (int, bool)
 }
 
+// add records a copy of y into x (or a two-address result x of operand y).
 func (a *copyEdges) add(x, y Reg, w int) {
 	if x == y || x == NoReg || y == NoReg {
 		return
@@ -39,6 +46,13 @@ func (a *copyEdges) add(x, y Reg, w int) {
 	}
 	a.e[x][y] += w
 	a.e[y][x] += w
+	if a.into == nil {
+		a.into = map[Reg]map[Reg]int{}
+	}
+	if a.into[x] == nil {
+		a.into[x] = map[Reg]int{}
+	}
+	a.into[x][y] += w
 }
 
 // neighbors returns x's affinity partners in ascending order.
@@ -129,6 +143,18 @@ func (a *copyEdges) cost(states map[Reg]*regState, locs []PhysLoc, r, n Reg, i, 
 		return 0
 	}
 	width := max(states[r].info.Ty.Width(), states[n].info.Ty.Width())
+	if a.price != nil && i != j {
+		pw := width
+		if IsPointer(states[r].info.Ty) || IsPointer(states[n].info.Ty) {
+			pw = 24 // every pointer is a whole 24-bit pair where prices apply (ReprPtr24)
+		}
+		toR, toN := a.into[r][n], a.into[n][r] // n copied into r, r into n
+		cr, ok1 := a.price(locs[j], locs[i], pw)
+		cn, ok2 := a.price(locs[i], locs[j], pw)
+		if ok1 && ok2 {
+			return toR*cr + toN*cn
+		}
+	}
 	if a.pairCopy > 0 && width > 8 && i != j && isPairLoc(locs[i]) && isPairLoc(locs[j]) {
 		return w * a.pairCopy
 	}
