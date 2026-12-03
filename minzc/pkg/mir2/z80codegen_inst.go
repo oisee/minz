@@ -1112,7 +1112,7 @@ func (g *z80cg) genInst(inst *Inst) {
 					g.emitNativeMemory(inst, 0, 2, g.wordStore(sanitizeIdent(sym), "HL")+"    ; u16 direct store (16T, no A clobber)")
 					break
 				}
-				if value == "DE" || value == "BC" {
+				if value == "DE" || value == "BC" || (value == "IX" || value == "IY") && g.wide24() && g.adlWideCell(sanitizeIdent(sym)) {
 					g.emitNativeMemory(inst, 0, 2, g.wordStore(sanitizeIdent(sym), value)+"    ; u16 direct store, no scratch clobber")
 					break
 				}
@@ -1281,6 +1281,19 @@ func (g *z80cg) genInst(inst *Inst) {
 			} else {
 				g.emitNativeMemoryf(inst, 1, 1, "    LD %s, %s     ; hi", ptrIndirect(ptr, 1), hi)
 			}
+		} else if ptr == "HL" && wordValue && isIXY(val) && g.wide24() && g.ptrAddFreePair(inst) != "" {
+			// ADL: LEA copies the index pair into a free DE/BC (3 cycles,
+			// flags kept), whose halves LD (HL),r stores without the shadow
+			// A transit (4 cycles per byte). It writes only that pair, which
+			// no value occupies after the store (ptrAddFreePair) and which is
+			// neither operand.
+			rr := g.ptrAddFreePair(inst)
+			g.emitf("    LEA %s, %s+0", rr, val)
+			g.emitNativeMemoryf(inst, 0, 1, "    LD (HL), %s     ; lo", lowByte(rr))
+			g.emit("    INC HL")
+			g.emitNativeMemoryf(inst, 1, 1, "    LD (HL), %s     ; hi", highByte(rr))
+			g.emit("    DEC HL")
+			g.invalidate(rr)
 		} else if ptr == "HL" {
 			// LD (HL), r — valid for A,B,C,D,E,H,L but NOT IXH/IXL/IYH/IYL
 			// (DD prefix substitutes (HL)→(IX+d), corrupting the encoding).

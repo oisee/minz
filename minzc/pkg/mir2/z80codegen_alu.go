@@ -505,6 +505,21 @@ func (g *z80cg) genBinOp(mnem string, inst *Inst) {
 			//   EX DE, HL          ; HL ← lhs (was in DE), DE ← old HL
 			//   ADD HL, <rhs'>     ; rhs' adjusted for any EX swap
 			//   EX DE, HL          ; DE ← result, HL ← restored old value
+			// ADL: a word add into IX/IY whose other operand is BC, DE or
+			// the same index register is ADD IX,rr in place (the .S form via
+			// adlShortWordArith), not a round trip through HL. It writes dst
+			// and the flags, as ADD HL,rr does (same carry from bit 15).
+			if g.wide24() && isIXY(dst) {
+				l, r := lhs, rhs
+				if r == dst && l != dst {
+					l, r = r, l
+				}
+				if l == dst && (r == "BC" || r == "DE" || r == dst) {
+					g.emitf("    ADD %s, %s", dst, r)
+					g.invalidate(dst)
+					break
+				}
+			}
 			if dst != "HL" {
 				// After EX DE,HL: the register formerly in DE is now in HL,
 				// and what was in HL is now in DE.
@@ -607,6 +622,7 @@ func (g *z80cg) genBinOp(mnem string, inst *Inst) {
 				g.invalidate("DE")
 				return
 			}
+			lhsInHL := false
 			if lhs != dst {
 				// When lhs and dst are the HL/DE pair AND the rhs is the other member,
 				// use EX DE,HL (a true swap, 4T) to move lhs→dst while simultaneously
@@ -623,6 +639,14 @@ func (g *z80cg) genBinOp(mnem string, inst *Inst) {
 					case "DE":
 						rhs = "HL"
 					}
+				} else if g.wide24() && dst != "HL" && !(dst == "DE" && (rhs == "HL" || rhs == "BC" || rhs == "DE")) {
+					// ADL: the general path below works in HL; load lhs
+					// there directly instead of through dst (each pair copy
+					// is PUSH/POP). rhs is not dst, and it is HL only when
+					// lhs is HL too (the shuffle above took the rest), so
+					// the load overwrites nothing still to be read.
+					g.emitMov("HL", lhs, w)
+					lhsInHL = true
 				} else {
 					g.emitMov(dst, lhs, w)
 				}
@@ -644,10 +668,14 @@ func (g *z80cg) genBinOp(mnem string, inst *Inst) {
 				g.invalidate("DE")
 			} else if dst != "HL" {
 				// General non-HL: route through HL via emitMov.
-				g.emitMov("HL", dst, w)
-				if rhs == "HL" {
-					rhs = dst
+				if !lhsInHL {
+					g.emitMov("HL", dst, w)
+					if rhs == "HL" {
+						rhs = dst
+					}
 				}
+				// With lhs loaded straight into HL, rhs is HL only when it
+				// is lhs itself (x - x): SBC HL,HL.
 				if isSpill(rhs) {
 					g.loadSpill16("BC", rhs)
 					rhs = "BC"

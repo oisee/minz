@@ -177,6 +177,9 @@ const (
 	FormLEA                  // LEA rr,IX/IY+d (eZ80)
 	FormPEA                  // PEA IX/IY+d (eZ80)
 	FormTSTn                 // TST A,n (eZ80)
+	FormLDrIXH               // LD r,IXH / LD IXH,r (DD/FD-prefixed byte move; r not H/L)
+	FormEXAF                 // EX AF,AF'
+	FormADDIXrr              // ADD IX,rr / ADD IY,rr
 	formCount
 )
 
@@ -305,8 +308,11 @@ var (
 		// cycles paid on the eZ80 benchmark and the large eZ80 benchmark
 		// program; memory homes, call saves and pair copies in eZ80 cycles
 		// each made the large program slower (TargetAllocCosts turns every
-		// part on for measurement).
-		AllocCostParts: CostMulStage}
+		// part on for measurement). W95 (decision 3): byte copies priced by
+		// the emitter's sequences (copyForms) paid on both large-program
+		// sources with the benchmark unchanged; word copies and shift homes
+		// did not (CostWordCopies, CostShiftHomes stay opt-in).
+		AllocCostParts: CostMulStage | CostHalfCopies}
 )
 
 // TargetByName returns the target for a backend name ("" is the Z80).
@@ -369,4 +375,7 @@ var ez80Costs = map[Form]InstrCost{
 	FormLEA:     {3, 3}, // 3 fetches
 	FormPEA:     {6, 3}, // 3 fetches + 3 writes
 	FormTSTn:    {3, 3}, // ED + opcode + n
+	FormLDrIXH:  {2, 2}, // DD prefix + opcode
+	FormEXAF:    {1, 1},
+	FormADDIXrr: {2, 2}, // DD prefix + opcode
 }

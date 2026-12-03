@@ -38,6 +38,9 @@ var ez80FormSamples = map[Form]string{
 	FormLEA:     "LEA HL, IX+3",
 	FormPEA:     "PEA IX+3",
 	FormTSTn:    "TST A, 15",
+	FormLDrIXH:  "LD IXH, D",
+	FormEXAF:    "EX AF, AF'",
+	FormADDIXrr: "ADD IX, DE",
 }
 
 // measureEZ80 assembles one ADL instruction at $040000 and runs it once on

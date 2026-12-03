@@ -94,8 +94,10 @@ func (g *z80cg) stackSlot() int {
 func (g *z80cg) wordStore(addr, pair string) string {
 	if g.wide24() && g.adlWideCell(addr) {
 		// a scalar 16-bit global owns a third (padding) byte in ADL, so the
-		// 24-bit store is legal: bits 16-23 land in the padding
-		return fmt.Sprintf("    LD (%s), %s", addr, pair)
+		// 24-bit store is legal: bits 16-23 land in the padding. The
+		// @adlpad marker tells the ADL text pass that the store reads only
+		// bits 0-15 of the pair (nothing reads the padding as data).
+		return fmt.Sprintf("    LD (%s), %s ; @adlpad", addr, pair)
 	}
 	if g.wide24() {
 		return fmt.Sprintf("    PUSH AF\n    LD A, %s\n    LD (%s), A\n    LD A, %s\n    LD (%s+1), A\n    POP AF",

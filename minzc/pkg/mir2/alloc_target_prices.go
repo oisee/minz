@@ -114,3 +114,178 @@ func targetMemCost(c int, cls RegClass, p allocPrices) int {
 	}
 	return c - z80timing.MemRoundTrip8 + mem
 }
+
+// CostHalfCopies and CostWordCopies: a copy-affinity edge between two
+// register homes costs the sequence the eZ80 emitter emits for that copy
+// (copyForms), per direction, instead of a register move per byte: byte
+// copies (an index half meeting H, L or the other index pair goes through
+// the shadow A, 5-6 cycles) and word/pointer copies between pairs. Only
+// targets whose forms are priced in their own cycles have them. Measured
+// on the eZ80 (ADR 0056, "Decision 3 status"): byte copies pay and are on
+// by default; word copies help the measured-profile build but not every
+// static one and stay opt-in.
+const (
+	CostHalfCopies TargetCostParts = 1 << 4
+	CostWordCopies TargetCostParts = 1 << 6
+)
+
+// CostShiftHomes: the result of a word left shift by 1..4 is charged the
+// shift's price in each register home relative to HL (shiftForms).
+// Measured and rejected as a default: see ADR 0056 "Decision 3 status".
+const CostShiftHomes TargetCostParts = 1 << 5
+
+// copyForms is the sequence the emitter (emitMov, emitLD8) and the ADL text
+// pass (adlLocalRewrites) produce for one copy of a value of the given width
+// from home `from` to home `to`, when the source dies at the copy — the only
+// copies that carry an affinity edge, since the two values do not interfere.
+// It is the single description of those sequences for the allocator; the
+// inventory test (TestPriceInventory) and TestEZ80CopyFormsMatchEmitter check
+// it against what the emitter really emits. ok is false for a home it does
+// not describe (memory, shadow, flags); the caller keeps its own price.
+//
+// Word values (9..16 bits) and wide ones (17..24 bits: pointers in ADL):
+//   - HL <-> DE: EX DE,HL (the source is dead).
+//   - IX/IY -> any pair: LEA rr,IX+0.
+//   - between BC and HL/DE: a word is two byte loads (the text pass turns
+//     the emitter's PUSH/POP into them when the destination's upper byte is
+//     dead, as it is for a word stored, compared or used by byte operations;
+//     a later 24-bit read keeps the PUSH/POP); a pointer (all 24 bits)
+//     stays PUSH/POP.
+//   - a word HL -> IX/IY: EX DE,HL / LD IXH,D / LD IXL,E / EX DE,HL; DE/BC
+//     -> IX/IY: two prefixed byte loads. A wide value needs all 24 bits:
+//     PUSH rr / POP IX.
+//
+// Bytes: LD r,r'; a DD/FD-prefixed load when one side is an index half and
+// the other A..E; through the shadow A (EX AF,AF' / LD A,src / LD dst,A /
+// EX AF,AF') when an index half meets H or L or a half of the other index
+// pair (the prefix would substitute H/L).
+func copyForms(from, to string, width int) ([]FormCount, bool) {
+	if from == to {
+		return nil, true
+	}
+	index := func(r string) bool { return r == "IX" || r == "IY" }
+	primary := func(r string) bool { return r == "HL" || r == "DE" || r == "BC" }
+	if width > 8 {
+		if !(index(from) || primary(from)) || !(index(to) || primary(to)) {
+			return nil, false
+		}
+		switch {
+		case from == "HL" && to == "DE" || from == "DE" && to == "HL":
+			return []FormCount{{FormEXDEHL, 1}}, true
+		case index(from):
+			return []FormCount{{FormLEA, 1}}, true
+		case primary(to) && width > 16:
+			return []FormCount{{FormPUSHrr, 1}, {FormPOPrr, 1}}, true
+		case primary(to):
+			return []FormCount{{FormLDrr, 2}}, true
+		case width > 16:
+			return []FormCount{{FormPUSHrr, 1}, {FormPOPIX, 1}}, true
+		case from == "HL":
+			return []FormCount{{FormEXDEHL, 2}, {FormLDrIXH, 2}}, true
+		default:
+			return []FormCount{{FormLDrIXH, 2}}, true
+		}
+	}
+	half := func(r string) bool { return r == "IXH" || r == "IXL" || r == "IYH" || r == "IYL" }
+	reg8 := func(r string) bool {
+		switch r {
+		case "A", "B", "C", "D", "E", "H", "L":
+			return true
+		}
+		return false
+	}
+	if !(half(from) || reg8(from)) || !(half(to) || reg8(to)) {
+		return nil, false
+	}
+	hl := func(r string) bool { return r == "H" || r == "L" }
+	switch {
+	case reg8(from) && reg8(to):
+		return []FormCount{{FormLDrr, 1}}, true
+	case half(from) && half(to) && from[:2] == to[:2]:
+		return []FormCount{{FormLDrIXH, 1}}, true
+	case half(from) && half(to):
+		return []FormCount{{FormEXAF, 2}, {FormLDrIXH, 2}}, true
+	case hl(from) || hl(to):
+		return []FormCount{{FormEXAF, 2}, {FormLDrIXH, 1}, {FormLDrr, 1}}, true
+	}
+	return []FormCount{{FormLDrIXH, 1}}, true
+}
+
+// copyPrice is copyForms priced in allocator units on t, or false when t
+// has no own cycle prices or copyForms does not describe the homes.
+func (t *Target) copyPrice(from, to PhysLoc, width int) (int, bool) {
+	if t == nil || from.Kind == LocMem || to.Kind == LocMem {
+		return 0, false
+	}
+	if _, own := t.costs[FormLDrr]; !own {
+		return 0, false
+	}
+	seq, ok := copyForms(from.Name, to.Name, width)
+	if !ok {
+		return 0, false
+	}
+	c, ok := t.SeqCost(seq...)
+	return c.T * allocUnitsPerCycle, ok
+}
+
+// shiftForms is the sequence the emitter produces for a word left shift by
+// k (1..4) whose result is in home `home` and whose operand is already
+// there (genShift; a copy into the home is the copy edge's price): ADD HL,HL
+// per bit in HL, ADD IX,IX in an index pair, SLA lo / RL hi in DE or BC.
+func shiftForms(home string, k int) ([]FormCount, bool) {
+	switch home {
+	case "HL":
+		return []FormCount{{FormADDHLrr, k}}, true
+	case "IX", "IY":
+		return []FormCount{{FormADDIXrr, k}}, true
+	case "DE", "BC":
+		return []FormCount{{FormSRLr, 2 * k}}, true
+	}
+	return nil, false
+}
+
+// applyWordShiftHomeCosts adds to the result of every word left shift by a
+// constant 1..4 the price of the shift in each register home relative to HL
+// (shiftForms on the target, CostShiftHomes): the class costs price every
+// primary pair alike, while the shift costs 1 cycle per bit in HL and 4 in
+// DE or BC.
+func applyWordShiftHomeCosts(f *Func, states map[Reg]*regState, locs []PhysLoc, weights map[string]int, t *Target) {
+	consts := map[Reg]int64{}
+	for _, b := range f.Blocks {
+		for _, x := range b.Insts {
+			if x.Op == OpConst {
+				consts[x.Dst] = x.Imm
+			}
+		}
+	}
+	price := func(home string, k int) (int, bool) {
+		seq, ok := shiftForms(home, k)
+		if !ok {
+			return 0, false
+		}
+		c, ok := t.SeqCost(seq...)
+		return c.T * allocUnitsPerCycle, ok
+	}
+	for _, b := range f.Blocks {
+		w := 1
+		if weights != nil && weights[b.Label] > 0 {
+			w = weights[b.Label]
+		}
+		for _, x := range b.Insts {
+			k, ok := consts[x.Src[1]]
+			if x.Op != OpShl || x.Ty == nil || x.Ty.Width() != 16 || !ok || k < 1 || k > 4 || states[x.Dst] == nil {
+				continue
+			}
+			base, _ := price("HL", int(k))
+			cv := states[x.Dst].costs
+			for i, l := range locs {
+				if cv[i] >= InfCost {
+					continue
+				}
+				if c, ok := price(l.Name, int(k)); ok && c > base {
+					cv[i] = min(cv[i]+(c-base)*w, InfCost-1)
+				}
+			}
+		}
+	}
+}

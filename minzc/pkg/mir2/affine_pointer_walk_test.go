@@ -114,7 +114,7 @@ func TestRestoredHLWordStore(t *testing.T) {
 		{"LD (HL), E\n INC HL\n LD (HL), D\n INC HL", false},
 		{"LD (HL), E\n INC HL\n JR skip\n LD (HL), D\n DEC HL", false},
 	} {
-		if got := restoredHLWordStore(tc.asm); got != tc.want {
+		if got := restoredHLWordStore(tc.asm, false); got != tc.want {
 			t.Fatal(tc.asm, got)
 		}
 	}

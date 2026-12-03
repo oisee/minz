@@ -1182,7 +1182,10 @@ func allocationTable(opt Options, ct mir2.CostTable, name string) mir2.CostTable
 	// Execution-frequency weights (W39 stage 1, pbqp_frequency.go).
 	if z, ok := mir2.AllocKnobs(allocationCost); ok && w39Target(opt) {
 		z.LoopWeightCap = w39Int("MZ_W39_LOOPCAP", 3)
-		z.LoopWeightBase = w39Int("MZ_W39_LOOPBASE", 8)
+		// Base 7, not 8 (W95): measured after the emitter's index-pair
+		// sequences and copy prices (ADR 0056 decision 3), the large eZ80
+		// program gained on both sources with the benchmark unchanged.
+		z.LoopWeightBase = w39Int("MZ_W39_LOOPBASE", 7)
 		z.AccPressurePerUse = w39Int("MZ_W39_ACCUSE", 8)
 		z.CopyAffinity = w39Int("MZ_W39_AFF", 1) != 0
 		allocationCost = z

@@ -287,21 +287,25 @@ func affEdges(aff copyAffinity) map[Reg]map[Reg]int {
 // pbqpSolve is PBQPAllocate's solver core.  remat names vregs that hold no
 // physical location: they are excluded from the interference graph so they
 // constrain nothing, and get LocRemat in the result.
-func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *AllocResult {
-	info := collectRegInfo(f)
+// pbqpProblem builds the solve's cost model: every value's cost vector over
+// allLocs (class costs, nudges and pressure terms) and the copy-affinity
+// edges. pbqpSolve minimises it; PBQPAssignmentCost prices one assignment
+// with it (the allocator's charge for a home choice, ADR 0056 decision 3).
+func pbqpProblem(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) (info map[Reg]RegInfo, ig *InterferenceGraph, allLocs []PhysLoc, states map[Reg]*regState, raw map[Reg][]int, aff copyAffinity) {
+	info = collectRegInfo(f)
 
 	// Pre-PBQP: propagate class hints through phi-web edges and return values.
 	// This ensures ALU op results (ClassAcc) flow to block params that feed
 	// returns, so PBQP assigns them to A without spurious LD C,A copies.
 	propagateClassHints(f, info)
 
-	ig := BuildInterferenceGraph(f, lr)
-	allLocs := ct.Locs()
+	ig = BuildInterferenceGraph(f, lr)
+	allLocs = ct.Locs()
 
 	// Collect candidates for each virtual reg.  Rematerialised constants hold
 	// no location, so they are not solved for and must not constrain their
 	// neighbours either.
-	states := make(map[Reg]*regState, len(info))
+	states = make(map[Reg]*regState, len(info))
 	for r, ri := range info {
 		if remat[r] {
 			ig.removeNode(r)
@@ -311,7 +315,7 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 	}
 
 	// Build weighted cost vectors.
-	raw := nodeCosts(f, info, ct, allLocs)
+	raw = nodeCosts(f, info, ct, allLocs)
 	for r, cv := range raw {
 		if rs := states[r]; rs != nil {
 			rs.costs = cv
@@ -343,18 +347,33 @@ func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *A
 		// only meaningful for a table that understands those classes.
 		applyAsmClobberCosts(f, lr, states, allLocs, ct)
 		applyADLWideMulClobberCosts(f, lr, states, allLocs, wideMulWeights(f, ct), prices.MulStage, own && z.TargetCosts&CostMulStage != 0)
+		if own && z.TargetCosts&CostShiftHomes != 0 && z.Target != nil {
+			applyWordShiftHomeCosts(f, states, allLocs, loopWeightsFor(f, ct), z.Target)
+		}
 	}
 
 	if z, ok := AllocKnobs(ct); ok && z.Pins != nil {
 		applySpillPins(states, allLocs, z.Pins)
 	}
-	var aff copyAffinity
 	if z, ok := AllocKnobs(ct); ok && z.CopyAffinity {
 		aff = buildCopyAffinity(f, ig, states, loopWeightsFor(f, ct))
 		if p, own := z.prices(); own {
 			aff.pairCopy = p.PairCopy
+			if t, parts := z.Target, z.TargetCosts&(CostHalfCopies|CostWordCopies); parts != 0 && t != nil {
+				aff.price = func(from, to PhysLoc, width int) (int, bool) {
+					if width <= 8 && parts&CostHalfCopies == 0 || width > 8 && parts&CostWordCopies == 0 {
+						return 0, false
+					}
+					return t.copyPrice(from, to, width)
+				}
+			}
 		}
 	}
+	return info, ig, allLocs, states, raw, aff
+}
+
+func pbqpSolve(f *Func, lr *LivenessResult, ct CostTable, remat map[Reg]bool) *AllocResult {
+	info, ig, allLocs, states, raw, aff := pbqpProblem(f, lr, ct, remat)
 
 	result := &AllocResult{Locs: make(map[Reg]PhysLoc)}
 	debug := pbqpDebugFunc != "" && f.Name == pbqpDebugFunc

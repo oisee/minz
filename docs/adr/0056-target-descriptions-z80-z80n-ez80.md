@@ -495,3 +495,85 @@ Price the IX/IY pair copies and byte-wise half moves the emitter really
 emits (decision 3) and measure the profile again; uncap the remaining
 consumer that bounds weights at 8 only when it was tuned for 8^depth; make
 the profile per call site for inlining decisions.
+
+## Decision 3 status (2026-12-03): the allocator learns the emitter's prices (eZ80)
+
+### Inventory
+
+`TestPriceInventory` (`pkg/mir2/price_inventory_test.go`, run with
+`MZ_PRICE_INVENTORY=FILE`) builds one probe function per emitter operation
+and choice of homes: the parameters arrive in the chosen homes, the
+operation runs, and every value kept is stored to its own global, then
+every register is overwritten, so the ADL text pass sees exactly what is
+live. Each probe runs in three contexts (operands dead after the operation,
+live, and live with every other register busy) and is compared with a
+probe without the operation. The emitted cycles (ez80emu, after every text
+pass) are set against the allocator's charge for the same assignment
+(`pbqpProblem`, the solve's cost model, priced on the eZ80 speed table).
+`TestPriceInventoryZ80` does the same for the Z80 with static T-states.
+Rows: pair copies between HL, DE, BC, IX, IY and a memory home (word and
+pointer), byte moves between every byte home, byte and word loads and
+stores through every pointer home, word add, sub, compare, add of a
+constant, shifts by one, word multiply, byte add with an index-half
+operand, call argument and result moves, values live across a call.
+
+What it found, on main before this change (emitted cycles vs charge, dead
+context): a word sub with its result in BC copied the operand into BC and
+back (27 vs 2); a word add with its result in IX went through HL even when
+`ADD IX,DE` applies (10 vs 2); a NEG of an index-pair value copied it to HL
+byte by byte through A and the stack (the `PUSH AF / LD A,IXL / LD H,A …`
+of the Stage D note); a word in IX stored through HL took the shadow-A
+transit and, with HL live, a PUSH/POP HL around it (22 vs 2); a word in IX
+stored to a global went byte by byte. A copy between H or L and an index
+half costs 5 cycles (shadow A) and between halves of IX and IY 6, charged 1.
+Word copies: HL→IX 6, DE/BC→IX 4, IX→any 3 (LEA), HL↔DE 1, primary↔BC 2
+(8 with a later 24-bit read), all charged 2.
+
+### Changes
+
+1. Emitter (ADL only): the word copy in NEG and wide truncation is one pair
+   copy; `ADD IX,rr` in place; a word SUB's left operand goes straight into
+   HL; `LD (nn),IX` into a padded word global; a word in IX/IY stored
+   through HL is copied with `LEA` into a free DE/BC; the HL INC/DEC of such
+   stores is recognised as restored. A pair store into a padded word cell
+   is marked `@adlpad`, so the text pass knows it reads bits 0-15 only and
+   keeps byte copies legal upstream. `TestEZ80HomeSequences` runs these
+   with random homes, contents and liveness (mutation-checked).
+2. One cost source: `copyForms` describes the copy sequences as target
+   forms (new forms `FormLDrIXH`, `FormEXAF`, `FormADDIXrr`, checked against
+   ez80emu), `Target.copyPrice` prices them, and copy-affinity edges are
+   priced per direction from it. `TestEZ80CopyFormsMatchEmitter` checks
+   every word pair copy and every byte copy touching an index half against
+   what the emitter emits. Byte copies (`CostHalfCopies`) are on by
+   default for the eZ80; word copies (`CostWordCopies`) and the word-shift
+   home price (`CostShiftHomes`) are opt-in (`MZ_W51_TCOST`).
+
+### Measured (merged main eafeddfc8 = reference)
+
+| | main | emitter (1) | + byte copies (2) |
+|---|---:|---:|---:|
+| natural source, static | 2,074,919 | 2,061,126 | 2,057,539 |
+| natural, measured profile | 2,140,661 | 2,127,560 | 2,127,530 |
+| natural, fold on | 2,080,113 | 2,085,125 | 2,081,538 |
+| natural, fold on + profile | 2,101,722 | 2,087,069 | 2,087,039 |
+| restructured, static | 1,580,542 | 1,565,051 | 1,564,312 |
+| restructured, profile | 1,584,091 | 1,568,404 | 1,568,364 |
+| eZ80 benchmark (default / size) | 1 / 1 | 1.0000 / 0.9997 | unchanged |
+
+Gap examples: x3 9319→9285, x4 14982→14652, x6 4164→4132, x7
+30763→30358, x8 8776→8728, x9 13057→12803; budgets lowered.
+
+Rejected, measured: word copies priced (natural −2.4k, profile −32.7k, but
+restructured +4.6k and x9 above its budget); word copies only (natural
++1.2k); word copies with the shift home price (natural −13.9k but
+restructured +16.2k and `mul8x8` 2.18x slower). Measured weights still lose
+(+3.4 % on the natural source): with word copies priced the gap halves
+(+1.8 %), so part of the loss is that price; the rest is in operations
+whose cost depends on the result home (shifts, word add/sub into BC or
+IX) that the class costs price alike.
+
+Loop weight base 7 instead of 8 (`MZ_W39_LOOPBASE`), retried on top of
+(1) and (2): natural 2,057,539 → 2,047,627, restructured 1,564,312 →
+1,563,818, x9 12803 → 12715, benchmark and profile results unchanged; now
+the default for the eZ80. The early-exit bound fold still loses (natural,
+fold on: 2,071,626) and stays opt-in.
