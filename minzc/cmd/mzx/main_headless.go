@@ -36,7 +36,7 @@ func main() {
 	demoFlag := flag.String("demo", "", "Launch an embedded demo")
 	demoList := flag.Bool("list-demos", false, "List embedded demos")
 	demoRoot := flag.String("data-dir", "", "Persistent demo data directory")
-	modelFlag := flag.String("model", "48k", "Machine profile: 48k, 128k, pentagon, scorpion-memory")
+	modelFlag := flag.String("model", "48k", "Machine profile: 48k, 128k, pentagon, pentagon256, pentagon512, pentagon1024, scorpion-memory")
 	romFlag := flag.String("rom", "", "Path to ROM file")
 	snapshotFlag := flag.String("snapshot", "", "Path to .sna snapshot file")
 	trdFlag := flag.String("trd", "", "Attach a TR-DOS image through emulator API traps")
@@ -56,6 +56,10 @@ func main() {
 	runFlag := flag.String("run", "", "Load and run: FILE@ADDR (shortcut)")
 	rzxFlag := flag.String("rzx", "", "Replay RZX recording file (overrides --frames)")
 	keyScriptFlag := flag.String("key-script", "", "Native keyboard-matrix transitions JSON (zero-based frames)")
+	turboSoundFlag := flag.Bool("turbosound", false, "Add a second AY (TurboSound: $FF/$FE on $FFFD select chip 0/1); 128k/pentagon")
+	ayChipsFlag := flag.Int("ay-chips", 0, "AY chips in all, 1-3 (3: ZX Spectrum Next TurboSound selection, $FD = chip 2); 128k/pentagon")
+	psgFlag := flag.String("psg", "", "Write PREFIX_chipN.psg: the AY register writes of each chip (recording starts on its first write)")
+	wavFlag := flag.String("wav", "", "Write the AY output (both chips mixed with --turbosound) as a 44.1 kHz stereo WAV")
 	flag.Parse()
 	keys, keyErr := loadKeyScript(*keyScriptFlag)
 	if keyErr != nil {
@@ -83,7 +87,7 @@ func main() {
 			}
 		}
 		machine, err = spectrum.New48K(romData)
-	case "128k", "pentagon", "scorpion-memory":
+	case "128k", "pentagon", "pentagon256", "pentagon512", "pentagon1024", "scorpion-memory":
 		romData := embedded48ROM
 		if *romFlag != "" {
 			romData, err = os.ReadFile(*romFlag)
@@ -99,18 +103,46 @@ func main() {
 		}
 		if *modelFlag == "scorpion-memory" {
 			machine, err = spectrum.NewScorpionMemory256(rom0, rom1)
+		} else if kb, ok := map[string]int{"pentagon256": 256, "pentagon512": 512, "pentagon1024": 1024}[*modelFlag]; ok {
+			machine, err = spectrum.NewPentagon(rom0, rom1, kb)
 		} else {
 			machine, err = spectrum.NewPentagon128(rom0, rom1)
 		}
 	default:
-		log.Fatalf("unknown machine model %s (48k, 128k, pentagon, scorpion-memory)", *modelFlag)
+		log.Fatalf("unknown machine model %s (48k, 128k, pentagon, pentagon256, pentagon512, pentagon1024, scorpion-memory)", *modelFlag)
 	}
 	if err != nil {
 		log.Fatalf("Machine init: %v", err)
 	}
 
+	if *turboSoundFlag {
+		if err := machine.EnableTurboSound(); err != nil {
+			log.Fatalf("--turbosound: %v", err)
+		}
+	}
+	if *ayChipsFlag != 0 {
+		if err := machine.EnableTurboSoundN(*ayChipsFlag); err != nil {
+			log.Fatalf("--ay-chips: %v", err)
+		}
+	}
+	if (*psgFlag != "" || *wavFlag != "") && machine.AY == nil {
+		log.Fatal("--psg/--wav need a machine with an AY (128k, pentagon)")
+	}
+	chips := []*spectrum.AYChip{machine.AY, machine.AY2, machine.AY3}
+	if *psgFlag != "" {
+		for _, ay := range chips {
+			if ay != nil {
+				ay.SetPSGAutoCapture(true)
+			}
+		}
+	}
+	audio := &headlessAudio{}
+
 	if *trdWriteback && *trdFlag == "" {
 		log.Fatal("--trd-writeback requires --trd")
+	}
+	if machine.Memory.PentagonPages() > 8 && *saveSnapshotFlag != "" {
+		log.Fatal("SNA cannot preserve Pentagon extended pages; extended snapshot format not implemented")
 	}
 	if *modelFlag == "scorpion-memory" && *saveSnapshotFlag != "" {
 		log.Fatal("SNA cannot preserve Scorpion extended banks; extended snapshot format not implemented")
@@ -184,11 +216,15 @@ func main() {
 		page := -1
 		if len(addressParts) == 2 {
 			page, err = strconv.Atoi(addressParts[1])
-			if err != nil || page < 0 || page > 15 {
-				log.Fatal("--load page must be 0..15")
+			maxPage := 7
+			if machine.Memory.ScorpionPagingEnabled() {
+				maxPage = 15
 			}
-			if page > 7 && !machine.Memory.ScorpionPagingEnabled() {
-				log.Fatal("extended RAM load requires scorpion-memory")
+			if n := machine.Memory.PentagonPages(); n > 8 {
+				maxPage = n - 1
+			}
+			if err != nil || page < 0 || page > maxPage {
+				log.Fatalf("--load page must be 0..%d on this model", maxPage)
 			}
 			if int(addr&0x3fff)+len(data) > 16384 {
 				log.Fatal("--load crosses physical bank boundary")
@@ -313,6 +349,11 @@ func main() {
 	for i := 0; i < frames; i++ {
 		keys.apply(i, machine.Keyboard)
 		machine.RunFrame()
+		if *wavFlag != "" {
+			audio.drain(chips)
+		} else {
+			drainAY(chips)
+		}
 
 		// SCR dump (raw 6912-byte VRAM)
 		if *dumpSCR != "" {
@@ -362,6 +403,27 @@ func main() {
 			log.Fatalf("Save SNA: %v", err)
 		}
 		fmt.Fprintf(os.Stderr, "Snapshot: %s\n", *saveSnapshotFlag)
+	}
+
+	if *psgFlag != "" {
+		for i, ay := range chips {
+			if ay == nil {
+				continue
+			}
+			if b := ay.PSGStop(); len(b) > 16 {
+				path := fmt.Sprintf("%s_chip%d.psg", *psgFlag, i)
+				if err := os.WriteFile(path, b, 0o644); err != nil {
+					log.Fatalf("PSG: %v", err)
+				}
+				fmt.Fprintf(os.Stderr, "PSG: %s\n", path)
+			}
+		}
+	}
+	if *wavFlag != "" {
+		if err := audio.writeWAV(*wavFlag); err != nil {
+			log.Fatalf("WAV: %v", err)
+		}
+		fmt.Fprintf(os.Stderr, "WAV: %s\n", *wavFlag)
 	}
 
 	if saved > 0 {

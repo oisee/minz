@@ -29,6 +29,11 @@ type Ports struct {
 
 	// AY-3-8912 sound chip (nil if not present)
 	ay *AYChip
+	// TurboSound: extra AY chips and the chip selected through $FFFD
+	// (ZX Spectrum Next convention %1LR111cc: cc 11 = chip 0, 10 = chip 1, 01 = chip 2)
+	ay2   *AYChip
+	ay3   *AYChip
+	ayCur int
 
 	// Covox DAC (nil if not present)
 	covox *Covox
@@ -88,6 +93,9 @@ func NewPorts(ula *ULA, mem *Memory, kb *Keyboard, beep *Beeper, hasContention b
 		})
 	}
 
+	if mem.pentPages == 64 {
+		p.Register(&PortDevice{Mask: 0xffff, Value: 0xeff7, Name: "Pentagon 1024 EFF7", Write: func(addr uint16, val byte) { mem.SetEFF7(val) }})
+	}
 	if mem.scorpionPaging {
 		p.Register(&PortDevice{Mask: 0xf002, Value: 0x1000, Name: "Scorpion 1FFD memory", Write: func(addr uint16, val byte) { mem.SetScorpionPaging(val) }})
 	}
@@ -227,22 +235,57 @@ func (p *Ports) SetAY(ay *AYChip) {
 	})
 }
 
+// SetTurboSound attaches a second AY (TurboSound, as on many Pentagons).
+// Writing $FF to $FFFD selects chip 0 and $FE selects chip 1; register
+// selects and data writes then go to the selected chip. Chip 0 is selected
+// after attaching. Without a second chip these values are ordinary register
+// selects (masked to 0-15, as before).
+func (p *Ports) SetTurboSound(ay2 *AYChip) {
+	p.ay2 = ay2
+	p.ayCur = 0
+}
+
+// curAY returns the chip that register selects and data writes address.
+func (p *Ports) curAY() *AYChip {
+	if p.ayCur == 1 && p.ay2 != nil {
+		return p.ay2
+	}
+	if p.ayCur == 2 && p.ay3 != nil {
+		return p.ay3
+	}
+	return p.ay
+}
+
 func (p *Ports) readAY(addr uint16) byte {
-	if p.ay == nil {
+	ay := p.curAY()
+	if ay == nil {
 		return 0xFF
 	}
-	return p.ay.ReadRegister(p.ay.selectedReg)
+	return ay.ReadRegister(ay.selectedReg)
 }
 
 func (p *Ports) writeAYSelect(addr uint16, val byte) {
-	if p.ay != nil {
-		p.ay.selectedReg = val & 0x0F
+	if p.ay2 != nil && val&0x9C == 0x9C {
+		switch val & 3 {
+		case 3:
+			p.ayCur = 0
+		case 2:
+			p.ayCur = 1
+		case 1:
+			if p.ay3 != nil {
+				p.ayCur = 2
+			}
+		}
+		return
+	}
+	if ay := p.curAY(); ay != nil {
+		ay.selectedReg = val & 0x0F
 	}
 }
 
 func (p *Ports) writeAYData(addr uint16, val byte) {
-	if p.ay != nil {
-		p.ay.WriteRegister(p.ay.selectedReg, val)
+	if ay := p.curAY(); ay != nil {
+		ay.WriteRegister(ay.selectedReg, val)
 	}
 }
 
@@ -447,3 +490,11 @@ func (p *Ports) WritePortInternal(addr uint16, val byte, contend bool) {
 
 func (p *Ports) ContendPortPreio(addr uint16)  {}
 func (p *Ports) ContendPortPostio(addr uint16) {}
+
+// SetTurboSound3 attaches a third AY. Selection follows the ZX Spectrum Next
+// TurboSound convention: a value %1LR111cc written to $FFFD selects chip 0
+// (cc = 11, e.g. $FF), chip 1 (10, $FE) or chip 2 (01, $FD); the L/R bits
+// are not modelled. A selection naming a chip that is not fitted is ignored.
+func (p *Ports) SetTurboSound3(ay3 *AYChip) {
+	p.ay3 = ay3
+}

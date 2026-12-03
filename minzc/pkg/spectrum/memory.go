@@ -16,6 +16,11 @@ type Memory struct {
 	scorpionPaging bool
 	scorpionPort   byte
 	pagingPort     byte
+	// Optional Pentagon 256/512/1024 memory: pentPages RAM pages in all,
+	// pages 8.. live in pentExt; eff7 is the last value written to port $EFF7.
+	pentPages int
+	pentExt   [][16384]byte
+	eff7      byte
 
 	// Current page mappings (index into ROM/RAM arrays)
 	romPage   int // which ROM page at $0000-$3FFF
@@ -295,6 +300,9 @@ func (m *Memory) SetPaging(val byte) {
 
 	m.pagingPort = val
 	m.ramPageHi = int(val & 0x07)
+	if m.pentPages > 8 {
+		m.ramPageHi |= m.pentagonHighBits(val)
+	}
 	if m.scorpionPaging {
 		m.ramPageHi |= int((m.scorpionPort & 0x10) >> 1)
 	}
@@ -314,7 +322,7 @@ func (m *Memory) SetPaging(val byte) {
 	if m.scorpionPaging && m.scorpionPort&2 != 0 {
 		m.romPage = 2
 	}
-	if val&0x20 != 0 {
+	if val&0x20 != 0 && !m.pentagon1024Mode() {
 		m.pagingLocked = true
 	}
 }
@@ -354,6 +362,9 @@ func (m *Memory) ReadRAMDirect(page int, offset uint16) byte {
 		if m.scorpionPaging && page >= 8 && page < 16 {
 			return m.ExtendedRAM[page-8][offset]
 		}
+		if page >= 8 && page < m.pentPages {
+			return m.pentExt[page-8][offset]
+		}
 	}
 	return 0
 }
@@ -368,6 +379,9 @@ func (m *Memory) WriteRAMDirect(page int, offset uint16, val byte) {
 		if m.scorpionPaging && page >= 8 && page < 16 {
 			m.ExtendedRAM[page-8][offset] = val
 		}
+		if page >= 8 && page < m.pentPages {
+			m.pentExt[page-8][offset] = val
+		}
 	}
 }
 
@@ -376,6 +390,7 @@ func (m *Memory) ResetPaging() {
 	m.pagingLocked = false
 	m.scorpionPort = 0
 	m.pagingPort = 0
+	m.eff7 = 0
 	m.romPage = 0
 	m.ramPageHi = 0
 	m.screenPage = 5
@@ -398,7 +413,7 @@ func (m *Memory) ROMPages() *[4][16384]byte {
 
 // PagingState reconstructs the port $7FFD value from current state.
 func (m *Memory) PagingState() byte {
-	if m.scorpionPaging {
+	if m.scorpionPaging || m.pentPages > 8 {
 		return m.pagingPort
 	}
 	var val byte
@@ -429,4 +444,52 @@ func (m *Memory) SetScorpionPaging(val byte) {
 	}
 	m.scorpionPort = val
 	m.SetPaging(m.pagingPort)
+}
+
+// ---- Pentagon 256/512/1024 memory ----
+//
+// The common scheme (clones differ; this is the one modelled):
+//   - $7FFD bits 0-2 select RAM page bits 0-2 at $C000, as on any 128K;
+//   - Pentagon 256: bit 6 is page bit 3 (16 pages);
+//   - Pentagon 512: bits 6 and 7 are page bits 3 and 4 (32 pages);
+//   - Pentagon 1024: also bit 5 is page bit 5 (64 pages) while bit 2 of
+//     port $EFF7 is 0 ("1024 mode", the value after reset); then bit 5 does
+//     not lock paging. With $EFF7 bit 2 = 1 bit 5 locks as on a 128K and
+//     only 32 pages are reachable.
+// Unused page bits are ignored, so larger page numbers wrap (a program can
+// size memory by writing signatures and looking for the wrap).
+
+// EnablePentagonMemory switches the 128K layout to Pentagon 256, 512 or 1024
+// KB (kb). Configure before constructing Ports (the $EFF7 port is registered
+// only for 1024). It resets paging.
+func (m *Memory) EnablePentagonMemory(kb int) error {
+	pages := map[int]int{256: 16, 512: 32, 1024: 64}[kb]
+	if pages == 0 || m.is48K || m.scorpionPaging {
+		return fmt.Errorf("pentagon memory: %d KB not supported here (256, 512, 1024 on a 128K layout)", kb)
+	}
+	m.pentPages = pages
+	m.pentExt = make([][16384]byte, pages-8)
+	m.ResetPaging()
+	return nil
+}
+
+// PentagonPages returns the number of RAM pages of a Pentagon 256/512/1024
+// layout (0 for the plain 128K layout).
+func (m *Memory) PentagonPages() int { return m.pentPages }
+
+// SetEFF7 handles a write to port $EFF7 (Pentagon 1024: bit 2 = 128K mode).
+// The new mode applies from the next $7FFD write.
+func (m *Memory) SetEFF7(val byte) { m.eff7 = val }
+
+func (m *Memory) pentagon1024Mode() bool { return m.pentPages == 64 && m.eff7&0x04 == 0 }
+
+func (m *Memory) pentagonHighBits(val byte) int {
+	hi := int(val>>6&1) << 3
+	if m.pentPages >= 32 {
+		hi |= int(val>>7&1) << 4
+	}
+	if m.pentagon1024Mode() {
+		hi |= int(val>>5&1) << 5
+	}
+	return hi
 }
