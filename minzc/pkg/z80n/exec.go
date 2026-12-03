@@ -112,17 +112,12 @@ func Exec(c *z80.Z80, bus Bus) (t int, ok bool) {
 		bus.NextReg(b2, b3)
 	case 0x92: // NEXTREG reg,A
 		bus.NextReg(b2, c.A)
-	case 0x93: // PIXELDN
-		hl := c.HL()
-		switch {
-		case hl&0x0700 != 0x0700:
-			hl += 0x100
-		case hl&0x00E0 != 0x00E0:
-			hl = hl&0xF8FF + 0x20
-		default:
-			hl = hl&0xF81F + 0x800
-		}
-		c.SetHL(hl)
+	case 0x93: // PIXELDN: y+1 within the 256-line ULA address space (official core t80n.vhd)
+		h, l := c.H, c.L
+		y := (h>>3&3)<<6 | (l>>5)<<3 | h&7
+		y++
+		c.H = h&0xE0 | (y>>6)<<3 | y&7
+		c.L = (y>>3&7)<<5 | l&0x1F
 	case 0x94: // PIXELAD
 		d, e := uint16(c.D), uint16(c.E)
 		c.SetHL(0x4000 + (d&0xC0)<<5 + (d&0x07)<<8 + (d&0x38)<<2 + e>>3)
@@ -143,6 +138,7 @@ func Exec(c *z80.Z80, bus Bus) (t int, ok bool) {
 			c.SetHL(c.HL() - 1)
 		}
 		c.SetBC(c.BC() - 1)
+		c.F = BlockFlags(c.F, c.A+v, c.BC())
 		if in.TLast != 0 {
 			if c.BC() != 0 {
 				next = pc
@@ -173,6 +169,7 @@ func Exec(c *z80.Z80, bus Bus) (t int, ok bool) {
 		}
 		c.SetDE(c.DE() + 1)
 		c.SetBC(c.BC() - 1)
+		c.F = BlockFlags(c.F, 0, c.BC())&^(z80.FLAG_3|z80.FLAG_5) | c.F&(z80.FLAG_3|z80.FLAG_5)
 		if c.BC() != 0 {
 			next = pc
 		} else {
@@ -181,4 +178,20 @@ func Exec(c *z80.Z80, bus Bus) (t int, ok bool) {
 	}
 	c.SetPC(next)
 	return t, true
+}
+
+// BlockFlags is F after LDIX, LDDX, LDIRX, LDDRX and LDPIRX, which the
+// official core runs through its LDI/LDD block-transfer microcode (t80n
+// t80n_mcode.vhd, I_BT): S, Z and C kept, H = 0, N = 0, P/V = (BC != 0)
+// after the decrement, F3 = bit 3 and F5 = bit 1 of n = A + the byte read.
+// LDPIRX keeps F3/F5 (the core does not set up the ALU sum for it).
+func BlockFlags(f, n byte, bc uint16) byte {
+	f = f&(z80.FLAG_S|z80.FLAG_Z|z80.FLAG_C) | n&z80.FLAG_3
+	if n&2 != 0 {
+		f |= z80.FLAG_5
+	}
+	if bc != 0 {
+		f |= z80.FLAG_P
+	}
+	return f
 }

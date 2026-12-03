@@ -49,10 +49,11 @@ func (m *Machine) put(x, y int, c uint16) {
 }
 
 // defaultULA holds the 16 standard Spectrum colours (0-7 normal, 8-15 bright)
-// as 9-bit colours; the reset ULA palettes hold them as ink (0-15) and paper
-// (16-31) entries. UNVERIFIED: the reset contents of the ULA palette (here:
-// entries 0-15 ink and 16-31 paper are the standard colours, normal level
-// %101, bright %111; all other entries RRRGGGBB = index).
+// as 9-bit colours; New puts them in ink (0-15) and paper (16-31) entries,
+// the ULA palette layout of nextreg.txt $40. UNVERIFIED: the palette RAM
+// contents after a reset are not documented (the firmware programs them);
+// here normal level %101, bright %111, all other entries RRRGGGBB = index.
+// LoadNEX programs the palette the official .nexload does (nex.go).
 var defaultULA = func() [16]uint16 {
 	var t [16]uint16
 	for i := 0; i < 16; i++ {
@@ -82,26 +83,37 @@ func (m *Machine) clipBox(w int) (int, int, int, int) {
 	return int(c[0]), int(c[1]), int(c[2]), int(c[3])
 }
 
+// ulaPix is the ULA layer at one window position: its colour, whether it is
+// transparent for blending (global transparency or clip; the "disable ULA"
+// bit does not apply there) and for display (also disabled), and whether it
+// is border.
+type ulaPix struct {
+	c         uint16
+	mixOK, ok bool
+	border    bool
+}
+
 // ulaPixel is the ULA layer (border included) at window position (x, y).
-// The border is not clipped. UNVERIFIED: the ULA clip window ($1A) applies
-// to the 256x192 area only, in its own coordinates; NextReg $68 bit 7 = 1
-// disables the ULA (transparent everywhere, border included).
-func (m *Machine) ulaPixel(x, y int) pix {
-	if m.Regs[0x68]&0x80 != 0 {
-		return pix{}
-	}
+// The clip window ($1A) applies to the 256x192 area only, in its own
+// coordinates, never to the border (zxula.vhd o_ula_clipped); NextReg $68
+// bit 7 disables the ULA output (zxnext.vhd: ula_transparent includes
+// ula_en, ula_mix_transparent does not). The border takes the paper entry
+// 16 + border colour (nextreg.txt $40).
+func (m *Machine) ulaPixel(x, y int) ulaPix {
 	pal := &m.palette[0]
 	if m.Regs[0x43]&2 != 0 {
 		pal = &m.palette[4]
 	}
 	sx, sy := x-32, y-32
 	var idx byte
+	var u ulaPix
 	if sx < 0 || sx >= 256 || sy < 0 || sy >= 192 {
 		idx = 16 + m.border
+		u.border = true
 	} else {
 		x1, x2, y1, y2 := m.clipBox(2)
 		if sx < x1 || sx > x2 || sy < y1 || sy > y2 {
-			return pix{}
+			return u
 		}
 		scr := &m.pages[10] // bank 5: the bitmap and attributes fit in page 10
 		addr := (sy&0xC0)<<5 | (sy&7)<<8 | (sy&0x38)<<2 | sx>>3
@@ -116,21 +128,22 @@ func (m *Machine) ulaPixel(x, y int) pix {
 			idx = ink
 		}
 	}
-	c := pal[idx] & 0x1FF
-	if byte(c>>1) == m.Regs[0x14] {
-		return pix{}
-	}
-	return pix{c: c, ok: true}
+	u.c = pal[idx] & 0x1FF
+	u.mixOK = byte(u.c>>1) != m.Regs[0x14]
+	u.ok = u.mixOK && m.Regs[0x68]&0x80 == 0
+	return u
 }
 
-// l2Row fills out with Layer 2 for window row y. Clip windows: 256x192 in
-// its own coordinates; 320x256 and 640x256 with X in units of 2 window pixels
-// (x1*2 .. x2*2+1) and Y over the full window. Scroll: X = $71 bit 0 : $16,
-// Y = $17, wrapping at the mode's size; in 640x256 the X scroll is in
-// window pixels (2 Layer 2 pixels). UNVERIFIED: clip X doubling for the wide
-// modes, scroll units in 640x256, the $70 palette offset added to the high
-// nibble in the 8-bit modes, and the Layer 2 priority bit (palette bit 15,
-// set by the second $44 byte bit 7) putting a pixel above all layers.
+// l2Row fills out with Layer 2 for window row y (official core layer2.vhd).
+// Clip windows: 256x192 in its own coordinates; 320x256 and 640x256 with X
+// in units of 2 window pixels (x1*2 .. x2*2+1) and Y over the full window;
+// the clip compares the screen position, before scrolling. Scroll: X = $71
+// bit 0 : $16, Y = $17, wrapping at the mode's size (192 rows in 256x192);
+// in 640x256 the X scroll is in window pixels (2 Layer 2 pixels). The $70
+// palette offset is added to the high nibble of the 8-bit pixel (in 4 bpp
+// the pixel is the nibble, so offset*16 + nibble), the high nibble is the
+// left pixel in 640x256, and a palette entry with the priority bit (second
+// $44 byte bit 7) puts the pixel above every layer (nextreg.txt $44).
 func (m *Machine) l2Row(y int, out []pix) {
 	for i := range out {
 		out[i] = pix{}
@@ -191,68 +204,130 @@ func (m *Machine) l2Row(y int, out []pix) {
 	}
 }
 
-// renderRow composes window row y (0-255) into the framebuffer.
+// renderRow composes window row y (0-255) into the framebuffer, following
+// the official core's mixer (zxnext.vhd, "VIDEO PIPELINE STAGE 2"):
 //
-// Layers: S = sprites, L = Layer 2, U = the ULA combined with the tilemap
-// (the tilemap is over the ULA unless the tile's "ULA over" attribute is set
-// and $6B bit 0 is clear). NextReg $15 bits 4-2 give the order:
-// 0 SLU, 1 LSU, 2 SUL, 3 LUS, 4 USL, 5 ULS; 6 and 7 put S on top of a blend
-// of L and U (6: L+U per channel, clamped to 7; 7: L+U-5, clamped to 0..7);
-// where only one of L/U is opaque it shows unblended. A Layer 2 pixel with
-// the priority bit is above everything in orders 0-5. Where every layer is
-// transparent the fallback colour ($4A, RRRGGGBB) shows.
-// UNVERIFIED: the blend arithmetic of orders 6 and 7 and the handling of
-// one transparent layer in them; whether the tilemap takes part in the blend
-// as part of U.
+// U is the ULA combined with the tilemap: the tilemap is over the ULA unless
+// the tile is "below" (its ULA-over attribute, or 512-tile mode, without $6B
+// bit 0) and the ULA pixel is opaque; with $68 bit 0 (stencil) and both
+// layers enabled, U is the AND of the two colours where both are opaque and
+// transparent elsewhere. NextReg $15 bits 4-2 give the order: 0 SLU, 1 LSU,
+// 2 SUL, 3 LUS, 4 USL, 5 ULS. A Layer 2 pixel with the priority bit is on
+// top in every order. In orders 3-5 a border pixel of the ULA goes under an
+// opaque sprite when the tilemap is transparent there.
+//
+// Orders 6 and 7 blend Layer 2 with a blend colour B chosen by $68 bits 6-5
+// (00 ULA, 10 the combined U, 11 tilemap, 01 none). The sum L+B per channel
+// is clamped to 7 (order 6) or, when B is opaque, mapped to 0 for sums up to
+// 4, 7 for sums of 12 or more, else sum-5 (order 7). The stack is then:
+// Layer 2 priority pixel (blended), the "top" layer, sprites, the "bottom"
+// layer, the blended Layer 2 pixel. For B = ULA the tilemap is top (or bottom
+// when below); for B = tilemap the ULA is top when the tile is below, else
+// bottom; for B = U neither exists; for none, the tilemap and ULA are top and
+// bottom by the below flag. Where every layer is transparent the fallback
+// colour ($4A, RRRGGGBB) shows.
 func (m *Machine) renderRow(y int) {
-	sp := m.rowSpr[:]
+	sp := m.sprBuf[y&1][:]
 	l2 := m.rowL2[:]
 	tm := m.rowTile[:]
-	m.spriteRow(y, sp)
 	m.l2Row(y, l2)
 	m.tileRow(y, tm)
 	order := (m.Regs[0x15] >> 2) & 7
 	fallback := rgb8to9(m.Regs[0x4A])
-	tileOverAll := m.Regs[0x6B]&1 != 0
+	tmEn := m.Regs[0x6B]&0x80 != 0
+	ulaEn := m.Regs[0x68]&0x80 == 0
+	stencil := m.Regs[0x68]&1 != 0 && ulaEn && tmEn
+	blendSel := m.Regs[0x68] >> 5 & 3
 	for x := 0; x < ScreenW; x++ {
 		u := m.ulaPixel(x, y)
-		if t := tm[x]; t.ok && (!t.ulaOver || tileOverAll || !u.ok) {
-			u = t
+		ula := pix{c: u.c, ok: u.ok}
+		t := tm[x]
+		below := t.ulaOver
+		if !tmEn {
+			below = m.Regs[0x6B]&1 == 0
+		}
+		var uf pix // U: ULA and tilemap combined
+		switch {
+		case stencil:
+			if ula.ok && t.ok {
+				uf = pix{c: ula.c & t.c, ok: true}
+			}
+		case t.ok && (!below || !ula.ok):
+			uf = t
+		default:
+			uf = ula
 		}
 		s, l := sp[x], l2[x]
+		lprio := l.ok && l.c&prioBit != 0
 		var out pix
-		if l.ok && l.c&prioBit != 0 && order < 6 {
-			out = l
-		} else {
+		switch order {
+		case 0:
+			out = first(prio(l, lprio), s, l, uf)
+		case 1:
+			out = first(l, s, uf)
+		case 2:
+			out = first(prio(l, lprio), s, uf, l)
+		case 3, 4, 5:
+			uu := uf
+			if u.border && !t.ok && s.ok {
+				uu = pix{}
+			}
 			switch order {
-			case 0:
-				out = first(s, l, u)
-			case 1:
-				out = first(l, s, u)
-			case 2:
-				out = first(s, u, l)
 			case 3:
-				out = first(l, u, s)
+				out = first(l, uu, s)
 			case 4:
-				out = first(u, s, l)
-			case 5:
-				out = first(u, l, s)
+				out = first(prio(l, lprio), uu, s, l)
 			default:
-				switch {
-				case s.ok:
-					out = s
-				case l.ok && u.ok:
-					out = pix{c: blend(l.c, u.c, order == 7), ok: true}
-				default:
-					out = first(l, u)
+				out = first(prio(l, lprio), uu, l, s)
+			}
+		default:
+			var mix, top, bot pix
+			switch blendSel {
+			case 0:
+				if u.mixOK {
+					mix = pix{c: u.c, ok: true}
+				}
+				if t.ok && !below {
+					top = t
+				}
+				if t.ok && below {
+					bot = t
+				}
+			case 2:
+				mix = uf
+			case 3:
+				mix = t
+				if ula.ok && below {
+					top = ula
+				}
+				if ula.ok && !below {
+					bot = ula
+				}
+			default:
+				top, bot = t, ula
+				if below {
+					top, bot = ula, t
 				}
 			}
+			bl := pix{}
+			if l.ok {
+				bl = pix{c: blend(l.c, mix, order == 7), ok: true}
+			}
+			out = first(prio(bl, lprio), top, s, bot, bl)
 		}
 		if !out.ok {
 			out.c = fallback
 		}
 		m.put(x, y, out.c)
 	}
+}
+
+// prio returns p when it is a Layer 2 priority pixel, else a transparent pixel.
+func prio(p pix, on bool) pix {
+	if on {
+		return p
+	}
+	return pix{}
 }
 
 func first(p ...pix) pix {
@@ -264,15 +339,25 @@ func first(p ...pix) pix {
 	return pix{}
 }
 
-func blend(a, b uint16, minus5 bool) uint16 {
+// blend adds Layer 2 colour l and blend colour b (zero when b is
+// transparent) per channel: clamped to 7, or for order 7 with b opaque,
+// <= 4 -> 0, >= 12 -> 7, else minus 5.
+func blend(l uint16, b pix, minus5 bool) uint16 {
 	var c uint16
 	for sh := 0; sh <= 6; sh += 3 {
-		v := int(a>>sh&7) + int(b>>sh&7)
-		if minus5 {
+		v := int(l >> sh & 7)
+		if b.ok {
+			v += int(b.c >> sh & 7)
+		}
+		switch {
+		case minus5 && b.ok && v <= 4:
+			v = 0
+		case minus5 && b.ok && v >= 12:
+			v = 7
+		case minus5 && b.ok:
 			v -= 5
 		}
-		v = max(0, min(7, v))
-		c |= uint16(v) << sh
+		c |= uint16(min(7, v)) << sh
 	}
 	return c
 }
@@ -281,6 +366,7 @@ func blend(a, b uint16, minus5 bool) uint16 {
 // RunFrame renders row by row instead).
 func (m *Machine) render() {
 	for y := 0; y < ScreenH; y++ {
+		m.spriteRow(y, m.sprBuf[y&1][:])
 		m.renderRow(y)
 	}
 }

@@ -3,44 +3,56 @@
 //
 // Modelled:
 //   - the Z80N CPU (pkg/z80n), 1792 KB of RAM in 8 KB pages behind MMU0-7,
-//     the CPU speed register with the 28 MHz wait state;
+//     the CPU speed register with the 28 MHz wait state on memory reads;
 //   - video timing selectable per mode (timing.go: vga50 default with the
-//     128K geometry, vga50-48k, pentagon, hdmi50), one maskable interrupt
-//     at each frame start;
+//     128K geometry, vga50-48k, pentagon, vga60, vga60-48k, and the core 2.x
+//     hdmi50), the frame interrupt and the line interrupt as 32/36-cycle
+//     pulses, the active line registers $1E/$1F;
 //   - per-scanline rendering (raster.go): each 320x256 window row is drawn
 //     when the raster reaches it, so CPU or copper changes of registers,
 //     palettes and memory show from the next row on; resolution is one
-//     instruction / one row;
-//   - the copper ($60-$63, four start modes, WAIT/MOVE through the NextReg
-//     write path);
+//     instruction / one row; the sprite line is prepared a line earlier;
+//   - the copper ($60-$64, four start modes, WAIT/MOVE at 28 MHz cycle
+//     timing through the NextReg write path, the line offset $64);
 //   - the ULA screen and border through the ULA palette, with its clip window;
 //   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp shown as the
 //     left pixel of each pair) with palette offset, scroll ($16/$17/$71),
-//     clip window and the palette priority bit;
+//     clip window, the palette priority bit and the port $123B memory
+//     mapping for reads and writes;
 //   - sprites (sprites.go): 128 sprites, 8-bit and 4-bit patterns, ports
-//     $303B/$57/$5B, attributes 0-4, mirror/rotate, scale x1-x8, anchor and
-//     relative (composite and unified) sprites, over-border mode, clip
-//     window, priority order, a per-row sprite limit, status bits;
+//     $303B/$57/$5B and the attribute mirror NextRegs, attributes 0-4,
+//     mirror/rotate, scale x1-x8, anchor and relative (composite and
+//     unified) sprites, over-border mode, clip window, priority order, the
+//     per-line cycle budget, status bits;
 //   - the tilemap (tilemap.go): 40x32 and 80x32, with or without attribute
 //     bytes, 512-tile and text modes, offsets, clip window, transparency;
-//   - layer order ($15: the six SLU orders and two blend modes), global
-//     transparency $14, fallback colour $4A, all eight palettes ($40-$44);
+//   - layer order ($15: the six orders and the two blend modes with the $68
+//     blend source), stencil mode, global transparency $14, fallback colour
+//     $4A, all eight palettes ($40-$44);
 //   - TurboSound Next (three AY chips through port $FFFD);
 //   - esxDOS file calls through RST $08 against a host directory
 //     (esxdos.go), with a modelled transfer rate;
-//   - .nex loading with Layer 2 / ULA loading screens and the file handle
-//     option (nex.go).
+//   - .nex loading as the official loader does it, with Layer 2 / ULA /
+//     tilemap loading screens, V1.3 screens and copper block, and the file
+//     handle option (nex.go).
 //
-// Not modelled: zxnDMA, ULA contention, line interrupts, ULANext, LoRes
-// and Timex modes, the shadow ULA screen and the 128K/+3 paging ports,
-// Layer 2 write/read mapping through port $123B, flash attributes,
-// raster effects inside a row, copper instruction timing, sprite attribute
-// mirror NextRegs, NextZXOS beyond the file calls.
+// Not modelled: zxnDMA, ULA contention, hardware IM2 and the interrupt
+// status registers, CTC and UART, ULANext, ULA+, LoRes and Timex modes, the
+// shadow ULA screen and the 128K/+3 paging ports, ULA scroll ($26/$27),
+// flash attributes, raster effects inside a row, reading sprite attributes
+// or patterns back, NextZXOS beyond the file calls.
 //
-// No Next documentation is present in this repository, and nothing here was
-// checked against real hardware or a reference emulator. Behaviour written
-// from knowledge of the hardware is marked "UNVERIFIED:" in the comments of
-// each file, with the exact assumption, so it can be checked later.
+// Sources (checked 2026-12-03; copies of the pages with their URLs are kept
+// outside the repository): the FPGA core repository's nextreg.txt and
+// ports.txt and its VHDL (gitlab.com/SpectrumNext/ZX_Spectrum_Next_FPGA,
+// commit b047011d, GPL-3.0; read, nothing copied), the distribution's
+// COPPER-v0.1c.TXT, NextZXOS_and_esxDOS_APIs.pdf and nexload.asm
+// (gitlab.com/thesmog358/tbblue), and wiki.specnext.dev (Copper, Sprites,
+// Tilemap, Layer 2, Palettes, NEX file format, Alternative NEX file
+// formats, Refresh Rates). Where they disagree the core wins (noted at the
+// place). Nothing here was run against real hardware or a reference
+// emulator. What the sources leave open is marked "UNVERIFIED:" with the
+// assumption made.
 package nextzx
 
 import (
@@ -97,17 +109,20 @@ type Machine struct {
 	clipIdx  [4]int
 	fs       *fileSys
 
-	rowSpr, rowL2, rowTile [ScreenW]pix
-
-	// SpriteLineLimit is the number of sprites drawn on one row (see sprites.go).
-	SpriteLineLimit int
+	sprNext     int             // next window row whose sprite line is prepared
+	sprBuf      [2][ScreenW]pix // prepared sprite lines (row y in sprBuf[y&1])
+	rowL2       [ScreenW]pix
+	rowTile     [ScreenW]pix
+	lineIntDone bool // the line interrupt fired in this frame
+	intPending  bool // an interrupt pulse is active
+	intEnd      int  // CPU T-state at which the pulse ends
+	l2Off       byte // port $123B bank offset (written with bit 4 set)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
 // off, default palettes.
 func New() *Machine {
-	m := &Machine{fb: make([]byte, ScreenW*ScreenH*4), timing: Timings[DefaultTiming],
-		SpriteLineLimit: DefaultSpriteLineLimit}
+	m := &Machine{fb: make([]byte, ScreenW*ScreenH*4), timing: Timings[DefaultTiming]}
 	for i := range m.rom {
 		m.rom[i] = 0xFF
 	}
@@ -118,8 +133,10 @@ func New() *Machine {
 	m.Regs[0x12] = 8
 	m.Regs[0x13] = 11
 	m.Regs[0x14] = transparent
+	m.Regs[0x4A] = transparent // fallback colour (nextreg.txt: soft reset 0xe3)
 	m.Regs[0x4B] = transparent
 	m.Regs[0x4C] = 0x0F
+	m.Regs[0xC4] = 0x81 // INT EN 0 soft reset: ULA interrupt enabled
 	m.Regs[0x6E] = 0x6C
 	m.Regs[0x6F] = 0x0C
 	m.clip = [4][4]byte{{0, 255, 0, 191}, {0, 255, 0, 191}, {0, 255, 0, 191}, {0, 159, 0, 255}}
@@ -191,7 +208,44 @@ func (m *Machine) Load(addr uint16, data []byte) {
 	}
 }
 
+// l2Map returns the 8 KB page and offset that the port $123B Layer 2
+// mapping puts at address a for a read (wr false) or a write, or ok false.
+// ports.txt $123B: bit 0 maps for writes, bit 2 for reads, bit 3 selects the
+// shadow bank ($13) instead of the active one ($12), bits 7-6 pick the 16 KB
+// third shown at $0000-$3FFF (11: all 48 KB at $0000-$BFFF), and a write with
+// bit 4 set stores a 16 KB bank offset (bits 2-0). Out-of-range banks: writes
+// are dropped, reads give $FF.
+func (m *Machine) l2Map(a uint16, wr bool) (page int, ok bool) {
+	p := m.l2Port
+	if wr && p&1 == 0 || !wr && p&4 == 0 {
+		return 0, false
+	}
+	seg := int(p >> 6)
+	if seg == 3 {
+		if a >= 0xC000 {
+			return 0, false
+		}
+		seg = int(a >> 14)
+	} else if a >= 0x4000 {
+		return 0, false
+	}
+	bank := int(m.Regs[0x12] & 0x7F)
+	if p&8 != 0 {
+		bank = int(m.Regs[0x13] & 0x7F)
+	}
+	bank += int(m.l2Off) + seg
+	return 2*bank + int(a>>13&1), true
+}
+
 func (m *Machine) read(a uint16) byte {
+	if m.l2Port&4 != 0 {
+		if p, ok := m.l2Map(a, false); ok {
+			if p >= NumPages {
+				return 0xFF
+			}
+			return m.pages[p][a&(PageSize-1)]
+		}
+	}
 	s := a >> 13
 	p := m.slot[s]
 	if p == ROMPage {
@@ -207,6 +261,14 @@ func (m *Machine) read(a uint16) byte {
 }
 
 func (m *Machine) write(a uint16, v byte) {
+	if m.l2Port&1 != 0 {
+		if p, ok := m.l2Map(a, true); ok {
+			if p < NumPages {
+				m.pages[p][a&(PageSize-1)] = v
+			}
+			return
+		}
+	}
 	s := a >> 13
 	p := m.slot[s]
 	if p == ROMPage || int(p) >= NumPages {
@@ -226,7 +288,10 @@ func (m *Machine) SetNextReg(r, v byte) {
 	case r == 0x40:
 		m.palIdx = v
 		m.pal44 = false
+	case r == 0x43:
+		m.pal44 = false // nextreg.txt $44: writes to $40, $41, $43 reset to the 1st write
 	case r == 0x41:
+		m.pal44 = false
 		b0 := byte(0)
 		if v&3 != 0 {
 			b0 = 1
@@ -239,7 +304,7 @@ func (m *Machine) SetNextReg(r, v byte) {
 			break
 		}
 		c := uint16(m.pal44v)<<1 | uint16(v&1)
-		if sel := m.palSel(); v&0x80 != 0 && sel&3 == 1 { // UNVERIFIED: bit 7 of the second byte = Layer 2 priority
+		if sel := m.palSel(); v&0x80 != 0 && sel&3 == 1 { // nextreg.txt $44: bit 7 of the 2nd byte, L2 palettes only
 			c |= prioBit
 		}
 		m.palette[m.palSel()][m.palIdx] = c
@@ -257,6 +322,14 @@ func (m *Machine) SetNextReg(r, v byte) {
 		}
 	case r >= 0x60 && r <= 0x63:
 		m.copperWrite(r, v)
+	case r == 0x34, r >= 0x35 && r <= 0x39, r >= 0x75 && r <= 0x79:
+		m.spriteMirrorWrite(r, v)
+	case r == 0xC4: // INT EN 0: bit 1 line, bit 0 ULA (aliases of $22 bits 1 and 2)
+		m.Regs[0x22] = m.Regs[0x22]&^6 | v&2 | (^v&1)<<2
+	case r == 0x22:
+		m.Regs[0xC4] = m.Regs[0xC4]&^3 | v&2 | (^v>>2)&1
+	case r == 0x07:
+		v &= 3
 	case r == 0x69:
 		if v&0x80 != 0 {
 			m.l2Port |= 2
@@ -288,10 +361,10 @@ func (m *Machine) Palette(p int, i byte) uint16 { return m.palette[p][i] }
 // the copper running alongside (raster.go), then the frame's sound.
 func (m *Machine) RunFrame() {
 	c := m.CPU
-	c.Interrupt()
 	m.beginFrame()
 	for c.Tstates < m.frameT {
 		m.catchUp(c.Tstates / m.frameSpd)
+		m.takeInterrupt()
 		if m.Trace != nil {
 			m.Trace(c.PC())
 		}
@@ -299,6 +372,7 @@ func (m *Machine) RunFrame() {
 	}
 	m.finishFrame()
 	c.Tstates -= m.frameT
+	m.intEnd -= m.frameT
 	// a speed or timing change takes effect at the next frame
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	m.sound()
@@ -334,11 +408,13 @@ func (m *Machine) step() {
 				size = in.Size()
 			}
 		}
+		op := m.read(c.PC() + 1)
 		if t, ok := z80n.Exec(c, busAdapter{m}); ok {
-			// 28 MHz: the wait state on both M1 fetches and on each operand read
-			// (data reads inside LDIX/LDWS/... are not charged).
+			// 28 MHz: one wait state on every memory read cycle (zxnext.vhd,
+			// "wait states on memory read cycles at 28MHz"): the opcode and
+			// operand fetches and the data read of the copy/OUTINB group.
 			if m.Regs[0x07]&3 == 3 {
-				t += size
+				t += size + z80nDataReads(op)
 			}
 			c.Tstates += t
 			return
@@ -352,6 +428,16 @@ func (m *Machine) step() {
 		}()
 		c.DoOpcode()
 	}()
+}
+
+// z80nDataReads is the number of memory data reads (beyond the instruction
+// bytes) one execution of Z80N instruction ED op makes.
+func z80nDataReads(op byte) int {
+	switch op {
+	case 0x90, 0xA4, 0xA5, 0xAC, 0xB4, 0xB7, 0xBC: // OUTINB, LDIX, LDWS, LDDX, LDIRX, LDPIRX, LDDRX
+		return 1
+	}
+	return 0
 }
 
 // busAdapter gives z80n.Exec untimed access.
@@ -423,6 +509,16 @@ func (m *Machine) in(a uint16) byte {
 	case a == 0x243B:
 		return m.sel
 	case a == 0x253B:
+		switch m.sel {
+		case 0x1E, 0x1F: // active video line (copper line count)
+			l := m.cuLine(m.rasterNow())
+			if m.sel == 0x1E {
+				return byte(l >> 8)
+			}
+			return byte(l)
+		case 0x07: // bits 5-4: current speed, 1-0: programmed speed
+			return m.Regs[0x07]&3<<4 | m.Regs[0x07]&3
+		}
 		return m.Regs[m.sel]
 	case a == 0x123B:
 		return m.l2Port
@@ -441,8 +537,10 @@ func (m *Machine) out(a uint16, v byte) {
 	case a == 0x253B:
 		m.SetNextReg(m.sel, v)
 	case a == 0x123B:
-		if v&0x10 == 0 { // bit 4 set = bank offset write, not modelled
+		if v&0x10 == 0 {
 			m.l2Port = v
+		} else {
+			m.l2Off = v & 7
 		}
 	case a == 0x303B:
 		m.spriteSelect(v)
@@ -452,7 +550,8 @@ func (m *Machine) out(a uint16, v byte) {
 		m.spritePatWrite(v)
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
-	case a&0xC002 == 0xC000: // $FFFD
+	case a&0xC002 == 0xC000: // $FFFD (ports.txt; AY clock 1.75 MHz per zxnext_top_issue5.vhd)
+		// Not modelled: the $08 bit 1 TurboSound enable and the L/R enable bits.
 		if v&0x9C == 0x9C {
 			// TurboSound Next: %1LR111cc selects AY (cc: 11 = AY1, 10 = AY2, 01 = AY3)
 			switch v & 3 {

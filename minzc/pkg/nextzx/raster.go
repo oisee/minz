@@ -1,46 +1,48 @@
 package nextzx
 
-// Raster: per-scanline rendering and the copper.
+// Raster: per-scanline rendering, the copper and the interrupts.
 //
 // RunFrame keeps a raster clock in 3.5 MHz T-states from the frame start
 // (CPU T-states divided by the speed multiplier latched at the frame start).
 // Before each instruction, every raster event up to the instruction's start
-// is processed in time order: copper steps first, then window rows. A row is
-// rendered at pixel 0 of its 256-pixel area (see VideoTiming), so a register,
-// palette or memory write made before that moment shows on that row and one
-// made after it shows from the next row. Resolution is one instruction for
-// the CPU and one row for rendering: a change in the middle of a row does not
-// split the row.
+// is processed in time order: copper restarts and copper steps, the line
+// interrupt, sprite line preparation, then window rows. A row is rendered at
+// pixel 0 of its 256-pixel area (see VideoTiming), so a register, palette or
+// memory write made before that moment shows on that row and one made after
+// it shows from the next row. The sprite layer of a row is prepared one line
+// earlier, as the hardware does (see sprites.go). Resolution is one
+// instruction for the CPU and one row for rendering: a change in the middle
+// of a row does not split the row.
 //
-// Copper (NextRegs $60-$64): 2 KB of program memory, 1024 big-endian 16-bit
+// Copper (NextRegs $60-$64; nextreg.txt, COPPER-v0.1c.TXT and the official
+// core's copper.vhd): 2 KB of program memory, 1024 big-endian 16-bit
 // instructions.
 //
 //	WAIT %1hhhhhhv_vvvvvvvv  wait until copper line v, horizontal h*8 pixels
-//	MOVE %0rrrrrrr_dddddddd  NextReg r = d (MOVE 0,0 is a no-op)
+//	MOVE %0rrrrrrr_dddddddd  NextReg r = d; r = 0 writes nothing (NOOP)
 //
 // $60 writes a byte at the write index and advances it; $61 sets index bits
 // 7-0; $62 bits 2-0 set index bits 10-8 and bits 7-6 the start mode; $63
 // writes 16 bits (an even-index write is held and written together with the
-// following odd-index write); $64 (the copper's vertical line offset) is
-// stored but not applied. Start modes: 00 stop (the program counter is kept),
-// 01 run from instruction 0 and wrap at the end of memory, 10 run from 0 and
-// restart at 0 when the raster reaches copper line 0 (display row 0), 11 run
-// from 0 and restart at 0 at every frame start (the interrupt). Writing the
-// mode the copper already has does not restart it. A WAIT is satisfied when
-// the raster is on line v at or after h; if line v has already passed in this
-// frame it waits for the next frame; a line or position that never occurs
-// stops the copper until a restart. MOVEs take no time: everything between
-// two WAITs runs at the WAIT's position, through the same NextReg write path
-// as the CPU. A program without a WAIT in 1024 instructions pauses until the
-// next line.
+// following odd-index write). Start modes: 00 stop (the program counter is
+// kept), 01 reset the program counter to 0 and run, 10 run from the current
+// program counter, 11 reset to 0, run, and reset to 0 again whenever the
+// raster reaches copper position (0,0). Writing the mode the copper already
+// has changes nothing. A WAIT holds until the raster is on line v exactly
+// and at or past h; a line that has passed waits for the next frame; a
+// position that never occurs (such as $FFFF) stops the copper until a mode
+// change. The copper runs at 28 MHz (8 cycles per 3.5 MHz T-state): a MOVE
+// that writes takes 2 cycles, a NOOP or a satisfied WAIT 1 (copper.vhd; the
+// wiki "Copper" page: "MOVE ... 2 T in total", NOOP 1). MOVEs go through the
+// same NextReg write path as the CPU, with the effect at the cycle's T-state.
+// $64 offsets the copper's line count (timing.go).
 //
-// UNVERIFIED (no Next documentation in this repository): the instruction
-// encoding; the meaning of start modes 10 and 11 (here: restart at copper
-// line 0 vs. restart at the frame start); not restarting on an unchanged
-// mode; the $63 latch rule; MOVE 0,0 as a no-op; zero MOVE time (the real
-// copper takes a few 28 MHz cycles per instruction, so long MOVE runs spread
-// across a line); the copper line origin and the horizontal unit (see
-// copperLineT); $64 not applied.
+// Interrupts: the frame (ULA) interrupt at frame time 0 unless NextReg $22
+// bit 2 disables it, and the line interrupt ($22 bit 1, line $22 bit 0 :
+// $23; timing.go lineIntT). Each is a pulse of the timing's IntT CPU cycles
+// (32 or 36): the CPU takes it at the first instruction boundary inside the
+// pulse with IFF1 set. Not modelled: hardware IM2 mode ($C0 bit 0) and its
+// vectors, the interrupt status registers $C8-$CA, CTC and UART interrupts.
 
 type copperState struct {
 	mem       [2048]byte
@@ -50,10 +52,10 @@ type copperState struct {
 	waiting   bool
 	waitFrame uint64
 	waitT     int // -1: never
+	sub       int // copper cycles already used in the T-state being run (0-7)
 	latch     byte
 	busy      bool
-	restarted bool // mode 10 restart done in this frame
-	paused    bool // waiting after a pass without WAIT (pc is already past it)
+	restarted bool // mode 11 restart done in this frame
 }
 
 // CopperMemory gives direct access to the 2 KB copper program memory.
@@ -78,8 +80,11 @@ func (m *Machine) copperWrite(r, v byte) {
 		}
 		c.mode = mode
 		c.waiting = false
-		if mode != 0 {
+		c.sub = 0
+		if mode == 1 || mode == 3 {
 			c.pc = 0
+		}
+		if mode != 0 {
 			m.copperExec(m.rasterNow())
 		}
 	case 0x63:
@@ -99,7 +104,18 @@ func (m *Machine) rasterNow() int {
 	return max(0, min(t, m.frameBaseT()-1))
 }
 
-// copperExec runs the copper from raster time now until it waits.
+// copperAt schedules the copper to continue at frame time t (wrapping into
+// the next frame).
+func (m *Machine) copperAt(t int) {
+	c := &m.cop
+	c.waiting, c.waitT, c.waitFrame = true, t, m.frames
+	if t >= m.frameBaseT() {
+		c.waitT, c.waitFrame = t-m.frameBaseT(), m.frames+1
+	}
+}
+
+// copperExec runs the copper at raster time now for the cycles left in that
+// T-state, then schedules itself.
 func (m *Machine) copperExec(now int) {
 	c := &m.cop
 	if c.busy || c.mode == 0 {
@@ -107,82 +123,129 @@ func (m *Machine) copperExec(now int) {
 	}
 	c.busy = true
 	defer func() { c.busy = false }()
-	c.waiting, c.paused = false, false
-	for n := 0; n < 1024; n++ {
+	c.waiting = false
+	for {
+		if c.sub >= 8 {
+			c.sub -= 8
+			m.copperAt(now + 1)
+			return
+		}
 		ins := int(c.mem[2*c.pc])<<8 | int(c.mem[2*c.pc+1])
 		if ins&0x8000 != 0 {
 			v, h := ins&0x1FF, ins>>9&0x3F
 			t := m.copperLineT(v, h)
 			switch {
 			case t >= 0 && t <= now && now < t-4*h+m.timing.LineT:
-				// on line v at or after h: satisfied
+				c.pc = (c.pc + 1) & 1023
+				c.sub++
+				continue
 			case t < 0:
 				c.waiting, c.waitT = true, -1
-				return
 			case t > now:
 				c.waiting, c.waitT, c.waitFrame = true, t, m.frames
-				return
 			default:
 				c.waiting, c.waitT, c.waitFrame = true, t, m.frames+1
-				return
 			}
-		} else if r, d := byte(ins>>8), byte(ins); r != 0 || d != 0 {
-			m.SetNextReg(r, d)
+			c.sub = 0
+			return
+		}
+		c.pc = (c.pc + 1) & 1023
+		if r := byte(ins >> 8); r != 0 {
+			c.sub += 2
+			m.SetNextReg(r, byte(ins))
 			if c.mode == 0 { // the copper stopped itself
 				return
 			}
+		} else {
+			c.sub++
 		}
-		c.pc = (c.pc + 1) & 1023
-	}
-	// no WAIT in a whole pass: resume at the next line
-	next := now - now%m.timing.LineT + m.timing.LineT
-	c.waiting, c.paused, c.waitT, c.waitFrame = true, true, next, m.frames
-	if next >= m.frameBaseT() {
-		c.waitT, c.waitFrame = 0, m.frames+1
 	}
 }
 
-// beginFrame resets the raster at the frame start.
+// beginFrame resets the raster at the frame start and raises the frame
+// interrupt.
 func (m *Machine) beginFrame() {
-	m.rowNext = 0
+	m.rowNext, m.sprNext = 0, 0
 	m.cop.restarted = false
-	if m.cop.mode == 3 {
-		m.cop.pc = 0
-		m.copperExec(0)
+	m.lineIntDone = false
+	if m.Regs[0x22]&4 == 0 {
+		m.raiseInt(0)
 	}
 }
+
+// raiseInt starts an interrupt pulse at raster time t.
+func (m *Machine) raiseInt(t int) {
+	m.intPending = true
+	m.intEnd = t*m.frameSpd + m.timing.IntT
+}
+
+// takeInterrupt lets the CPU accept a pending interrupt pulse.
+func (m *Machine) takeInterrupt() {
+	if !m.intPending {
+		return
+	}
+	c := m.CPU
+	if c.Tstates >= m.intEnd {
+		m.intPending = false
+		return
+	}
+	if c.IFF1 != 0 {
+		m.intPending = false
+		c.Interrupt()
+	}
+}
+
+// sprPrepT is the frame time at which the sprite engine prepares window row
+// y: when the previous row's 320-window line starts (16 T before its pixel 0).
+func (m *Machine) sprPrepT(y int) int { return m.rowT(y-1) - 16 }
 
 // catchUp processes raster events up to frame time now (3.5 MHz T).
 func (m *Machine) catchUp(now int) {
 	c := &m.cop
 	for {
 		const none = 1 << 62
-		rowT, copT, rstT := none, none, none
+		rowT, sprT, copT, rstT, intT := none, none, none, none, none
 		if m.rowNext < ScreenH {
 			rowT = m.rowT(m.rowNext)
+		}
+		if m.sprNext < ScreenH {
+			sprT = m.sprPrepT(m.sprNext)
 		}
 		if c.mode != 0 && c.waiting && c.waitT >= 0 && c.waitFrame == m.frames {
 			copT = c.waitT
 		}
-		if c.mode == 2 && !c.restarted {
-			rstT = m.copperLineT(0, 0)
-		}
-		switch {
-		case rstT <= now && rstT <= copT && rstT <= rowT:
-			c.restarted = true
-			c.pc = 0
-			m.copperExec(rstT)
-		case copT <= now && copT <= rowT:
-			c.waiting = false
-			if !c.paused {
-				c.pc = (c.pc + 1) & 1023 // past the WAIT that was satisfied
+		if c.mode == 3 && !c.restarted {
+			if t := m.cuLineStartT(0) - 6; t >= 0 {
+				rstT = t
+			} else {
+				rstT = t + m.frameBaseT()
 			}
+		}
+		if m.Regs[0x22]&2 != 0 && !m.lineIntDone {
+			if t := m.lineIntT(int(m.Regs[0x22]&1)<<8 | int(m.Regs[0x23])); t >= 0 {
+				intT = t
+			}
+		}
+		first := min(rowT, sprT, copT, rstT, intT)
+		if first > now {
+			return
+		}
+		switch first {
+		case rstT:
+			c.restarted = true
+			c.pc, c.sub = 0, 0
+			m.copperExec(rstT)
+		case copT:
 			m.copperExec(copT)
-		case rowT <= now:
+		case intT:
+			m.lineIntDone = true
+			m.raiseInt(intT)
+		case sprT:
+			m.spriteRow(m.sprNext, m.sprBuf[m.sprNext&1][:])
+			m.sprNext++
+		default:
 			m.renderRow(m.rowNext)
 			m.rowNext++
-		default:
-			return
 		}
 	}
 }
@@ -191,6 +254,10 @@ func (m *Machine) catchUp(now int) {
 func (m *Machine) finishFrame() {
 	m.catchUp(m.frameBaseT() - 1)
 	for m.rowNext < ScreenH {
+		if m.sprNext <= m.rowNext {
+			m.spriteRow(m.rowNext, m.sprBuf[m.rowNext&1][:])
+			m.sprNext = m.rowNext + 1
+		}
 		m.renderRow(m.rowNext)
 		m.rowNext++
 	}

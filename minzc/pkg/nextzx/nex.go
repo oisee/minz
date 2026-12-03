@@ -9,51 +9,106 @@ import (
 // NEX file: 512-byte header, optional palette and loading screens, then the
 // present 16 KB banks in the order 5,2,0,1,3,4,6,7,8..111.
 //
-// Header fields used: 0 "Next", 4-7 version, 10 loading-screen flags,
-// 11 border, 12 SP, 14 PC, 18..129 bank-present flags, 139 entry bank
-// (mapped at $C000), 140-141 file handle option, 144-147 offset of the
-// first bank (V1.2, when non-zero).
+// Sources: the wiki "NEX file format" page (V1.2, the version the official
+// distribution supports), the wiki "Alternative NEX file formats" page (the
+// V1.3 extensions sjasmplus also writes) and the official loader
+// (tbblue src/asm/nexload/nexload.asm v18, commit 3a892b03).
 //
-// Loading screens (byte 10): bit 7 no palette; bit 0 Layer 2 256x192
-// (49152 bytes), bit 1 ULA (6912), bit 2 LoRes (12288), bit 3 Timex HiRes
-// (12288), bit 4 Timex HiColour (12288), bit 5 Layer 2 320x256 (81920),
-// bit 6 Layer 2 640x256 (81920), stored in that order after a 512-byte
-// palette (9-bit pairs, as written through NextReg $44) that is present for
-// Layer 2 and LoRes screens unless bit 7 is set. The Layer 2 screens are
-// loaded into the Layer 2 bank ($12) with Layer 2 shown in that mode and the
-// palette in the first Layer 2 palette; the ULA screen goes to bank 5. LoRes
-// and Timex screens are refused (those modes are not modelled).
+// Header fields used: 0 "Next", 4-7 version, 10 loading-screen flags,
+// 11 border, 12 SP, 14 PC, 18..129 bank-present flags, 134 preserve
+// registers, 138 Layer 2 palette offset (V1.3 320/640 screens), 139 entry
+// bank (mapped at $C000), 140-141 file handle option; V1.3: 144-147 offset
+// of the first bank (used when non-zero), 152 screen flags 2, 153 copper
+// block, 154-157 tilemap registers.
+//
+// Loading screens (byte 10): 128 no palette, 64 "flags 2" (V1.3: byte 152 =
+// 1 Layer 2 320x256, 2 Layer 2 640x256, 3 tilemap), 16 Timex HiColour, 8
+// Timex HiRes, 4 LoRes, 2 ULA, 1 Layer 2 256x192. Blocks follow the header in
+// that order (bit 1 .. bit 4, then the flags-2 screen, then the V1.3 copper
+// block): a 512-byte palette (9-bit pairs as written through NextReg $44)
+// unless bit 7 is set or a ULA/HiRes/HiColour screen is present (nexload.asm
+// reads it only then), Layer 2 256x192 49152 bytes, ULA 6912, LoRes / HiRes /
+// HiColour 12288 each, Layer 2 320x256 / 640x256 81920, tilemap no data
+// (its map is in bank 5). The loader shows a Layer 2 screen from banks 9-11
+// (9-13 for 320x256 / 640x256) and the ULA screen from bank 5; the palette
+// goes to the first Layer 2 palette (the tilemap palette for a tilemap
+// screen). LoRes and Timex screens are refused (those modes are not
+// modelled).
+//
+// Unless byte 134 asks to preserve them, the registers are reset as
+// nexload.asm does: CPU 28 MHz ($07 = 3), Layer 2 banks 9 / 12, global
+// transparency $E3, $15 = 1 (sprites on, SLU), Layer 2 scroll 0, all four
+// clip windows reset, the ULA palette set to the loader's 16 colours
+// repeated, Layer 2 and sprite palettes RRRGGGBB = index, fallback colour 0,
+// sprite transparency $E3, copper stopped, MMU0-1 = ROM.
 //
 // File handle (140-141): 0 = no handle; 1-$3FFF = BC holds the handle of
-// the .nex file, open for reading just after the last bank; $4000 and above
-// = the handle is written to that address. The handle is served by the
-// esxDOS traps (esxdos.go).
+// the .nex file (B = 0), open for reading just after the last bank; $4000
+// and above = the handle is written to that address. The handle is served
+// by the esxDOS traps (esxdos.go).
 //
-// Ignored: 8 RAM required, 16-17 extra files, 130-133 loading bar and
-// delays (no loader time is modelled), 134 preserve registers (the machine
-// starts from reset), 135-137 required core version, 138 Timex/palette
-// offset byte, 142 expansion bus, 143 and 508-511 checksum, 148-151 command
-// line buffer, any copper code block. PC = 0 is loaded as is.
+// Ignored: 8 RAM required, 9 bank count, 16-17 extra files, 130-133 loading
+// bar and delays (no loader time is modelled), 135-137 required core
+// version, 142 expansion bus, 143 and 508-511 checksum, 148-151 command
+// line buffer, 158 loading bar position.
 //
-// UNVERIFIED (no NEX documentation in this repository; written from
-// memory of the NEX format description): the screen flag bits and sizes,
-// the palette rule, the order of screen blocks, the file handle option
-// values, the V1.2 bank offset field.
+// UNVERIFIED: the interrupt state at entry (the loader jumps through RST
+// $20 into NextZXOS; here DI) and the machine state beyond the registers
+// the loader resets (here the state New gives).
 
-var nexScreens = []struct {
-	bit     byte
-	size    int
-	l2mode  int // -1: not Layer 2
-	palette bool
-	name    string
-}{
-	{0x01, 49152, 0, true, "Layer 2 256x192"},
-	{0x02, 6912, -1, false, "ULA"},
-	{0x04, 12288, -1, true, "LoRes"},
-	{0x08, 12288, -1, false, "Timex HiRes"},
-	{0x10, 12288, -1, false, "Timex HiColour"},
-	{0x20, 81920, 1, true, "Layer 2 320x256"},
-	{0x40, 81920, 2, true, "Layer 2 640x256"},
+// nexLoaderULA is the ULA palette nexload.asm programs (RRRGGGBB, written
+// through NextReg $41): black, blue, red, magenta, green, cyan, yellow,
+// white, then the bright set.
+var nexLoaderULA = [16]byte{
+	0x00, 0x02, 0xA0, 0xA2, 0x14, 0x16, 0xB4, 0xB6,
+	0x00, 0x03, 0xE0, 0xE7, 0x1C, 0x1F, 0xFC, 0xFF,
+}
+
+type nexScreen struct {
+	bit, flags2 byte
+	size        int
+	l2mode      int // -1: not Layer 2
+	name        string
+}
+
+var nexScreens = []nexScreen{
+	{bit: 0x01, size: 49152, l2mode: 0, name: "Layer 2 256x192"},
+	{bit: 0x02, size: 6912, l2mode: -1, name: "ULA"},
+	{bit: 0x04, size: 12288, l2mode: -1, name: "LoRes"},
+	{bit: 0x08, size: 12288, l2mode: -1, name: "Timex HiRes"},
+	{bit: 0x10, size: 12288, l2mode: -1, name: "Timex HiColour"},
+	{bit: 0x40, flags2: 1, size: 81920, l2mode: 1, name: "Layer 2 320x256"},
+	{bit: 0x40, flags2: 2, size: 81920, l2mode: 2, name: "Layer 2 640x256"},
+	{bit: 0x40, flags2: 3, size: 0, l2mode: -1, name: "tilemap"},
+}
+
+// nexResetRegs is the register reset of nexload.asm (byte 134 = 0).
+func (m *Machine) nexResetRegs() {
+	for _, rv := range [][2]byte{
+		{0x62, 0}, {0x61, 0}, {0x07, 3}, {0x12, 9}, {0x13, 12}, {0x14, 0xE3}, {0x15, 1},
+		{0x16, 0}, {0x17, 0}, {0x1C, 0x0F},
+		{0x18, 0}, {0x18, 255}, {0x18, 0}, {0x18, 191},
+		{0x19, 0}, {0x19, 255}, {0x19, 0}, {0x19, 191},
+		{0x1A, 0}, {0x1A, 255}, {0x1A, 0}, {0x1A, 191},
+		{0x1B, 0}, {0x1B, 159}, {0x1B, 0}, {0x1B, 255},
+		{0x43, 0}, {0x42, 15}, {0x40, 0},
+	} {
+		m.SetNextReg(rv[0], rv[1])
+	}
+	for i := 0; i < 256; i++ {
+		m.SetNextReg(0x41, nexLoaderULA[i&15])
+	}
+	for _, sel := range []byte{0x10, 0x20} { // Layer 2, sprites first palettes
+		m.SetNextReg(0x43, sel)
+		m.SetNextReg(0x40, 0)
+		for i := 0; i < 256; i++ {
+			m.SetNextReg(0x41, byte(i))
+		}
+	}
+	m.SetNextReg(0x4A, 0)
+	m.SetNextReg(0x4B, 0xE3)
+	m.SetNextReg(0x50, ROMPage)
+	m.SetNextReg(0x51, ROMPage)
 }
 
 // LoadNEX loads a NEX image and sets the CPU as NextZXOS's loader leaves it:
@@ -62,49 +117,77 @@ func (m *Machine) LoadNEX(b []byte) error {
 	if len(b) < 512 || string(b[0:4]) != "Next" {
 		return errors.New("nex: no 'Next' header")
 	}
+	v13 := string(b[4:8]) >= "V1.3"
 	off := 512
 	flags := b[10]
-	needPal := false
+	if flags&0x40 != 0 && !v13 {
+		return errors.New("nex: loading-screen flag 64 needs a V1.3 header")
+	}
+	var screens []nexScreen
 	for _, s := range nexScreens {
-		if flags&s.bit == 0 {
+		if flags&s.bit == 0 || s.flags2 != 0 && s.flags2 != b[152] {
 			continue
 		}
-		if s.l2mode < 0 && s.bit != 0x02 {
+		if s.l2mode < 0 && s.bit != 0x02 && s.flags2 != 3 {
 			return fmt.Errorf("nex: %s loading screen not supported", s.name)
 		}
-		needPal = needPal || s.palette
+		screens = append(screens, s)
 	}
-	if needPal && flags&0x80 == 0 {
+	if flags&0x40 != 0 && len(screens) == 0 || flags&0x20 != 0 {
+		return fmt.Errorf("nex: unknown loading-screen flags %02X/%02X", flags, b[152])
+	}
+	if b[134] == 0 {
+		m.nexResetRegs()
+	}
+	if len(screens) > 0 && flags&0x80 == 0 && flags&0x1A == 0 {
 		if off+512 > len(b) {
 			return errors.New("nex: palette truncated")
 		}
-		for i := 0; i < 256; i++ {
-			m.palette[1][i] = uint16(b[off+2*i])<<1 | uint16(b[off+2*i+1]&1)
+		sel := byte(0x10) // first Layer 2 palette
+		if flags&0x40 != 0 && b[152] == 3 {
+			sel = 0x30 // first tilemap palette
+		}
+		m.SetNextReg(0x43, sel)
+		m.SetNextReg(0x40, 0)
+		for i := 0; i < 512; i++ {
+			m.SetNextReg(0x44, b[off+i])
 		}
 		off += 512
 	}
-	for _, s := range nexScreens {
-		if flags&s.bit == 0 {
-			continue
-		}
+	for _, s := range screens {
 		if off+s.size > len(b) {
 			return fmt.Errorf("nex: %s screen truncated", s.name)
 		}
 		data := b[off : off+s.size]
 		off += s.size
-		if s.l2mode < 0 { // ULA
+		switch {
+		case s.flags2 == 3: // tilemap: registers from the header, map in bank 5
+			for i, r := range []byte{0x6B, 0x6C, 0x6E, 0x6F} {
+				m.SetNextReg(r, b[154+i])
+			}
+		case s.l2mode < 0: // ULA
 			copy(m.pages[10][:], data)
-			continue
+		default:
+			m.SetNextReg(0x12, 9)
+			m.LoadPages(18, data)
+			l2 := m.Regs[0x70]&0xC0 | byte(s.l2mode)<<4
+			if s.l2mode > 0 {
+				l2 |= b[138] & 15 // palette offset
+			}
+			m.SetNextReg(0x70, l2)
+			m.SetNextReg(0x69, 0x80)
 		}
-		p := 2 * int(m.Regs[0x12])
-		if p+(s.size+PageSize-1)/PageSize > NumPages {
-			return errors.New("nex: Layer 2 bank out of range")
-		}
-		m.LoadPages(p, data)
-		m.SetNextReg(0x70, m.Regs[0x70]&0xCF|byte(s.l2mode)<<4)
-		m.SetNextReg(0x69, 0x80)
 	}
-	if string(b[4:8]) >= "V1.2" {
+	if v13 && b[153] == 1 { // copper block: loaded and started with mode 01
+		if off+2048 > len(b) {
+			return errors.New("nex: copper block truncated")
+		}
+		copy(m.cop.mem[:], b[off:off+2048])
+		off += 2048
+		m.SetNextReg(0x62, 0)
+		m.SetNextReg(0x62, 0x40)
+	}
+	if v13 {
 		if bo := int(binary.LittleEndian.Uint32(b[144:])); bo != 0 {
 			off = bo
 		}
@@ -134,6 +217,7 @@ func (m *Machine) LoadNEX(b []byte) error {
 	m.CPU.SetSP(uint16(b[12]) | uint16(b[13])<<8)
 	m.CPU.SetPC(uint16(b[14]) | uint16(b[15])<<8)
 	m.CPU.IFF1, m.CPU.IFF2 = 0, 0
+	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	if ho := binary.LittleEndian.Uint16(b[140:]); ho != 0 {
 		h, ok := m.openMem(b, int64(off))
 		if !ok {

@@ -4,26 +4,29 @@ package nextzx
 // (80x32 is 640 pixels wide; the 320-wide framebuffer shows the left pixel
 // of each pair).
 //
+// Sources: nextreg.txt ($6B, $6C, $6E, $6F, $4C, $2F-$31, $1B), the wiki
+// "Tilemap" page and the official core's tilemap.vhd (commit b047011d).
+//
 // NextReg $6B: bit 7 enable, 6 80x32, 5 no attribute bytes (use $6C),
 // 4 second tilemap palette, 3 text mode, 1 512-tile mode (attribute bit 0 is
 // tile bit 8), 0 tilemap always over the ULA. $6C: default attribute.
-// $6E / $6F: map / tile definition base, bit 7 = bank 7 (else bank 5),
-// bits 5-0 = offset in 256-byte units. $4C: transparent nibble. X offset =
-// $2F bits 1-0 : $30 (wraps at 320 or 640), Y offset = $31 (wraps at 256).
-// Clip window $1B: X doubled (x1*2 .. x2*2+1), Y in window rows.
+// $6E / $6F (soft reset $6C / $0C, i.e. $6C00 / $4C00): map / tile
+// definition base, bit 7 = bank 7 (else bank 5), bits 5-0 = offset in
+// 256-byte units; addresses wrap at 16 KB in bank 5 and at 8 KB in bank 7.
+// $4C: transparent nibble. X offset = $2F bits 1-0 : $30 (wraps at 320 or
+// 640), Y offset = $31 (wraps at 256). Clip window $1B: X doubled
+// (x1*2 .. x2*2+1), Y in window rows.
 //
 // Map entry: tile number, then (unless $6B bit 5) the attribute: bits 7-4
-// palette offset, 3 X mirror, 2 Y mirror, 1 rotate, 0 ULA over this tile.
-// A tile is 32 bytes, 8x8 nibbles, high nibble = left pixel; colour =
-// palette offset*16 + nibble; nibble = $4C low bits is transparent. Text
-// mode: 8 bytes per tile, 1 bit per pixel (bit 7 left), colour = attribute
-// bits 7-1 * 2 + pixel, no mirror/rotate, transparent where the palette
-// colour equals the global transparency $14.
-//
-// UNVERIFIED (no Next documentation in this repository): all register
-// numbers and bit layouts above; the reset values $6E = $6C and $6F = $0C;
-// the X-doubled clip; the 14-bit wrap of addresses inside the bank; text-mode
-// transparency through $14; 80x32 X scroll in 640-pixel units.
+// palette offset, 3 X mirror, 2 Y mirror, 1 rotate, 0 ULA over this tile
+// (tile bit 8 in 512-tile mode). A tile is 32 bytes, 8x8 nibbles, high
+// nibble = left pixel; colour = palette offset*16 + nibble; nibble = $4C is
+// transparent. The tile is below the ULA when its attribute bit 0 is set or
+// 512-tile mode is on, unless $6B bit 0 forces it on top (tilemap.vhd:
+// pixel_below = (attr0 or mode_512) and not tm_on_top). Text mode: 8 bytes
+// per tile, 1 bit per pixel (bit 7 left), colour = attribute bits 7-1 * 2 +
+// pixel, no mirror/rotate, transparent where the palette colour equals the
+// global transparency $14 (nextreg.txt $14).
 
 func (m *Machine) bankByte(sel byte, off int) byte {
 	bank := 5
@@ -31,6 +34,9 @@ func (m *Machine) bankByte(sel byte, off int) byte {
 		bank = 7
 	}
 	off = (int(sel&63)<<8 + off) & 0x3FFF
+	if bank == 7 { // bank 7 is 8 KB: addresses wrap at 8 KB (nextreg.txt $6E)
+		off &= 0x1FFF
+	}
 	return m.pages[2*bank+off>>13][off&0x1FFF]
 }
 
@@ -78,10 +84,9 @@ func (m *Machine) tileRow(y int, out []pix) {
 			tile, attr = m.bankByte(mapSel, ent), m.Regs[0x6C]
 		}
 		n := int(tile)
-		ulaOver := attr&1 != 0
+		ulaOver := (attr&1 != 0 || m512) && ctl&1 == 0
 		if m512 {
 			n |= int(attr&1) << 8
-			ulaOver = false
 		}
 		px, py := tx&7, py0
 		if text {
