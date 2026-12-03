@@ -137,7 +137,7 @@ func (g *z80cg) genBinOp(mnem string, inst *Inst) {
 		// ADD into DE with DE as the right operand: commute, so the
 		// EX DE,HL / ADD HL,rr / EX DE,HL form below applies instead of
 		// copying through HL with HL saved around it.
-		addIntoDE := mnem == "ADD" && dst == "DE" && rhs == "DE" && lhs != "DE" && !isSpill(lhs) && isPairReg(lhs)
+		addIntoDE := mnem == "ADD" && dst == "DE" && rhs == "DE" && (lhs == "BC" || lhs == "HL")
 		if (mnem == "ADD" && rhs == "HL" && !inPlaceUnit) || addIntoDE || ((mnem == "AND" || mnem == "OR" || mnem == "XOR") && rhs == dst && !rhsConstant) {
 			lhs, rhs = rhs, lhs
 			rhsReg = inst.Src[0]

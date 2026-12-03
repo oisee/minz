@@ -622,6 +622,26 @@ func (g *z80cg) pickupCallResults(results []parallelCopy, saved []string, flagRe
 		}
 	}
 
+	// A byte result in A whose destination lies in a saved pair other than
+	// AF: pop down to that pair, write the byte over its restored value, then
+	// pop the rest. Only POP AF writes A, and AF comes off the stack after
+	// the destination's pair, so A still holds the result at that point.
+	if !flagResult && len(results) == 1 && z80ValueWidth(results[0].ty) <= 8 && results[0].srcName == "A" {
+		r := results[0]
+		dstPair := regToPairMap[r.dstName]
+		af, dp := slices.Index(saved, "AF"), slices.Index(saved, dstPair)
+		if (r.dstName == highByte(dstPair) || r.dstName == lowByte(dstPair)) && dstPair != "AF" && dstPair != "IX" && dstPair != "IY" &&
+			dp >= 0 && (af < 0 || af < dp) {
+			for i := len(saved) - 1; i >= 0; i-- {
+				g.emitf("    POP %s", saved[i])
+				if i == dp {
+					g.emitLD8(r.dstName, "A")
+				}
+			}
+			return
+		}
+	}
+
 	// IX addresses snapshots and the caller-save image. Its original value
 	// is restored separately, including when IX itself is a result destination.
 	pairs := []string{"AF"}
@@ -823,12 +843,12 @@ func (g *z80cg) emitCallArgsForInst(args []Reg, callee *Func, call *Inst) {
 			copies = append(copies, parallelCopy{dstName: dstPhys, ty: param.Ty, isImm: true, srcName: sym})
 			continue
 		}
+		// A byte constant loaded straight into the parameter's home: it was
+		// reported dead, so it has no register of its own (any home works:
+		// an immediate copy also writes spill slots and index halves).
 		if v, ok := g.callPinnedConsts[arg]; ok && g.deadConsts[arg] && call != nil {
-			switch dstPhys {
-			case "A", "B", "C", "D", "E", "H", "L":
-				copies = append(copies, parallelCopy{dstName: dstPhys, ty: param.Ty, isImm: true, immVal: v})
-				continue
-			}
+			copies = append(copies, parallelCopy{dstName: dstPhys, ty: param.Ty, isImm: true, immVal: v})
+			continue
 		}
 		copies = append(copies, parallelCopy{srcName: srcPhys, dstName: dstPhys, ty: param.Ty})
 	}

@@ -287,13 +287,12 @@ func ForwardCallArgumentMoves(f *Func) int {
 
 // callArgumentPinnedConstants maps each byte constant of f whose single use
 // is an argument of a direct call, in the same block after its definition,
-// to its value, when the callee pins that parameter to a register
-// (`@z80_e v: u8`: a single-register class or ClassHard) and the parameter's home is A, B, C, D, E, H
-// or L. Like callArgumentAddressConstants, computeDeadConsts reports them
-// dead, so they get no home of their own, and emitCallArgsForInst loads the
-// value straight into the parameter register: `LD E,15` where the constant
-// used to be built in the positional class's register and copied,
-// `LD C,15 / LD E,C`.
+// to its value, when the parameter's home is B, C, D, E, H or L. Like
+// callArgumentAddressConstants, computeDeadConsts reports them dead, so they
+// get no home of their own, and emitCallArgsForInst loads the value straight
+// into the parameter register: `LD E,15` for `@z80_e v: u8`, where the
+// constant used to be built in the positional class's register and copied,
+// `LD C,15 / LD E,C`. A keeps its own constant forms.
 func callArgumentPinnedConstants(f *Func, ar *AllocResult) map[Reg]int64 {
 	if f == nil || f.mod == nil || ar == nil {
 		return nil
@@ -359,25 +358,21 @@ func callArgumentPinnedConstants(f *Func, ar *AllocResult) map[Reg]int64 {
 					continue
 				}
 				param := callee.Contract.Params[i]
-				pinned := param.ClassHard
-				switch param.Class {
-				case ClassRegC, ClassRegD, ClassRegE, ClassRegH, ClassRegL:
-					pinned = true // only @z80_c ... @z80_l produce these classes
-				}
-				if !pinned || param.Ty == nil || param.Ty.Width() != 8 {
+				if param.Ty == nil || param.Ty.Width() != 8 {
 					continue
 				}
-				home := canonicalReturnLoc(param.Class, param.Ty)
-				if loc, ok := ar.Locs[param.Reg]; ok && loc.Name != "" {
-					if loc.Kind != LocReg {
-						continue
-					}
-					home = physName(loc)
+				// Only a callee already allocated to a register: a constant
+				// reported dead has no home to fall back on if the
+				// parameter later turns out to live in memory.
+				loc, ok := ar.Locs[param.Reg]
+				if !ok || loc.Name == "" || loc.Kind != LocReg {
+					continue
 				}
+				home := physName(loc)
 				switch home {
-				case "A", "B", "C", "D", "E", "H", "L":
+				case "B", "C", "D", "E", "H", "L":
 				default:
-					continue
+					continue // A keeps its own constant forms (XOR A)
 				}
 				if out == nil {
 					out = map[Reg]int64{}
