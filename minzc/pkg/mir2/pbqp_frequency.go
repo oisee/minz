@@ -88,6 +88,18 @@ func blockWeights(f *Func, base, cap int) map[string]int {
 // the loop of h is h plus every block that reaches a latch of h without
 // passing through h.
 func loopDepths(f *Func) map[string]int {
+	depth := map[string]int{}
+	for _, body := range naturalLoopBodies(f) {
+		for label := range body {
+			depth[label]++
+		}
+	}
+	return depth
+}
+
+// naturalLoopBodies returns, per loop header, the blocks of its natural loop
+// (loops with the same header merged).
+func naturalLoopBodies(f *Func) map[string]map[string]bool {
 	dom := reachableDominators(f)
 	pred := map[string][]string{}
 	for _, b := range f.Blocks {
@@ -96,7 +108,6 @@ func loopDepths(f *Func) map[string]int {
 		}
 	}
 	bodies := map[string]map[string]bool{}
-	var headers []string
 	for _, b := range f.Blocks {
 		if !dom[b.Label][b.Label] {
 			continue // unreachable
@@ -109,7 +120,6 @@ func loopDepths(f *Func) map[string]int {
 			if body == nil {
 				body = map[string]bool{h: true}
 				bodies[h] = body
-				headers = append(headers, h)
 			}
 			stack := []string{b.Label}
 			for len(stack) > 0 {
@@ -123,19 +133,16 @@ func loopDepths(f *Func) map[string]int {
 			}
 		}
 	}
-	depth := map[string]int{}
-	for _, h := range headers {
-		for label := range bodies[h] {
-			depth[label]++
-		}
-	}
-	return depth
+	return bodies
 }
 
 // loopWeightsFor returns the block weights the cost table asks for, or nil
 // when the table does not weight by frequency.
 func loopWeightsFor(f *Func, ct CostTable) map[string]int {
 	z, ok := AllocKnobs(ct)
+	if ok && z.BlockWeights != nil {
+		return profileWeightsFor(f, z.BlockWeights.W)
+	}
 	if !ok || z.LoopWeightCap <= 0 {
 		return nil
 	}

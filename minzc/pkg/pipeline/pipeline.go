@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/minz/minzc/pkg/asmutil"
+	"github.com/minz/minzc/pkg/blockprof"
 	"github.com/minz/minzc/pkg/emulator"
 	"github.com/minz/minzc/pkg/hir"
 	"github.com/minz/minzc/pkg/mir2"
@@ -67,6 +68,12 @@ type Steps struct {
 	sandboxValidationLog      []string                   // discarded Z80-VALIDATE report of the sandbox emission
 	ez80Body                  string                     // eZ80: emitted body before the output-shape wrapper
 	Traces                    map[string]*FuncTrace      // per-function compilation trace (keyed by func name)
+	// BlockMap locates the product's MIR blocks in Assembly (Options.ProfileMap,
+	// ADR 0056 Stage D); ProfileWarnings reports profile entries that were not
+	// applied (Options.BlockProfile).
+	BlockMap        *blockprof.Map
+	ProfileWarnings []string
+	profileFuncs    []blockprof.FuncMap
 }
 
 // FuncTrace records the full compilation provenance for one function.
@@ -234,6 +241,14 @@ type Options struct {
 	EZ80Bare bool
 	// EZ80Origin is the bare image origin; zero means $040000.
 	EZ80Origin int
+	// ProfileMap records where each MIR block of the product starts
+	// (Steps.BlockMap) and places probe labels after loop-rotation copies of
+	// header tests; the assembled bytes are unchanged (ADR 0056 Stage D).
+	ProfileMap bool `json:",omitempty"`
+	// BlockProfile replaces the allocator's estimated block frequencies
+	// (8^loop depth) by measured counts, for every function whose MIR hash
+	// matches its profile entry. Nil: no change at all.
+	BlockProfile *blockprof.Profile `json:",omitempty"`
 	// AssertMode controls which assert backends run:
 	//   "" or "all" = both MIR2 VM + Z80 emulator (default)
 	//   "mir2"      = MIR2 VM only (skip Z80 — use when Z80 codegen has known bugs)
@@ -256,6 +271,14 @@ func DefaultOptions() Options {
 
 // CompileHIRSteps runs the full HIR→MIR2→Z80 pipeline and returns all intermediate outputs.
 func CompileHIRSteps(hm *hir.Module, opts ...Options) (Steps, error) {
+	s, err := compileHIRSteps(hm, opts...)
+	if err == nil && len(opts) > 0 && opts[0].ProfileMap && s.Assembly != "" {
+		finishBlockMap(&s, opts[0])
+	}
+	return s, err
+}
+
+func compileHIRSteps(hm *hir.Module, opts ...Options) (Steps, error) {
 	// Runtime and ABI admission below inspect fields and traverse bodies.
 	// Unsupported iterator chains and unknown methods are source errors, not
 	// CALLs to undefined labels. Checked before Verify: an unknown method's
@@ -800,6 +823,7 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 	for _, f := range m.Funcs {
 		mir2.PreallocCoalesce(f) // BUG-001 fix: union block-arg/param pairs before PBQP
 	}
+	profileWeights := prepareBlockProfile(m, opt, &s)
 	var spillErr error
 	allocate := func(calls *mir2.CallCostModel, final bool) *mir2.AllocResult {
 		combined := &mir2.AllocResult{Locs: make(map[mir2.Reg]mir2.PhysLoc)}
@@ -810,6 +834,13 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		for _, f := range funcs {
 			lr := mir2.ComputeLiveness(f)
 			allocationCost := allocationTable(opt, ct, f.Name)
+			if w := profileWeights[f.Name]; w != nil {
+				// Speed allocation only: the size profile counts bytes.
+				if z, ok := mir2.AllocKnobs(allocationCost); ok && !opt.OptSize && !z.OptimizeForSize {
+					z.BlockWeights = w
+					allocationCost = z
+				}
+			}
 			if z, ok := mir2.AllocKnobs(allocationCost); ok && calls != nil {
 				z.Calls = calls
 				allocationCost = z
@@ -1141,6 +1172,13 @@ func allocationTable(opt Options, ct mir2.CostTable, name string) mir2.CostTable
 		z.LoopWeightBase = w39Int("MZ_W39_LOOPBASE", 8)
 		z.AccPressurePerUse = w39Int("MZ_W39_ACCUSE", 8)
 		z.CopyAffinity = w39Int("MZ_W39_AFF", 1) != 0
+		allocationCost = z
+	}
+	// Measurement switch (Stage D): the 8^depth weights alone on a target
+	// whose allocation does not weight by frequency (Z80, Z80N), to compare
+	// with what --profile-use does there.
+	if z, ok := mir2.AllocKnobs(allocationCost); ok && !w39Target(opt) && !opt.OptSize && !z.OptimizeForSize && w39Int("MZ_W94_STATICW", 0) != 0 {
+		z.LoopWeightCap, z.LoopWeightBase = 3, 8
 		allocationCost = z
 	}
 	if z, ok := mir2.AllocKnobs(allocationCost); ok && !opt.OptSize && !opt.disableShiftCarryPreference && !z.OptimizeForSize {

@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/minz/minzc/pkg/blockprof"
 	"github.com/minz/minzc/pkg/c89"
 	"github.com/minz/minzc/pkg/ez80emu"
 	"github.com/minz/minzc/pkg/pipeline"
@@ -53,6 +54,8 @@ var (
 	measureDir = flag.String("measure", "", "measure.go output directory for this profile (contains CASE/)")
 	profile    = flag.String("profile", "default", "default or size")
 	asmDir     = flag.String("asm", "", "optional directory: write each case's eZ80 assembly as CASE.asm")
+	profileOut = flag.String("profile-out", "", "optional directory: write each case's measured block profile as CASE.prof.json (ADR 0056 Stage D)")
+	profileUse = flag.String("profile-use", "", "optional directory: compile each case with CASE.prof.json from it (--profile-use)")
 )
 
 func main() {
@@ -156,6 +159,12 @@ func run(source string) string {
 	opts := pipeline.DefaultOptions()
 	opts.Backend, opts.EZ80Bare, opts.EZ80Origin, opts.AssertMode = "ez80", true, org, "none"
 	opts.OptSize = *profile == "size"
+	opts.ProfileMap = *profileOut != ""
+	if *profileUse != "" {
+		if p, err := blockprof.ReadProfile(filepath.Join(*profileUse, name+".prof.json")); err == nil {
+			opts.BlockProfile = p
+		}
+	}
 	steps, err := pipeline.CompileHIRSteps(hm, opts)
 	if err != nil {
 		return row("ERR", rep.TotalT, z80Code, 0, 0) + " " + err.Error()
@@ -175,6 +184,10 @@ func run(source string) string {
 	bus := &ez80emu.FlatBus{}
 	c := ez80emu.New(agonBus{bus})
 	total := uint64(0)
+	var counts blockprof.Counts
+	if *profileOut != "" {
+		counts = blockprof.Counts{}
+	}
 	for k, s := range samples {
 		bus.Load(org, res.Binary)
 		for n, data := range s.Inputs {
@@ -204,6 +217,9 @@ func run(source string) string {
 		trapped := false
 		c.OnTrap = func(*ez80emu.CPU, uint32) bool { trapped = true; return true }
 		for steps := 0; steps < 20_000_000 && c.PC != sentinel && !trapped && !c.Halted; steps++ {
+			if counts != nil {
+				counts[c.PC&0xFFFFFF]++
+			}
 			c.Step()
 		}
 		if c.PC != sentinel || c.SPL != stackTop {
@@ -220,5 +236,12 @@ func run(source string) string {
 			}
 		}
 	}
-	return row("PASS", rep.TotalT, z80Code, int(total), ezCode)
+	if counts != nil && steps.BlockMap != nil {
+		_ = blockprof.WriteJSON(filepath.Join(*profileOut, name+".prof.json"), blockprof.Fold(steps.BlockMap, res.Symbols, counts))
+	}
+	status := "PASS"
+	if len(steps.ProfileWarnings) > 0 {
+		fmt.Fprintf(os.Stderr, "%s: %d profile warnings, first: %s\n", name, len(steps.ProfileWarnings), steps.ProfileWarnings[0])
+	}
+	return row(status, rep.TotalT, z80Code, int(total), ezCode)
 }

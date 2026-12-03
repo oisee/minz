@@ -87,6 +87,12 @@ func applyIndexShapeCosts(f *Func, states map[Reg]*regState, locs []PhysLoc, wei
 // (0 = unweighted).
 func wideMulWeights(f *Func, ct CostTable) map[string]int {
 	limit := envInt("MZ_W39_WMW", 8)
+	// The cap is a bound on the estimate (8 = one loop level); measured
+	// weights are bounded by the profile's own cap instead, so the multiply
+	// charge keeps its proportion to the use counts it competes with.
+	if z, ok := AllocKnobs(ct); ok && z.BlockWeights != nil && limit > 0 {
+		limit = DefaultProfileWeightCap
+	}
 	w := loopWeightsFor(f, ct)
 	if limit <= 0 || w == nil {
 		return nil

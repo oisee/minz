@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/minz/minzc/pkg/blockprof"
 	"github.com/minz/minzc/pkg/ez80emu"
 )
 
@@ -62,6 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fill := fs.Int("fill", -1, "fill all 16 MB with this byte before loading (default: zero), to expose reads of memory the program never wrote")
 	rom := fs.String("rom", "", "load this file at $000000 first (e.g. an Agon MOS image), so reads of flash see its contents")
 	agonRAM := fs.Bool("agon-ram", false, "Agon Light 2 memory map: writes outside RAM $040000-$0BFFFF are dropped (flash and unmapped space)")
+	pcCounts := fs.String("pc-counts", "", "write per-address instruction execution counts (\"ADDR COUNT\" lines, hex address) to this file at exit, for mzprof fold")
 	poison := fs.Bool("poison", false, "start with distinct non-zero patterns in every register pair (HL DE BC IX IY and the alternate set, all 24 bits) and A, instead of zero")
 	if err := fs.Parse(args); err != nil {
 		return 64
@@ -153,6 +155,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	cpu.SPL = sp.v
 	cpu.SPS = uint16(sp.v)
 
+	var counts []uint32
+	if *pcCounts != "" {
+		counts = make([]uint32, 1<<24)
+	}
 	code := 0
 	for {
 		if exitCode >= 0 {
@@ -174,7 +180,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 			code = 2
 			break
 		}
+		if counts != nil && !cpu.Halted {
+			if a := cpu.PCAddr() & 0xFFFFFF; counts[a] != ^uint32(0) {
+				counts[a]++
+			}
+		}
 		cpu.Step()
+	}
+	if counts != nil {
+		if err := writeCounts(*pcCounts, counts); err != nil {
+			fmt.Fprintln(stderr, "mze80:", err)
+			return 64
+		}
 	}
 	if *stats {
 		fmt.Fprintf(stderr, "mze80: %d cycles\n", cpu.Cycles)
@@ -199,4 +216,24 @@ func (b agonRAMBus) WriteMem(a uint32, v byte) {
 	if a &= 0xFFFFFF; a >= 0x040000 && a < 0x0C0000 {
 		b.FlatBus.WriteMem(a, v)
 	}
+}
+
+// writeCounts writes the per-address execution counts in the blockprof
+// format (ADR 0056 Stage D). A counter saturates at 2^32-1.
+func writeCounts(path string, counts []uint32) error {
+	c := blockprof.Counts{}
+	for a, n := range counts {
+		if n != 0 {
+			c[uint32(a)] = uint64(n)
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := blockprof.WriteCounts(f, c); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
