@@ -134,15 +134,30 @@ func (g *z80cg) genBinOp(mnem string, inst *Inst) {
 		// and must not load lhs over a rhs held in HL.
 		inPlaceUnit := rhsConstant && rhsValue == 1 && lhs == dst && !isSpill(dst) && dst != "F" &&
 			wordMaskFlagsUnobserved(g.fn, inst.Dst)
-		if (mnem == "ADD" && rhs == "HL" && !inPlaceUnit) || ((mnem == "AND" || mnem == "OR" || mnem == "XOR") && rhs == dst && !rhsConstant) {
+		// ADD into DE with DE as the right operand: commute, so the
+		// EX DE,HL / ADD HL,rr / EX DE,HL form below applies instead of
+		// copying through HL with HL saved around it.
+		addIntoDE := mnem == "ADD" && dst == "DE" && rhs == "DE" && (lhs == "BC" || lhs == "HL")
+		if (mnem == "ADD" && rhs == "HL" && !inPlaceUnit) || addIntoDE || ((mnem == "AND" || mnem == "OR" || mnem == "XOR") && rhs == dst && !rhsConstant) {
 			lhs, rhs = rhs, lhs
 			rhsReg = inst.Src[0]
 		}
 		if mnem == "SUB" && ((rhs == dst && lhs != dst) || (rhs == "HL" && lhs != "HL")) {
-			g.pushWord(lhs)
-			g.pushWord(rhs)
-			g.emit("    POP DE")
-			g.emit("    POP HL")
+			// SBC HL,DE needs lhs in HL and rhs in DE. When they are there
+			// already (or swapped) the stack shuffle moved nothing (an empty
+			// PUSH DE / POP DE pair) or a plain EX DE,HL does it.
+			switch {
+			case lhs == "HL" && rhs == "DE":
+			case lhs == "DE" && rhs == "HL":
+				g.emit("    EX DE, HL")
+			default:
+				g.pushWord(lhs)
+				g.pushWord(rhs)
+				g.emit("    POP DE")
+				g.emit("    POP HL")
+			}
+			g.invalidate("HL")
+			g.invalidate("DE")
 			g.emit("    OR A")
 			g.emit("    SBC HL, DE")
 			g.emitMov(dst, "HL", 16)
