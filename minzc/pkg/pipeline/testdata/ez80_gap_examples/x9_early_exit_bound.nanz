@@ -1,0 +1,42 @@
+// x9: a loop at the end of a function tests `if c > K { return }` first in
+// every iteration while its bound is c <= hi. Leaving through the return
+// and leaving through the bound end the function the same way, and nothing
+// happens between the two tests, so the bound is c <= min(hi, K): one
+// compare per iteration instead of two.
+global lim: [i16; 48]
+fun span_min(lo: i16, hi: i16, y0: i16, dy: i16) -> void {
+    var y: i16 = y0
+    var c: i16 = lo
+    while c <= hi {
+        if c > 40 { return }
+        if c >= 0 {
+            if y < lim[u16(c)] {
+                lim[u16(c)] = y
+            }
+        }
+        y = y + dy
+        c = c + 1
+    }
+}
+global g_q: [i16; 8] = [-5, 30, 12, 47, 0, 3, 38, 60]
+fun main() -> void {
+    var j: u8 = 0
+    while j < 48 {
+        lim[j] = 400
+        j = j + 1
+    }
+    var i: u8 = 0
+    cyc_mark()
+    while i < 8 {
+        span_min(g_q[i], g_q[i] + 20, i16(i) * 9 - 30, 3 - i16(i))
+        i = i + 1
+    }
+    cyc_show()
+    var s: i16 = 0
+    j = 0
+    while j < 48 {
+        s = s + lim[j] * i16(j + 1)
+        j = j + 1
+    }
+    show16(s)
+}
