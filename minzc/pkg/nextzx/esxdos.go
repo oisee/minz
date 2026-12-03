@@ -1,0 +1,365 @@
+package nextzx
+
+// esxDOS / NextZXOS file traps for headless runs.
+//
+// When a file system is attached (AttachSD, or a .nex that asks for its
+// file handle) and slot 0 holds the ROM page, executing RST $08 is trapped:
+// the byte after the RST is the call number, the call is carried out on the
+// host and execution continues after that byte. Errors return with carry set
+// and the error code in A; success clears carry. File names are ASCIIZ at IX
+// (the convention for programs; dot commands, which pass HL, are not
+// supported), resolved inside the host directory: a leading '/' or a drive
+// prefix "X:" refers to the SD root, and a name that leaves the directory
+// (through "..", an absolute path or a symbolic link) is refused with
+// EACCES. The directory is read-only unless writing was enabled.
+//
+// Calls:
+//
+//	$89 M_GETSETDRV  A=0: A = '*' (default drive)
+//	$9A F_OPEN       A=drive (ignored), IX=name, B=mode -> A=handle
+//	$9B F_CLOSE      A=handle
+//	$9D F_READ       A=handle, IX=buffer, BC=length -> BC=read, HL=IX+BC
+//	$9E F_WRITE      A=handle, IX=buffer, BC=length -> BC=written, HL=IX+BC
+//	$9F F_SEEK       A=handle, BCDE=offset, L=0 from start/1 forward/2 back -> BCDE=position
+//	$A0 F_FGETPOS    A=handle -> BCDE=position
+//	$A1 F_FSTAT      A=handle, IX=11-byte buffer: drive, device, attributes,
+//	                 date/time (4, written as 0), size (4, little-endian)
+//
+// Open modes (B): bit 0 read, bit 1 write, bits 3-2: 00 open existing,
+// 10 open or create, 01 create new (fails if it exists), 11 create or
+// truncate. Bit 6 (+3DOS header) is ignored.
+//
+// Timing: a trapped call costs 21 T (RST + RET); a read or write of n bytes
+// adds n / rate seconds of CPU time when a rate is set (SetSDRate), so
+// streaming programs can be timed against a modelled card speed. The default
+// rate is unlimited (no extra time). The real per-call overhead of the
+// firmware is not modelled.
+//
+// UNVERIFIED (no esxDOS documentation in this repository): the call numbers,
+// register conventions and open-mode bits above, the F_FSTAT layout, the
+// returned HL, the M_GETSETDRV result, EOF as BC=0 without error, and the
+// error codes (ENOENT 5, EINVAL 7, EACCES 8, ENFILE 12, EBADF 13, EEXIST 18,
+// ENOSYS reported as EINVAL).
+
+import (
+	"errors"
+	"io"
+	iofs "io/fs"
+	"os"
+	"strings"
+)
+
+const (
+	esxENOENT = 5
+	esxEIO    = 6
+	esxEINVAL = 7
+	esxEACCES = 8
+	esxENFILE = 12
+	esxEBADF  = 13
+	esxEEXIST = 18
+)
+
+type sdHandle struct {
+	f    *os.File // host file, or nil for an in-memory file
+	mem  []byte
+	pos  int64
+	read bool
+	wr   bool
+}
+
+func (h *sdHandle) size() int64 {
+	if h.f == nil {
+		return int64(len(h.mem))
+	}
+	if st, err := h.f.Stat(); err == nil {
+		return st.Size()
+	}
+	return 0
+}
+
+type fileSys struct {
+	root     *os.Root // nil: no SD directory (only in-memory handles)
+	writable bool
+	rate     float64 // bytes per second, 0 = unlimited
+	h        [16]*sdHandle
+}
+
+// AttachSD maps the esxDOS file calls to directory dir.
+func (m *Machine) AttachSD(dir string, writable bool) error {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	fs := m.files()
+	if fs.root != nil {
+		fs.root.Close()
+	}
+	fs.root, fs.writable = r, writable
+	return nil
+}
+
+// SetSDRate sets the modelled transfer rate in bytes per second (0 = unlimited).
+func (m *Machine) SetSDRate(bytesPerSecond float64) { m.files().rate = bytesPerSecond }
+
+// Close releases host files held by the machine.
+func (m *Machine) Close() {
+	if m.fs == nil {
+		return
+	}
+	for i, h := range m.fs.h {
+		if h != nil && h.f != nil {
+			h.f.Close()
+		}
+		m.fs.h[i] = nil
+	}
+	if m.fs.root != nil {
+		m.fs.root.Close()
+		m.fs.root = nil
+	}
+}
+
+func (m *Machine) files() *fileSys {
+	if m.fs == nil {
+		m.fs = &fileSys{}
+	}
+	return m.fs
+}
+
+// openMem opens an in-memory read-only file at position pos and returns its
+// handle number.
+func (m *Machine) openMem(data []byte, pos int64) (byte, bool) {
+	fs := m.files()
+	for i := range fs.h {
+		if fs.h[i] == nil {
+			fs.h[i] = &sdHandle{mem: data, pos: pos, read: true}
+			return byte(i + 1), true
+		}
+	}
+	return 0, false
+}
+
+func (m *Machine) cstring(a uint16) string {
+	var b []byte
+	for i := 0; i < 255; i++ {
+		c := m.read(a + uint16(i))
+		if c == 0 {
+			break
+		}
+		b = append(b, c)
+	}
+	return string(b)
+}
+
+// sdPath turns an esxDOS name into a name relative to the SD root, or "" if
+// it cannot be one.
+func sdPath(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
+	if len(name) >= 2 && name[1] == ':' {
+		name = name[2:]
+	}
+	name = strings.TrimLeft(name, "/")
+	if name == "" {
+		return ""
+	}
+	return name
+}
+
+// esxCall carries out the trapped RST $08 at PC.
+func (m *Machine) esxCall() {
+	c := m.CPU
+	pc := c.PC()
+	fn := m.read(pc + 1)
+	c.SetPC(pc + 2)
+	c.Tstates += 21
+	fs := m.fs
+	ok := func() { c.F &^= 1 }
+	fail := func(code byte) { c.A = code; c.F |= 1 }
+	handle := func() *sdHandle {
+		i := int(c.A) - 1
+		if i < 0 || i >= len(fs.h) || fs.h[i] == nil {
+			return nil
+		}
+		return fs.h[i]
+	}
+	charge := func(n int) {
+		if fs.rate > 0 && n > 0 {
+			c.Tstates += int(float64(n) * m.timing.ClockHz * float64(m.Speed()) / fs.rate)
+		}
+	}
+	switch fn {
+	case 0x89: // M_GETSETDRV
+		if c.A == 0 {
+			c.A = '*'
+		}
+		ok()
+	case 0x9A: // F_OPEN
+		mode := c.B
+		name := sdPath(m.cstring(c.IX()))
+		if fs.root == nil || name == "" {
+			fail(esxENOENT)
+			return
+		}
+		wr := mode&2 != 0
+		create := mode & 0x0C
+		if (wr || create != 0) && !fs.writable {
+			fail(esxEACCES)
+			return
+		}
+		flag := os.O_RDONLY
+		switch {
+		case wr && mode&1 != 0:
+			flag = os.O_RDWR
+		case wr:
+			flag = os.O_WRONLY
+		}
+		switch create {
+		case 0x08:
+			flag |= os.O_CREATE
+		case 0x04:
+			flag |= os.O_CREATE | os.O_EXCL
+		case 0x0C:
+			flag |= os.O_CREATE | os.O_TRUNC
+		}
+		slot := -1
+		for i := range fs.h {
+			if fs.h[i] == nil {
+				slot = i
+				break
+			}
+		}
+		if slot < 0 {
+			fail(esxENFILE)
+			return
+		}
+		f, err := fs.root.OpenFile(name, flag, 0o644)
+		if err != nil {
+			fail(esxErr(err))
+			return
+		}
+		if st, err := f.Stat(); err == nil && st.IsDir() {
+			f.Close()
+			fail(esxEINVAL)
+			return
+		}
+		fs.h[slot] = &sdHandle{f: f, read: mode&1 != 0 || !wr, wr: wr}
+		c.A = byte(slot + 1)
+		ok()
+	case 0x9B: // F_CLOSE
+		h := handle()
+		if h == nil {
+			fail(esxEBADF)
+			return
+		}
+		if h.f != nil {
+			h.f.Close()
+		}
+		fs.h[c.A-1] = nil
+		ok()
+	case 0x9D, 0x9E: // F_READ, F_WRITE
+		h := handle()
+		if h == nil || (fn == 0x9D && !h.read) || (fn == 0x9E && !h.wr) {
+			fail(esxEBADF)
+			return
+		}
+		buf, n := c.IX(), int(c.BC())
+		done := 0
+		if fn == 0x9D {
+			data := make([]byte, n)
+			if h.f == nil {
+				if h.pos < int64(len(h.mem)) {
+					done = copy(data, h.mem[h.pos:])
+				}
+			} else {
+				var err error
+				done, err = h.f.ReadAt(data, h.pos)
+				if err != nil && !errors.Is(err, io.EOF) {
+					fail(esxEIO)
+					return
+				}
+			}
+			for i := 0; i < done; i++ {
+				m.write(buf+uint16(i), data[i])
+			}
+		} else {
+			data := make([]byte, n)
+			for i := range data {
+				data[i] = m.read(buf + uint16(i))
+			}
+			var err error
+			done, err = h.f.WriteAt(data, h.pos)
+			if err != nil {
+				fail(esxEIO)
+				return
+			}
+		}
+		h.pos += int64(done)
+		charge(done)
+		c.SetBC(uint16(done))
+		c.SetHL(buf + uint16(done))
+		ok()
+	case 0x9F: // F_SEEK
+		h := handle()
+		if h == nil {
+			fail(esxEBADF)
+			return
+		}
+		off := int64(c.BC())<<16 | int64(c.DE())
+		switch c.L {
+		case 0:
+			h.pos = off
+		case 1:
+			h.pos += off
+		case 2:
+			h.pos = max(0, h.pos-off)
+		default:
+			fail(esxEINVAL)
+			return
+		}
+		c.SetBC(uint16(h.pos >> 16))
+		c.SetDE(uint16(h.pos))
+		ok()
+	case 0xA0: // F_FGETPOS
+		h := handle()
+		if h == nil {
+			fail(esxEBADF)
+			return
+		}
+		c.SetBC(uint16(h.pos >> 16))
+		c.SetDE(uint16(h.pos))
+		ok()
+	case 0xA1: // F_FSTAT
+		h := handle()
+		if h == nil {
+			fail(esxEBADF)
+			return
+		}
+		attr := byte(0x20)
+		if !h.wr {
+			attr |= 0x01
+		}
+		sz := h.size()
+		st := []byte{'*', 0, attr, 0, 0, 0, 0, byte(sz), byte(sz >> 8), byte(sz >> 16), byte(sz >> 24)}
+		for i, b := range st {
+			m.write(c.IX()+uint16(i), b)
+		}
+		ok()
+	default:
+		fail(esxEINVAL)
+	}
+}
+
+func esxErr(err error) byte {
+	switch {
+	case errors.Is(err, iofs.ErrNotExist):
+		return esxENOENT
+	case errors.Is(err, iofs.ErrExist):
+		return esxEEXIST
+	case errors.Is(err, iofs.ErrPermission):
+		return esxEACCES
+	}
+	// os.Root reports a path that escapes the root as a plain error
+	if strings.Contains(err.Error(), "escapes") || strings.Contains(err.Error(), "outside") {
+		return esxEACCES
+	}
+	return esxEIO
+}

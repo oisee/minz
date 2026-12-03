@@ -37,7 +37,7 @@ func (f *multiFlag) Set(v string) error { *f = append(*f, v); return nil }
 
 const nextUsage = `mzx --model next: headless ZX Spectrum Next subset
 
-  --nex FILE              load a .nex (no loading screens) and start it
+  --nex FILE              load a .nex (Layer 2 / ULA loading screens, file handle option) and start it
   --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE)
   --load FILE@ADDR        load a binary through the current MMU (repeatable)
   --load-page FILE@PAGE   load into consecutive 8 KB pages from PAGE (repeatable)
@@ -54,11 +54,22 @@ const nextUsage = `mzx --model next: headless ZX Spectrum Next subset
                           (at the speed set by --speed or by the program)
   --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
+  --video NAME            video timing: vga50 (default, 128K geometry 228x311),
+                          vga50-48k (224x312), pentagon (224x320), hdmi50 (216x312)
+  --sd DIR                serve esxDOS file calls (RST $08) from DIR, read-only
+  --sd-write              allow the esxDOS calls to create and write files in DIR
+  --sd-rate N             charge N bytes/second for esxDOS reads/writes (default 0 = unlimited)
 
-Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, Layer 2 (256x192x8,
-320x256x8, 640x256x4 left pixels), Layer 2 and ULA palettes, ULA screen,
-TurboSound Next (3 x AY at 1.75 MHz). Not modelled: sprites, tilemap, copper,
-DMA, contention, NextZXOS/esxDOS, scanline timing.
+Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, per-scanline rendering
+(row resolution), copper, Layer 2 (256x192x8, 320x256x8, 640x256x4 left
+pixels) with scroll and clip, sprites (128, 4/8-bit patterns, mirror/rotate,
+scale, relative sprites, clip, priority, per-line limit), tilemap (40x32 and
+80x32, attributes, text mode, scroll, clip), layer order $15 and blend modes,
+global transparency and fallback colour, all palettes, ULA screen, esxDOS
+file traps, TurboSound Next (3 x AY at 1.75 MHz). Not modelled: zxnDMA,
+contention, line interrupts, ULANext/LoRes/Timex modes, NextZXOS beyond the
+file calls, sub-row raster effects. Many hardware details are unverified
+assumptions; see the pkg/nextzx package comment.
 `
 
 func runNext(args []string) {
@@ -83,9 +94,25 @@ func runNext(args []string) {
 	speed := fs.Int("speed", 0, "")
 	var peeks multiFlag
 	fs.Var(&peeks, "peek", "")
+	video := fs.String("video", nextzx.DefaultTiming, "")
+	sd := fs.String("sd", "", "")
+	sdWrite := fs.Bool("sd-write", false, "")
+	sdRate := fs.Float64("sd-rate", 0, "")
 	fs.Parse(args)
 
 	m := nextzx.New()
+	defer m.Close()
+	if err := m.SetTiming(*video); err != nil {
+		log.Fatal(err)
+	}
+	if *sd != "" {
+		if err := m.AttachSD(*sd, *sdWrite); err != nil {
+			log.Fatal(err)
+		}
+		m.SetSDRate(*sdRate)
+	} else if *sdWrite || *sdRate != 0 {
+		log.Fatal("--sd-write and --sd-rate need --sd DIR")
+	}
 	if *rom != "" {
 		b, err := os.ReadFile(*rom)
 		if err != nil {
