@@ -56,6 +56,9 @@ func main() {
 	runFlag := flag.String("run", "", "Load and run: FILE@ADDR (shortcut)")
 	rzxFlag := flag.String("rzx", "", "Replay RZX recording file (overrides --frames)")
 	keyScriptFlag := flag.String("key-script", "", "Native keyboard-matrix transitions JSON (zero-based frames)")
+	turboSoundFlag := flag.Bool("turbosound", false, "Add a second AY (TurboSound: $FF/$FE on $FFFD select chip 0/1); 128k/pentagon")
+	psgFlag := flag.String("psg", "", "Write PREFIX_chipN.psg: the AY register writes of each chip (recording starts on its first write)")
+	wavFlag := flag.String("wav", "", "Write the AY output (both chips mixed with --turbosound) as a 44.1 kHz stereo WAV")
 	flag.Parse()
 	keys, keyErr := loadKeyScript(*keyScriptFlag)
 	if keyErr != nil {
@@ -108,6 +111,24 @@ func main() {
 	if err != nil {
 		log.Fatalf("Machine init: %v", err)
 	}
+
+	if *turboSoundFlag {
+		if err := machine.EnableTurboSound(); err != nil {
+			log.Fatalf("--turbosound: %v", err)
+		}
+	}
+	if (*psgFlag != "" || *wavFlag != "") && machine.AY == nil {
+		log.Fatal("--psg/--wav need a machine with an AY (128k, pentagon)")
+	}
+	chips := []*spectrum.AYChip{machine.AY, machine.AY2}
+	if *psgFlag != "" {
+		for _, ay := range chips {
+			if ay != nil {
+				ay.SetPSGAutoCapture(true)
+			}
+		}
+	}
+	audio := &headlessAudio{}
 
 	if *trdWriteback && *trdFlag == "" {
 		log.Fatal("--trd-writeback requires --trd")
@@ -313,6 +334,11 @@ func main() {
 	for i := 0; i < frames; i++ {
 		keys.apply(i, machine.Keyboard)
 		machine.RunFrame()
+		if *wavFlag != "" {
+			audio.drain(chips)
+		} else {
+			drainAY(chips)
+		}
 
 		// SCR dump (raw 6912-byte VRAM)
 		if *dumpSCR != "" {
@@ -362,6 +388,27 @@ func main() {
 			log.Fatalf("Save SNA: %v", err)
 		}
 		fmt.Fprintf(os.Stderr, "Snapshot: %s\n", *saveSnapshotFlag)
+	}
+
+	if *psgFlag != "" {
+		for i, ay := range chips {
+			if ay == nil {
+				continue
+			}
+			if b := ay.PSGStop(); len(b) > 16 {
+				path := fmt.Sprintf("%s_chip%d.psg", *psgFlag, i)
+				if err := os.WriteFile(path, b, 0o644); err != nil {
+					log.Fatalf("PSG: %v", err)
+				}
+				fmt.Fprintf(os.Stderr, "PSG: %s\n", path)
+			}
+		}
+	}
+	if *wavFlag != "" {
+		if err := audio.writeWAV(*wavFlag); err != nil {
+			log.Fatalf("WAV: %v", err)
+		}
+		fmt.Fprintf(os.Stderr, "WAV: %s\n", *wavFlag)
 	}
 
 	if saved > 0 {
