@@ -282,8 +282,13 @@ func TestADLUpperCallUses(t *testing.T) {
 func TestADLUpperExchangeCopies(t *testing.T) {
 	hdr := "; fun f() ; clobbers: A, B, BC, C, D, DE, E, F, H, HL, L\nf:\n"
 	out := adlUpperPass(hdr + "    PUSH HL\n    LD HL, tab\n    ADD HL, DE\n    PUSH HL\n    POP DE\n    POP HL\n    LD A, (DE)\n    LD (HL), A\n    RET\n")
-	if strings.Count(out, "PUSH HL") != 1 || !strings.Contains(out, "EX DE, HL") || strings.Contains(out, "POP DE") {
+	// (adlSaveSumToDE then also replaces the outer save of HL: the sum goes
+	// to DE through EX DE,HL.)
+	if strings.Count(out, "PUSH HL") > 1 || !strings.Contains(out, "EX DE, HL") || strings.Contains(out, "POP DE") {
 		t.Errorf("PUSH HL / POP DE not exchanged:\n%s", out)
+	}
+	if adlSaveRules && strings.Contains(out, "PUSH HL") {
+		t.Errorf("save of HL around the sum kept:\n%s", out)
 	}
 	out = adlUpperPass(hdr + "    PUSH HL\n    POP DE\n    LD A, (DE)\n    LD (HL), A\n    RET\n")
 	if !strings.Contains(out, "POP DE") {
