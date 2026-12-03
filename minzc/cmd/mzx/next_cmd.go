@@ -1,0 +1,195 @@
+package main
+
+// --model next: headless ZX Spectrum Next subset (pkg/nextzx). Shared by the
+// graphical and the headless build; there is no window for this model yet.
+
+import (
+	"flag"
+	"fmt"
+	"image"
+	"image/png"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/minz/minzc/pkg/nextzx"
+)
+
+// isNextModel reports whether the command line asks for --model next.
+func isNextModel(args []string) bool {
+	for i, a := range args {
+		if a == "--model=next" || a == "-model=next" {
+			return true
+		}
+		if (a == "--model" || a == "-model") && i+1 < len(args) && args[i+1] == "next" {
+			return true
+		}
+	}
+	return false
+}
+
+type multiFlag []string
+
+func (f *multiFlag) String() string     { return strings.Join(*f, ",") }
+func (f *multiFlag) Set(v string) error { *f = append(*f, v); return nil }
+
+const nextUsage = `mzx --model next: headless ZX Spectrum Next subset
+
+  --nex FILE              load a .nex (no loading screens) and start it
+  --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE)
+  --load FILE@ADDR        load a binary through the current MMU (repeatable)
+  --load-page FILE@PAGE   load into consecutive 8 KB pages from PAGE (repeatable)
+  --rom FILE              16 KB ROM for slots 0-1 (default: none, reads $FF)
+  --frames N              frames to run (50 Hz; default 50)
+  --screenshot FILE.png   save the last frame
+  --dump-frames DIR       save frames as PNG (see --every, --from)
+  --every K               with --dump-frames: every K-th frame (default 1)
+  --from N                with --dump-frames: first frame to save (default 0)
+  --wav FILE.wav          write the mixed TurboSound output (44.1 kHz stereo)
+  --psg PREFIX            write PREFIX_chipN.psg for each AY that was written
+  --stats                 print frame count, CPU speed, Layer 2 state, last PC
+
+Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, Layer 2 (256x192x8,
+320x256x8, 640x256x4 left pixels), Layer 2 and ULA palettes, ULA screen,
+TurboSound Next (3 x AY at 1.75 MHz). Not modelled: sprites, tilemap, copper,
+DMA, contention, NextZXOS/esxDOS, scanline timing.
+`
+
+func runNext(args []string) {
+	fs := flag.NewFlagSet("mzx-next", flag.ExitOnError)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, nextUsage) }
+	fs.String("model", "next", "")
+	nex := fs.String("nex", "", "")
+	runF := fs.String("run", "", "")
+	var loads, pageLoads multiFlag
+	fs.Var(&loads, "load", "")
+	fs.Var(&pageLoads, "load-page", "")
+	rom := fs.String("rom", "", "")
+	frames := fs.Int("frames", 50, "")
+	shot := fs.String("screenshot", "", "")
+	dump := fs.String("dump-frames", "", "")
+	every := fs.Int("every", 1, "")
+	from := fs.Int("from", 0, "")
+	wav := fs.String("wav", "", "")
+	psg := fs.String("psg", "", "")
+	stats := fs.Bool("stats", false, "")
+	fs.Parse(args)
+
+	m := nextzx.New()
+	if *rom != "" {
+		b, err := os.ReadFile(*rom)
+		if err != nil {
+			log.Fatal(err)
+		}
+		m.LoadROM(b)
+	}
+	split := func(s string) (string, int) {
+		i := strings.LastIndex(s, "@")
+		if i < 0 {
+			log.Fatalf("%q: want FILE@NUMBER", s)
+		}
+		v := s[i+1:]
+		base := 10
+		if strings.HasPrefix(v, "$") || strings.HasPrefix(v, "0x") || strings.HasPrefix(v, "#") {
+			v = strings.TrimLeft(strings.TrimPrefix(v, "0x"), "$#")
+			base = 16
+		}
+		n, err := strconv.ParseInt(v, base, 32)
+		if err != nil {
+			log.Fatalf("%q: %v", s, err)
+		}
+		return s[:i], int(n)
+	}
+	read := func(f string) []byte {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			log.Fatal(err)
+		}
+		return b
+	}
+	for _, l := range pageLoads {
+		f, p := split(l)
+		b := read(f)
+		if p+(len(b)+nextzx.PageSize-1)/nextzx.PageSize > nextzx.NumPages {
+			log.Fatalf("%s does not fit from page %d", f, p)
+		}
+		m.LoadPages(p, b)
+	}
+	for _, l := range loads {
+		f, a := split(l)
+		m.Load(uint16(a), read(f))
+	}
+	switch {
+	case *nex != "":
+		if err := m.LoadNEX(read(*nex)); err != nil {
+			log.Fatal(err)
+		}
+	case *runF != "":
+		f, a := split(*runF)
+		m.Load(uint16(a), read(f))
+		m.CPU.SetPC(uint16(a))
+		m.CPU.SetSP(0xBFFE)
+		m.CPU.IFF1, m.CPU.IFF2 = 0, 0
+	default:
+		fs.Usage()
+		os.Exit(2)
+	}
+	if *wav != "" {
+		m.KeepAudio(true)
+	}
+	if *psg != "" {
+		m.CapturePSG()
+	}
+	if *dump != "" {
+		if err := os.MkdirAll(*dump, 0o755); err != nil {
+			log.Fatal(err)
+		}
+	}
+	for i := 0; i < *frames; i++ {
+		m.RunFrame()
+		if *dump != "" && i >= *from && (i-*from)%*every == 0 {
+			savePNG(filepath.Join(*dump, fmt.Sprintf("frame_%05d.png", i)), m.Framebuffer())
+		}
+	}
+	if *shot != "" {
+		savePNG(*shot, m.Framebuffer())
+	}
+	if *wav != "" {
+		f, err := os.Create(*wav)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := m.WriteWAV(f, 0.9); err != nil {
+			log.Fatal(err)
+		}
+		f.Close()
+	}
+	if *psg != "" {
+		for i := 0; i < 3; i++ {
+			if b := m.PSG(i); len(b) > 16 {
+				if err := os.WriteFile(fmt.Sprintf("%s_chip%d.psg", *psg, i), b, 0o644); err != nil {
+					log.Fatal(err)
+				}
+			}
+		}
+	}
+	if *stats {
+		fmt.Printf("frames %d speed x%d layer2 %v mode %d bank %d PC %04X halted %v\n", m.Frames(), m.Speed(),
+			m.Layer2Enabled(), m.Layer2Mode(), m.Regs[0x12], m.CPU.PC(), m.CPU.Halted)
+	}
+}
+
+func savePNG(path string, rgba []byte) {
+	img := &image.RGBA{Pix: append([]byte(nil), rgba...), Stride: nextzx.ScreenW * 4,
+		Rect: image.Rect(0, 0, nextzx.ScreenW, nextzx.ScreenH)}
+	f, err := os.Create(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		log.Fatal(err)
+	}
+}

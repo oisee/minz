@@ -1135,6 +1135,10 @@ func parseCaptureRange(s string) (captureRange, bool) {
 }
 
 func main() {
+	if isNextModel(os.Args[1:]) {
+		runNext(os.Args[1:])
+		return
+	}
 	demoFlag := flag.String("demo", "", "Launch an embedded demo (see --list-demos)")
 	demoList := flag.Bool("list-demos", false, "List embedded demos")
 	demoRoot := flag.String("data-dir", "", "Persistent demo data directory (default: user config/minz/mzx)")
@@ -1197,7 +1201,7 @@ USAGE:
   mzx [flags] --dump-frames DIR       Headless: capture frame sequence
 
 MACHINE:
-  --model MODEL       Machine model: 48k, 128k, pentagon, scorpion-memory (default: 128k)
+  --model MODEL       Machine model: 48k, 128k, pentagon, scorpion-memory, next (headless subset, see --model next --help) (default: 128k)
   --rom FILE          Custom ROM file (16K for 48K, 32K for 128K)
   --rom1 FILE         Second ROM for 128K models
   --scale N           Display scale 1-4 (default: 2)
