@@ -6090,6 +6090,16 @@ func (p *parser) parseBinaryTail(lhs hir.Expr, minPrec int) (hir.Expr, error) {
 		// "expr as type" cast — high precedence postfix.
 		if t.kind == tokIdent && t.val == "as" {
 			p.l.next() // consume "as"
+			// A pointer target type: `p as ^u8`, `addr as ^Point`. The
+			// scalar names below stay on their own path.
+			if p.l.is(tokCaret) {
+				ty, err := p.parseType()
+				if err != nil {
+					return nil, fmt.Errorf("line %d: cast to a pointer type: %w", t.line, err)
+				}
+				lhs = &hir.CastExpr{X: lhs, Ty: ty}
+				continue
+			}
 			tyTok, err2 := p.l.eat(tokIdent)
 			if err2 != nil {
 				return nil, err2
@@ -6100,7 +6110,7 @@ func (p *parser) parseBinaryTail(lhs hir.Expr, minPrec int) (hir.Expr, error) {
 				"bool": mir2.TyBool, "ptr": p.pointerType(),
 			}[tyTok.val]
 			if !ok2 {
-				return nil, fmt.Errorf("line %d: unknown cast target type %q", tyTok.line, tyTok.val)
+				return nil, fmt.Errorf("line %d: unknown cast target type %q (cast targets: u8, u16, u24, u32, i8, i16, i24, i32, bool, ptr, or a pointer type ^T)", tyTok.line, tyTok.val)
 			}
 			lhs = &hir.CastExpr{X: lhs, Ty: ty}
 			continue
