@@ -58,7 +58,7 @@ func (g *z80cg) genMul16MLT(inst *Inst, pairLive func(string) bool) bool {
 		return false
 	}
 	if aConst {
-		a, b, ca, cb, aConst, bConst = b, a, cb, ca, bConst, aConst
+		a, b, ca, cb, bConst = b, a, cb, ca, aConst
 	}
 	if bConst && adlMulConstCheap(cb) {
 		return false
