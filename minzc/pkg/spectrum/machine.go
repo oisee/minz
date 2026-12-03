@@ -51,6 +51,9 @@ type Machine struct {
 	// WarnOnHalt: print warning to stderr when HALT executes with DI
 	WarnOnHalt bool
 	haltWarned bool // only warn once
+
+	intPending bool // INT asserted by the ULA and not yet taken or timed out
+	afterEI    bool // the previous instruction was EI
 }
 
 // New48K creates a 48K ZX Spectrum machine.
@@ -222,17 +225,39 @@ func (m *Machine) EnableTurboSoundN(n int) error {
 }
 
 // RunFrame executes one complete frame (1/50th of a second).
+// intLength is how long the ULA holds INT low, in T-states (32 on the 48K; the
+// 128K's 36 is not distinguished).
+const intLength = 32
+
+// serviceInt offers the pending frame interrupt to the CPU. INT is a level
+// held for intLength T-states, not an instant: a program that has interrupts
+// disabled at the frame boundary but executes EI inside the window still
+// takes the interrupt, and the instruction after EI always runs first.
+func (m *Machine) serviceInt() {
+	switch {
+	case m.CPU.Tstates() >= intLength:
+		m.intPending = false
+	case m.CPU.IFF1() && !m.afterEI:
+		m.CPU.Interrupt()
+		m.intPending = false
+	}
+}
+
 func (m *Machine) RunFrame() {
 	if m.paused {
 		return
 	}
 
-	// Fire maskable interrupt at frame start
-	m.CPU.Interrupt()
+	// The ULA asserts INT at frame start; the CPU takes it in serviceInt
+	m.intPending = true
 
 	// Execute instructions until frame boundary
 	prof := m.Profiler // local copy for hot loop
 	for m.CPU.Tstates() < m.frameTStates {
+		if m.intPending {
+			m.serviceInt()
+		}
+		m.afterEI = m.Memory.ReadByteInternal(m.CPU.PC()) == 0xFB
 		// Check PC traps before executing
 		if m.pcTraps != nil {
 			if trap, ok := m.pcTraps[m.CPU.PC()]; ok {
@@ -305,10 +330,14 @@ func (m *Machine) RunFrameFast() {
 		return
 	}
 
-	m.CPU.Interrupt()
+	m.intPending = true
 
 	prof := m.Profiler
 	for m.CPU.Tstates() < m.frameTStates {
+		if m.intPending {
+			m.serviceInt()
+		}
+		m.afterEI = m.Memory.ReadByteInternal(m.CPU.PC()) == 0xFB
 		if m.pcTraps != nil {
 			if trap, ok := m.pcTraps[m.CPU.PC()]; ok {
 				trap()
