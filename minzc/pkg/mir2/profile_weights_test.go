@@ -36,6 +36,9 @@ func TestInsertProfileProbes(t *testing.T) {
 			t.Errorf("%s: syms %v, want %v", b.Label, b.Syms, want[i])
 		}
 	}
+	if m[0].Blocks[2].Empty || m[0].Blocks[1].Empty {
+		t.Fatal("blocks with code marked empty")
+	}
 	if !strings.Contains(out, "back edge\n.__prof_rot0:\n    DEC A") {
 		t.Fatalf("probe not placed after the marker:\n%s", out)
 	}

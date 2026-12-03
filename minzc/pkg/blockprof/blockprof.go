@@ -63,6 +63,9 @@ type BlockMap struct {
 	Depth int      `json:"depth"`
 	Succs []string `json:"succs,omitempty"`
 	Syms  []string `json:"syms,omitempty"`
+	// Empty: no instruction between the block's label and the next label,
+	// so the address it shares with that label counts the next block.
+	Empty bool `json:"empty,omitempty"`
 }
 
 // Profile is a measured block-execution-count profile.
@@ -269,12 +272,12 @@ func Fold(m *Map, syms map[string]int, counts Counts) *Profile {
 			}
 			fp.Counts[b.Label] = n
 		}
-		fp.Repaired = repairFlow(f, fp.Counts)
 		for _, labels := range owner {
 			if len(labels) > 1 {
 				fp.Shared = append(fp.Shared, labels...)
 			}
 		}
+		fp.Repaired = repairFlow(f, fp.Counts, fp.Shared)
 		sort.Strings(fp.Shared)
 		p.Funcs[f.Name] = fp
 	}
@@ -290,7 +293,25 @@ func Fold(m *Map, syms map[string]int, counts Counts) *Profile {
 // successors together; and every execution of a block whose only successor
 // is s is followed by one of s, so s ran at least as often as all such
 // predecessors together. It returns the raised blocks.
-func repairFlow(f FuncMap, counts map[string]uint64) []string {
+//
+// A block whose address another block shares and that emitted no code has
+// an upper bound there, not its count (an empty block before its successor
+// gets the successor's count), so it never contributes to a bound.
+func repairFlow(f FuncMap, counts map[string]uint64, shared []string) []string {
+	// Of blocks sharing an address, the empty ones only have an upper
+	// bound; with no emptiness recorded, all of them.
+	marked := false
+	isEmpty := map[string]bool{}
+	for _, b := range f.Blocks {
+		marked = marked || b.Empty
+		isEmpty[b.Label] = b.Empty
+	}
+	upper := map[string]bool{}
+	for _, l := range shared {
+		if !marked || isEmpty[l] {
+			upper[l] = true
+		}
+	}
 	preds := map[string][]string{}
 	succsOf := map[string][]string{}
 	for _, b := range f.Blocks {
@@ -310,7 +331,7 @@ func repairFlow(f FuncMap, counts map[string]uint64) []string {
 					continue
 				}
 				seen[s] = true
-				if len(preds[s]) == 1 {
+				if len(preds[s]) == 1 && !upper[s] {
 					sum += counts[s]
 				}
 			}
@@ -320,7 +341,7 @@ func repairFlow(f FuncMap, counts map[string]uint64) []string {
 					continue
 				}
 				seen[p+"\x00in"] = true
-				if succs := uniq(succsOf[p]); len(succs) == 1 {
+				if succs := uniq(succsOf[p]); len(succs) == 1 && !upper[p] {
 					in += counts[p]
 				}
 			}
@@ -330,6 +351,42 @@ func repairFlow(f FuncMap, counts map[string]uint64) []string {
 			if sum > counts[b.Label] {
 				counts[b.Label] = sum
 				raised[b.Label] = true
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	// A shared block that is one of the successors of a block p whose every
+	// successor has p as its only predecessor ran exactly count(p) minus the
+	// others (all located on their own): replace its upper bound by that.
+	for pass := 0; pass < len(f.Blocks)+1; pass++ {
+		changed := false
+		for _, b := range f.Blocks {
+			succs := uniq(b.Succs)
+			var unknown string
+			var rest uint64
+			ok := len(succs) > 0
+			for _, s := range succs {
+				if len(preds[s]) != 1 {
+					ok = false
+					break
+				}
+				if upper[s] {
+					if unknown != "" {
+						ok = false
+						break
+					}
+					unknown = s
+					continue
+				}
+				rest += counts[s]
+			}
+			if ok && unknown != "" && rest <= counts[b.Label] {
+				counts[unknown] = counts[b.Label] - rest
+				raised[unknown] = true
+				delete(upper, unknown)
 				changed = true
 			}
 		}

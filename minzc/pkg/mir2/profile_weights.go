@@ -86,11 +86,23 @@ func InsertProfileProbes(asm string, funcs []blockprof.FuncMap) (string, []block
 	var sb strings.Builder
 	sb.Grow(len(asm) + 1024)
 	scope, curFunc, probes := "", -1, 0
+	// pending: blocks whose label was the last label line; a block is empty
+	// when another label follows before any instruction.
+	var pending []ref
+	empty := map[ref]bool{}
 	for i, line := range lines {
 		if i > 0 {
 			sb.WriteByte('\n')
 		}
 		sb.WriteString(line)
+		if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, ";") {
+			if globalLabelLine.MatchString(line) || localLabelLine.MatchString(line) {
+				for _, r := range pending {
+					empty[r] = true
+				}
+			}
+			pending = nil
+		}
 		if m := globalLabelLine.FindStringSubmatch(line); m != nil {
 			scope = m[1]
 			if fi, ok := byFunc[scope]; ok {
@@ -101,6 +113,7 @@ func InsertProfileProbes(asm string, funcs []blockprof.FuncMap) (string, []block
 			for _, r := range byLabel[scope] {
 				if labelSym[r] == "" {
 					labelSym[r] = scope
+					pending = append(pending, r)
 				}
 			}
 			continue
@@ -109,6 +122,7 @@ func InsertProfileProbes(asm string, funcs []blockprof.FuncMap) (string, []block
 			for _, r := range byLabel[m[1]] {
 				if labelSym[r] == "" {
 					labelSym[r] = scope + m[1]
+					pending = append(pending, r)
 				}
 			}
 			continue
@@ -131,6 +145,7 @@ func InsertProfileProbes(asm string, funcs []blockprof.FuncMap) (string, []block
 		for bi := range out[fi].Blocks {
 			b := &out[fi].Blocks[bi]
 			var syms []string
+			b.Empty = empty[ref{fi, bi}]
 			if l := labelSym[ref{fi, bi}]; l != "" {
 				syms = append(syms, l)
 			}

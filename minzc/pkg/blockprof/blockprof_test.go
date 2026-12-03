@@ -71,3 +71,24 @@ func TestFold(t *testing.T) {
 		t.Fatal("fold is not deterministic")
 	}
 }
+
+// An empty block that shares its successor's address must not feed a flow
+// bound: its address count is its successor's count, not its own.
+func TestFoldSharedEmptyArm(t *testing.T) {
+	m := &Map{Schema: MapSchema, Funcs: []FuncMap{{Name: "f", Hash: "h", Blocks: []BlockMap{
+		{Label: "entry", Succs: []string{"head"}, Syms: []string{"f"}},
+		{Label: "head", Succs: []string{"body", "exit"}, Syms: []string{"f.h"}},
+		{Label: "body", Succs: []string{"then", "else"}, Syms: []string{"f.b"}},
+		{Label: "then", Succs: []string{"join"}, Syms: []string{"f.t"}, Empty: true},
+		{Label: "else", Succs: []string{"join"}, Syms: []string{"f.e"}},
+		{Label: "join", Succs: []string{"head"}, Syms: []string{"f.j"}},
+		{Label: "exit", Syms: []string{"f.x"}},
+	}}}}
+	// 10 iterations, 4 through then (empty: same address as join).
+	syms := map[string]int{"f": 0, "f.h": 1, "f.b": 2, "f.e": 3, "f.t": 4, "f.j": 4, "f.x": 5}
+	counts := Counts{0: 1, 1: 11, 2: 10, 3: 6, 4: 10, 5: 1}
+	fp := Fold(m, syms, counts).Funcs["f"]
+	if fp.Counts["head"] != 11 || fp.Counts["body"] != 10 || fp.Counts["join"] != 10 || fp.Counts["then"] != 4 {
+		t.Fatalf("counts %v (repaired %v)", fp.Counts, fp.Repaired)
+	}
+}

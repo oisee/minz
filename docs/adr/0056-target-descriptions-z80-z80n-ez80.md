@@ -345,3 +345,124 @@ types take the main+alternate pair paths. Steps, each eZ80 byte-identical:
   HIR→MIR lowering, widened words as MIR conversions, `pairs24()` as value
   queries, the target asked by `affinePointerProfitable`, the inliner and the
   splitter), and the allocator follow-up above.
+
+## Stage D status (2026-12-03): measured block profiles, opt-in
+
+Decision 5 is implemented as an opt-in path. Without its flags no product
+changes (compile_sweep, the Z80N corpus and the eZ80 corpus, benchmark,
+player and large program are byte-identical to main).
+
+### Where block weights are read
+
+`loopWeightsFor` (`pbqp_frequency.go`) is the single source; it returns
+`LoopWeightBase^min(depth, LoopWeightCap)` (8^depth, capped at 512) and only
+when the cost table enables frequency weights, which today is the eZ80 speed
+profile (`PolicyLoopAwareAlloc`; `MZ_W39_Z80=1` for Z80). Its readers:
+
+- PBQP node costs: weighted def/use counts (`pbqp.go`);
+- call-crossing save costs (`applyCallCrossingCosts`);
+- HL/DE pressure for loop-carried words (`applyHLPressureCosts`, W77);
+- accumulator pressure (`applyAccumulatorPressureCosts`; without weights it
+  has its own ×8-per-level scaling, `accumulatorPressure`);
+- copy-affinity edges (`buildCopyAffinity`);
+- index-shape costs (`applyIndexShapeCosts`, off by default);
+- the eZ80 wide-multiply clobber charge (`wideMulWeights`, capped at 8);
+- spill rewrite: Chaitin victim choice by weighted uses and the victim
+  guard ratio (`weightedUseCounts`, `victimWeightRatio`, W83).
+
+Loop structure without weights is used elsewhere: the Z80 variant search
+prices loops by static trip counts (`variant_cost.go`), the quarter-square
+multiply gate and loop rotation ask for natural loops, and the inliners use
+size only. These do not read the weights and are unchanged.
+
+### Format and collection
+
+1. `mz ... --profile-map MAP.json` records, at allocation entry, every
+   function's MIR hash (sha256 of its dump, 16 hex digits) and, per block,
+   label, loop depth, successors and the assembler symbols where an
+   execution of the block starts: its label, plus an unreferenced probe label
+   (`.__prof_rotN`) placed after each loop-rotation copy of a header test.
+   Labels assemble to no bytes; the binary is unchanged (tested).
+2. `mze80 -pc-counts FILE` (eZ80) writes `ADDR COUNT` per executed
+   instruction address; for Z80/Z80N the existing `mze --profile` heatmap
+   (`exec`) is read as is. The C benchmark tools count in process
+   (`ez80_bench -profile-out DIR`, `measure -profile-out FILE`).
+3. `mzprof fold -map -sym -counts` folds counts into
+   `minz.block-profile/v1` JSON (sorted keys): per function the hash and
+   every block's count. Blocks whose test the emitter folded elsewhere (a
+   header test inside the latch's DJNZ) or that emitted no code (an empty
+   arm sharing its successor's address) are corrected by two sound flow
+   bounds and an exact derivation, and reported (`repaired`, `shared`,
+   `unmapped`). `mzprof report` prints measured vs 8^depth per block;
+   `mzprof diff` compares two profiles.
+4. `mz ... --profile-use PROFILE.json`: for every function whose hash
+   matches, the block weights are count/entry-count (rounded, at least 1,
+   at most 4096) instead of 8^depth, in the speed allocation only; on Z80 and
+   Z80N, which have no frequency weights, the measured weights switch them
+   on. A stale entry (hash differs) or a missing one is reported and the
+   function keeps the estimate. Same input and profile give the same output.
+
+Round 2 (profile measured on the round-1 build) gave the same block counts
+on the large program's natural source and the same product; on the
+restructured source one block shared with an empty arm still differs, with
+no effect on the product.
+
+### Measured (profile taken from the same workload)
+
+| | static (main) | measured profile |
+|---|---|---|
+| large program, natural source | 2,106,881 | 2,157,643 (+2.4 %) |
+| large program, restructured | 1,598,144 | 1,601,879 (+0.2 %) |
+| natural, early-exit fold on (`MZ_W90_EXITBOUND=1`) | 2,132,368 | 2,117,075 |
+| eZ80 C benchmark, geomean | 1 | 1.0007 (worst +1.1 %, 24/26 unchanged) |
+| Z80 C benchmark, geomean | 1 | 1.0076 (crc8 +74 %, window_sum −31 %) |
+| Z80N C benchmark, geomean | 1 | 1.0086 |
+| gap examples | x1–x9 | x4 −17.5 %, x7 +11 %, x9 +0.8 %, others equal |
+
+On the natural source the profile wins in the functions whose hot loop runs
+few times per call or has cold arms (−26k, −18.5k, −4.6k, −2k) and loses
+in two others (+49k, +28k). With the early-exit fold on, the profile keeps
+the loop's induction variable and bound in registers in the function the fold
+targets (no spill reloads in the loop; on one profiled picture 8k cycles
+faster than that function on main), but the losses elsewhere remain, so fold + profile is
+still 10k slower than main. On Z80 the measured weights give the same cycle
+counts in every case as switching on the 8^depth weights
+(`MZ_W94_STATICW=1`), on Z80N the same geomean, worst and best: there the
+effect is the frequency model itself, not the profile's accuracy.
+
+The losses are not wrong frequencies. In the function that loses most, the
+measured weights move 16-bit values into IX/IY homes, and the emitter then
+copies between IX and HL byte by byte through A (PUSH AF / LD A,IXL / ...)
+where the allocator priced a pair copy. Small weight changes cross into
+emitter paths the allocator misprices; perturbing the static estimate shows
+the same sensitivity (base 7 instead of 8: natural −24.5k, restructured −0.4k,
+benchmark and gap examples unchanged except x9 −88; base 10: +9k).
+Measured weights are therefore not the binding constraint for allocation
+quality on these programs; the allocator's per-location prices are.
+
+### Estimate vs measured
+
+Large program, natural source, dynamic block executions: 45 % run within
+a factor √2 of 8^depth, 22 % are 4× hotter (inner loops of 30–300 trips per
+entry where 8 or 64 is assumed), 21 % are 2–8× colder (a depth-1 loop of
+5–6 trips; arms taken 0–4 % of iterations, which the estimate weighs like the
+loop body). C benchmark loops run 30–130 times per entry against 8; each case
+has one loop, so the order of values, which is what the allocator uses, is
+the same and only 2 eZ80 cases change. No static improvement was enabled: a
+better estimate would move the same way as the profile, which does not win
+until the emitter-cost mismatch is fixed.
+
+### Tests
+
+`TestBlockProfileRoundTrip`, `TestBlockProfileStale`,
+`TestBlockProfileRandomCounts` (pipeline; Z80, Z80N, eZ80), probe and weight
+unit tests in `mir2` and fold tests in `blockprof`. `MZ_W94_RANDPROF=seed`
+allocates every function with arbitrary weights; the differential fuzzers
+run with it (results must not change).
+
+### Next
+
+Price the IX/IY pair copies and byte-wise half moves the emitter really
+emits (decision 3) and measure the profile again; uncap the remaining
+consumer that bounds weights at 8 only when it was tuned for 8^depth; make
+the profile per call site for inlining decisions.
