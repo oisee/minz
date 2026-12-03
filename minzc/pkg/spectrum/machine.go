@@ -109,11 +109,29 @@ func NewScorpionMemory256(rom0, rom1 []byte) (*Machine, error) {
 	return newBankedMachine(rom0, rom1, true)
 }
 
+// NewPentagon creates a Pentagon with 128, 256, 512 or 1024 KB of RAM (see
+// Memory.EnablePentagonMemory for the paging scheme).
+func NewPentagon(rom0, rom1 []byte, kb int) (*Machine, error) {
+	if kb == 128 {
+		return NewPentagon128(rom0, rom1)
+	}
+	return newBankedMachineKB(rom0, rom1, false, kb)
+}
+
 func newBankedMachine(rom0, rom1 []byte, scorpionMemory bool) (*Machine, error) {
+	return newBankedMachineKB(rom0, rom1, scorpionMemory, 128)
+}
+
+func newBankedMachineKB(rom0, rom1 []byte, scorpionMemory bool, ramKB int) (*Machine, error) {
 	mode := ModePentagon128
 	mem := NewMemory128K(mode)
 	if scorpionMemory {
 		mem.EnableScorpionPaging()
+	}
+	if ramKB != 128 {
+		if err := mem.EnablePentagonMemory(ramKB); err != nil {
+			return nil, err
+		}
 	}
 
 	if rom0 != nil {

@@ -91,6 +91,9 @@ func NewPorts(ula *ULA, mem *Memory, kb *Keyboard, beep *Beeper, hasContention b
 		})
 	}
 
+	if mem.pentPages == 64 {
+		p.Register(&PortDevice{Mask: 0xffff, Value: 0xeff7, Name: "Pentagon 1024 EFF7", Write: func(addr uint16, val byte) { mem.SetEFF7(val) }})
+	}
 	if mem.scorpionPaging {
 		p.Register(&PortDevice{Mask: 0xf002, Value: 0x1000, Name: "Scorpion 1FFD memory", Write: func(addr uint16, val byte) { mem.SetScorpionPaging(val) }})
 	}
