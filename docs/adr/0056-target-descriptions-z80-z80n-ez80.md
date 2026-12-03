@@ -348,15 +348,32 @@ types take the main+alternate pair paths. Steps, each eZ80 byte-identical:
 
 ### Tooling: Next machine model (2026-12-03)
 
-`pkg/nextzx` and `mzx --model next` (headless) now render line by line and
+`pkg/nextzx` and `mzx --model next` (headless) render line by line and
 model the copper, sprites, the tilemap, layer order and blending, clip
-windows, Layer 2 scroll, esxDOS file calls against a host directory
-(`--sd`, `--sd-write`, `--sd-rate`) and selectable video timings
-(`--video`). The tests are self-consistency checks (programs assembled with
-`mza -t next`, compared with frames computed in the test). No reference
-emulator or Next documentation was used; hardware details taken from memory
-are marked `UNVERIFIED:` in the package sources and still need checking.
-zxnDMA, contention and line interrupts are not modelled.
+windows, Layer 2 scroll and memory mapping, frame and line interrupts,
+esxDOS file calls against a host directory (`--sd`, `--sd-write`,
+`--sd-rate`) and selectable video timings (`--video`).
+
+The model has since been checked against the Next documentation
+(nextreg.txt and ports.txt of the FPGA core repository, the distribution's
+COPPER-v0.1c.TXT, NextZXOS_and_esxDOS_APIs.pdf and nexload.asm, and
+wiki.specnext.dev) and, where those are silent, the official FPGA core's
+VHDL (read only). Corrected: copper start modes 10/11, MOVE timing and
+register 0, the $64 line offset; the interrupt-to-display distance per
+timing (Pentagon was 68 T off; HDMI 216x312 exists only on core 2.x);
+relative sprites under rotated unified anchors and 4-bit relative pattern
+numbers; the sprite line limit (a 28 MHz cycle budget, not a count);
+collisions outside the clip; the blend modes and the border-under-sprite
+rule of the layer mixer; 512-tile mode under the ULA; bank 7 wrap; the
+fallback colour reset; several esxDOS register and error details; the NEX
+screen flags, Layer 2 screen banks and the loader's register reset (28 MHz);
+28 MHz wait states on Z80N data reads. Added: line interrupts, the sprite
+attribute mirror registers, the $123B Layer 2 mapping, stencil mode, 60 Hz
+timings. In `pkg/z80n` the LDIX group now sets flags like LDI and PIXELDN
+wraps at line 255 as the core does; encodings and T-states were confirmed
+unchanged, so compiler output does not change. What the sources leave open
+is still marked `UNVERIFIED:` in the package sources. zxnDMA and contention
+are not modelled.
 
 ## Stage D status (2026-12-03): measured block profiles, opt-in
 
