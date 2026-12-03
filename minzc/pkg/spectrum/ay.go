@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	ayToneChannels = 3
+	ayToneChannels   = 3
 	ayDecimateFactor = 8
 	ayFIRSize        = 192
 	ayDCFilterSize   = 1024
@@ -81,9 +81,9 @@ type ayDCFilter struct {
 
 // Envelope segment actions (integer dispatch to avoid init cycles).
 const (
-	envActSlideUp   = 0
-	envActSlideDown = 1
-	envActHoldTop   = 2
+	envActSlideUp    = 0
+	envActSlideDown  = 1
+	envActHoldTop    = 2
 	envActHoldBottom = 3
 )
 
@@ -145,24 +145,24 @@ type AYChip struct {
 	selectedReg byte
 
 	// Ring buffer for audio output (like beeper — prevents inter-frame jitter).
-	mu          sync.Mutex
-	ringLeft    []float64
-	ringRight   []float64
-	ringWrite   int
-	ringRead    int
-	ringCount   int
-	ringSize    int
-	sampleRate  int
-	enabled     bool
+	mu         sync.Mutex
+	ringLeft   []float64
+	ringRight  []float64
+	ringWrite  int
+	ringRead   int
+	ringCount  int
+	ringSize   int
+	sampleRate int
+	enabled    bool
 
 	// PSG recording — auto-starts on first AY register write.
 	psgRecording bool
-	psgAutoStart bool     // if true, recording starts on first WriteRegister
+	psgAutoStart bool      // if true, recording starts on first WriteRegister
 	psgFormat    PSGFormat // PSG1 or PSG2 output format
-	psgData      []byte   // accumulated file data (including header)
-	psgDirty     uint16   // bitmask of registers written this frame
-	psgVals      [16]byte // last written value per register this frame
-	psgSilent    int      // consecutive silent frames (for compression)
+	psgData      []byte    // accumulated file data (including header)
+	psgDirty     uint16    // bitmask of registers written this frame
+	psgVals      [16]byte  // last written value per register this frame
+	psgSilent    int       // consecutive silent frames (for compression)
 
 	// Console output via AY Port A (register 14).
 	// When set, writes to register 14 send the byte to this writer.
@@ -377,17 +377,17 @@ func (ay *AYChip) WriteRegister(reg byte, val byte) {
 
 	switch reg {
 	case 0: // Channel A fine tune
-		ay.SetTone(0, (ay.channels[0].tonePeriod & 0xF00) | int(val))
+		ay.SetTone(0, (ay.channels[0].tonePeriod&0xF00)|int(val))
 	case 1: // Channel A coarse tune
-		ay.SetTone(0, (ay.channels[0].tonePeriod & 0x0FF) | (int(val&0x0F) << 8))
+		ay.SetTone(0, (ay.channels[0].tonePeriod&0x0FF)|(int(val&0x0F)<<8))
 	case 2: // Channel B fine tune
-		ay.SetTone(1, (ay.channels[1].tonePeriod & 0xF00) | int(val))
+		ay.SetTone(1, (ay.channels[1].tonePeriod&0xF00)|int(val))
 	case 3: // Channel B coarse tune
-		ay.SetTone(1, (ay.channels[1].tonePeriod & 0x0FF) | (int(val&0x0F) << 8))
+		ay.SetTone(1, (ay.channels[1].tonePeriod&0x0FF)|(int(val&0x0F)<<8))
 	case 4: // Channel C fine tune
-		ay.SetTone(2, (ay.channels[2].tonePeriod & 0xF00) | int(val))
+		ay.SetTone(2, (ay.channels[2].tonePeriod&0xF00)|int(val))
 	case 5: // Channel C coarse tune
-		ay.SetTone(2, (ay.channels[2].tonePeriod & 0x0FF) | (int(val&0x0F) << 8))
+		ay.SetTone(2, (ay.channels[2].tonePeriod&0x0FF)|(int(val&0x0F)<<8))
 	case 6: // Noise period
 		ay.SetNoise(int(val))
 	case 7: // Mixer control
@@ -712,7 +712,7 @@ func (ay *AYChip) ReadFrameSamples(left, right []float64) int {
 // PSG1 file format markers.
 const (
 	psgEndFrame = 0xFF // end of frame (advance 1/50s)
-	psgMultiFF  = 0xFE // followed by 4-byte count: skip N frames
+	psgMultiFF  = 0xFE // followed by one byte n: wait 4*n frames (n = 1..255)
 	psgEndData  = 0xFD // end of PSG data
 )
 
@@ -816,15 +816,17 @@ func (ay *AYChip) psgFlushSilent() {
 			ay.psgData = append(ay.psgData, 0xFF, 0xFF, byte(n), byte(n>>8))
 		}
 	default:
-		// PSG1: 0xFF markers or 0xFE + 4-byte count
-		if ay.psgSilent <= 4 {
-			for i := 0; i < ay.psgSilent; i++ {
-				ay.psgData = append(ay.psgData, psgEndFrame)
-			}
-		} else {
-			n := uint32(ay.psgSilent)
-			ay.psgData = append(ay.psgData, psgMultiFF,
-				byte(n), byte(n>>8), byte(n>>16), byte(n>>24))
+		// PSG1 convention: "0xFE n" waits 4*n frames, 0xFF one frame.
+		// (This writer used to put 0xFE and a 4-byte frame count, which
+		// PSG players read as 0xFE n plus three stray bytes.)
+		k := ay.psgSilent
+		for k >= 4 {
+			n := min(k/4, 255)
+			ay.psgData = append(ay.psgData, psgMultiFF, byte(n))
+			k -= 4 * n
+		}
+		for ; k > 0; k-- {
+			ay.psgData = append(ay.psgData, psgEndFrame)
 		}
 	}
 	ay.psgSilent = 0

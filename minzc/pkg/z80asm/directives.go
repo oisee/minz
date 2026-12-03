@@ -1,6 +1,7 @@
 package z80asm
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +43,18 @@ func (a *Assembler) processDirective(line *Line) error {
 		return a.handleTARGET(line)
 	case "MODEL":
 		return a.handleMODEL(line)
+	case "DISPLAY":
+		return a.handleDISPLAY(line)
+	case "ASSERT":
+		return a.handleASSERT(line)
+	case "DEVICE":
+		return a.handleDEVICE(line)
+	case "SAVESNA":
+		return a.handleSAVESNA(line)
+	case "LUA", "ENDLUA":
+		return fmt.Errorf("LUA blocks are not supported by mza: sjasmplus runs them in its embedded Lua 5.4, which mza does not have; generate the data with a script and INCBIN it, or write it as DB/DUP")
+	case "SAVEBIN", "SAVETAP", "EMPTYTAP", "SAVETRD", "EMPTYTRD", "SAVEDEV", "SAVENEX", "SAVECPCSNA", "SAVECDT", "SAVE3DOS", "SAVEAMSDOS", "SAVEHOB":
+		return fmt.Errorf("unsupported directive %s: mza writes one output file, chosen with -o and the target's format (-t, -f)", directive)
 	default:
 		if a.Strict {
 			return fmt.Errorf("unknown directive: %s", directive)
@@ -364,6 +377,9 @@ func (a *Assembler) handleEQU(line *Line) error {
 	// Define the symbol
 	label := a.symbolKey(line.Label)
 
+	if err := a.predefinedClash(label, line, value); err != nil {
+		return err
+	}
 	if a.redefines(label, line) {
 		return fmt.Errorf("symbol '%s' already defined", label)
 	}
@@ -699,5 +715,118 @@ func (a *Assembler) handleMODEL(line *Line) error {
 		a.warnings = append(a.warnings, fmt.Sprintf("Model set to: %s", model))
 	}
 
+	return nil
+}
+
+// handleDISPLAY implements the sjasmplus DISPLAY directive: it prints its
+// operands once assembly is complete (only the final pass's text is kept,
+// in Result.Display). Strings print as they are; a value prints in hex
+// ("0x1234") unless preceded by /D (decimal), /H (hex) or /A (both).
+func (a *Assembler) handleDISPLAY(line *Line) error {
+	var out strings.Builder
+	format := ""
+	for _, op := range line.Operands {
+		op = strings.TrimSpace(op)
+		switch strings.ToUpper(op) {
+		case "/D", "/H", "/A":
+			format = strings.ToUpper(op)
+			continue
+		}
+		if isString(op) && len(op) >= 2 && op[0] == '"' {
+			out.WriteString(parseString(op))
+			continue
+		}
+		v, err := a.resolveValue(op)
+		if err != nil {
+			if a.pass == 1 {
+				return nil
+			}
+			return fmt.Errorf("DISPLAY: %w", err)
+		}
+		u := uint32(v) // sjasmplus prints 32-bit unsigned values
+		switch format {
+		case "/D":
+			fmt.Fprintf(&out, "%d", u)
+		case "/A":
+			fmt.Fprintf(&out, "0x%04X, %d", u, u)
+		default:
+			fmt.Fprintf(&out, "0x%04X", u)
+		}
+		format = ""
+	}
+	a.display = append(a.display, out.String())
+	return nil
+}
+
+// handleASSERT implements "ASSERT expr[, message]": an error when expr is
+// zero. Pass 1 skips it (forward symbols are still placeholders); every
+// later pass checks it, so the final pass reports a real failure.
+func (a *Assembler) handleASSERT(line *Line) error {
+	if len(line.Operands) == 0 || len(line.Operands) > 2 {
+		return fmt.Errorf("ASSERT takes an expression and an optional message")
+	}
+	if a.pass == 1 {
+		return nil
+	}
+	v, err := a.resolveValue(line.Operands[0])
+	if err != nil {
+		return fmt.Errorf("ASSERT: %w", err)
+	}
+	if v != 0 {
+		return nil
+	}
+	msg := fmt.Sprintf("assertion failed: %s", strings.TrimSpace(line.Operands[0]))
+	if len(line.Operands) == 2 {
+		m := strings.TrimSpace(line.Operands[1])
+		if isString(m) {
+			m = parseString(m)
+		}
+		msg += ": " + m
+	}
+	return errors.New(msg)
+}
+
+// handleDEVICE accepts the sjasmplus DEVICE directive for the ZX Spectrum
+// devices. mza assembles into one flat 64K image whatever the device, and
+// the output format comes from the target (-t) and -f, so DEVICE only
+// declares which machine SAVESNA addresses. Other devices are refused
+// rather than silently assembled for the wrong memory map.
+func (a *Assembler) handleDEVICE(line *Line) error {
+	if len(line.Operands) == 0 {
+		return fmt.Errorf("DEVICE needs a device name")
+	}
+	dev := strings.ToUpper(strings.TrimSpace(line.Operands[0]))
+	switch dev {
+	case "ZXSPECTRUM48", "ZXSPECTRUM16", "NONE":
+	case "ZXSPECTRUM128", "ZXSPECTRUM256", "ZXSPECTRUM512", "ZXSPECTRUM1024", "ZXSPECTRUM2048", "ZXSPECTRUM4096", "ZXSPECTRUM8192", "ZXSPECTRUMNEXT":
+		// Banked devices: mza has no SLOT/PAGE, so only the default
+		// 64K mapping (bank 0 at $C000) is assembled.
+	default:
+		return fmt.Errorf("DEVICE %s is not supported by mza (ZX Spectrum devices only; use -t to choose a target)", dev)
+	}
+	a.device = dev
+	return nil
+}
+
+// handleSAVESNA implements SAVESNA "file", start as far as mza's single
+// output allows: start becomes the entry point of the snapshot that -o
+// writes (as END start would). The file name is not used; mza never writes
+// a second file behind the command line's back.
+func (a *Assembler) handleSAVESNA(line *Line) error {
+	if a.device == "" || a.device == "NONE" {
+		return fmt.Errorf("SAVESNA needs a ZX Spectrum DEVICE")
+	}
+	if len(line.Operands) != 2 {
+		return fmt.Errorf("SAVESNA takes a file name and a start address")
+	}
+	if a.pass == 1 {
+		return nil
+	}
+	start, err := a.resolveValue(line.Operands[1])
+	if err != nil {
+		return fmt.Errorf("SAVESNA: %w", err)
+	}
+	a.entryPoint = start
+	a.hasEntryPoint = true
 	return nil
 }

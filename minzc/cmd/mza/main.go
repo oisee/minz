@@ -186,6 +186,11 @@ EXAMPLES:
 			os.Exit(1)
 		}
 
+		// DISPLAY directives (sjasmplus prints them the same way)
+		for _, text := range result.Display {
+			fmt.Printf("> %s\n", text)
+		}
+
 		// Check for assembly errors
 		if len(result.Errors) > 0 {
 			fmt.Fprintf(os.Stderr, "Assembly errors:\n")

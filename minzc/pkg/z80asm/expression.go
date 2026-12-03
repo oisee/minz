@@ -12,7 +12,7 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 	expr = strings.TrimSpace(expr)
 	a.exprDepth++
 	defer func() { a.exprDepth-- }()
-	
+
 	// Check for combined operators first (longest patterns)
 	// ^^H and ^^L - alignment followed by byte extraction
 	if strings.HasSuffix(expr, "^^H") || strings.HasSuffix(expr, "^^h") {
@@ -25,7 +25,7 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 		aligned := (val + 0xFF) & 0xFF00
 		return (aligned >> 8) & 0xFF, nil
 	}
-	
+
 	if strings.HasSuffix(expr, "^^L") || strings.HasSuffix(expr, "^^l") {
 		baseExpr := expr[:len(expr)-3]
 		val, err := a.EvaluateExpression(baseExpr)
@@ -36,7 +36,7 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 		aligned := (val + 0xFF) & 0xFF00
 		return aligned & 0xFF, nil
 	}
-	
+
 	// Check for address alignment (^^)
 	if strings.HasSuffix(expr, "^^") {
 		baseExpr := expr[:len(expr)-2]
@@ -49,7 +49,7 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 		aligned := (val + 0xFF) & 0xFF00
 		return aligned, nil
 	}
-	
+
 	// Check for high/low byte extraction
 	if strings.HasSuffix(expr, "^H") || strings.HasSuffix(expr, "^h") {
 		baseExpr := expr[:len(expr)-2]
@@ -59,7 +59,7 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 		}
 		return (val >> 8) & 0xFF, nil // High byte
 	}
-	
+
 	if strings.HasSuffix(expr, "^L") || strings.HasSuffix(expr, "^l") {
 		baseExpr := expr[:len(expr)-2]
 		val, err := a.EvaluateExpression(baseExpr)
@@ -68,7 +68,7 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 		}
 		return val & 0xFF, nil // Low byte
 	}
-	
+
 	// A sub-expression wrapped in one pair of parentheses is its contents.
 	// A whole operand in parentheses is left alone: there "(nn)" is a memory
 	// reference, which the instruction matcher decides, not this evaluator.
@@ -80,12 +80,12 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 	if expr == "$" {
 		return a.currentAddr, nil
 	}
-	
+
 	// Quick path for simple numbers
 	if val, err := a.parseImmediate(expr); err == nil {
 		return int(val), nil
 	}
-	
+
 	// Check for single symbol
 	if isValidSymbol(expr) {
 		if sym, ok := a.symbols[a.symbolKey(expr)]; ok {
@@ -106,7 +106,7 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 		// In pass 2, undefined symbols are errors
 		return 0, fmt.Errorf("undefined symbol: %s", expr)
 	}
-	
+
 	// Parse arithmetic expression
 	return a.evaluateArithmeticExpression(expr)
 }
@@ -115,7 +115,7 @@ func (a *Assembler) EvaluateExpression(expr string) (int, error) {
 func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 	// Simple tokenizer for arithmetic expressions
 	// Supports: symbol+number, symbol-number, number+number, etc.
-	
+
 	// Check for operators that shouldn't be split (^^H, ^^L, ^^, ^H, ^L)
 	// Handle combined operators first (longest patterns)
 	if strings.HasSuffix(expr, "^^H") || strings.HasSuffix(expr, "^^h") {
@@ -128,7 +128,7 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 		aligned := (val + 0xFF) & 0xFF00
 		return (aligned >> 8) & 0xFF, nil
 	}
-	
+
 	if strings.HasSuffix(expr, "^^L") || strings.HasSuffix(expr, "^^l") {
 		baseExpr := expr[:len(expr)-3]
 		val, err := a.EvaluateExpression(baseExpr)
@@ -139,7 +139,7 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 		aligned := (val + 0xFF) & 0xFF00
 		return aligned & 0xFF, nil
 	}
-	
+
 	// Handle address alignment (^^)
 	if strings.HasSuffix(expr, "^^") {
 		baseExpr := expr[:len(expr)-2]
@@ -151,7 +151,7 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 		aligned := (val + 0xFF) & 0xFF00
 		return aligned, nil
 	}
-	
+
 	// Check for high/low byte extraction
 	if strings.HasSuffix(expr, "^H") || strings.HasSuffix(expr, "^h") {
 		baseExpr := expr[:len(expr)-2]
@@ -161,7 +161,7 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 		}
 		return (val >> 8) & 0xFF, nil // High byte
 	}
-	
+
 	if strings.HasSuffix(expr, "^L") || strings.HasSuffix(expr, "^l") {
 		baseExpr := expr[:len(expr)-2]
 		val, err := a.EvaluateExpression(baseExpr)
@@ -170,7 +170,7 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 		}
 		return val & 0xFF, nil // Low byte
 	}
-	
+
 	// Operator precedence (lowest first = checked first):
 	// 1. | (bitwise OR)
 	// 2. & (bitwise AND)
@@ -178,6 +178,38 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 	// 4. + - (add/sub)
 	// 5. * / % (mul/div/mod)
 	// 6. ~ (unary NOT) — checked last so it binds tighter than binary ops
+
+	// Comparisons (sjasmplus ASSERT / IF conditions) bind loosest and give
+	// -1 (true, as in sjasmplus) or 0: "end - start <= 256".
+	if idx, op := lastComparison(expr); idx > 0 {
+		leftVal, err := a.EvaluateExpression(expr[:idx])
+		if err != nil {
+			return 0, err
+		}
+		rightVal, err := a.EvaluateExpression(expr[idx+len(op):])
+		if err != nil {
+			return 0, err
+		}
+		var r bool
+		switch op {
+		case "<=":
+			r = leftVal <= rightVal
+		case ">=":
+			r = leftVal >= rightVal
+		case "==", "=":
+			r = leftVal == rightVal
+		case "!=", "<>":
+			r = leftVal != rightVal
+		case "<":
+			r = leftVal < rightVal
+		case ">":
+			r = leftVal > rightVal
+		}
+		if r {
+			return -1, nil
+		}
+		return 0, nil
+	}
 
 	// Handle | (bitwise OR)
 	if idx := lastTopLevel(expr, "|"); idx > 0 {
@@ -246,7 +278,7 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 	}
 
 	// Handle addition
-	if idx := lastTopLevel(expr, "+"); idx > 0 {
+	if idx := lastBinaryTopLevel(expr, '+'); idx > 0 {
 		left := expr[:idx]
 		right := expr[idx+1:]
 		leftVal, err := a.EvaluateExpression(left)
@@ -260,8 +292,9 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 		return leftVal + rightVal, nil
 	}
 
-	// Handle subtraction (but not negative numbers)
-	if idx := lastTopLevel(expr, "-"); idx > 0 {
+	// Handle subtraction (but not negative numbers or a unary minus:
+	// "A*-B", "-SYM")
+	if idx := lastBinaryTopLevel(expr, '-'); idx > 0 {
 		left := expr[:idx]
 		right := expr[idx+1:]
 		leftVal, err := a.EvaluateExpression(left)
@@ -328,7 +361,7 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 			return leftVal % rightVal, nil
 		}
 	}
-	
+
 	// Handle unary ~ (bitwise NOT) — checked after binary ops to bind tighter
 	trimmed := strings.TrimSpace(expr)
 	if strings.HasPrefix(trimmed, "~") {
@@ -337,6 +370,34 @@ func (a *Assembler) evaluateArithmeticExpression(expr string) (int, error) {
 			return 0, err
 		}
 		return ^val & 0xFFFFFF, nil
+	}
+
+	// Unary minus / plus on a symbol or a group: "-SYM", "-(A+B)". A
+	// negative decimal literal keeps its quick path in parseImmediate.
+	if len(trimmed) > 1 && (trimmed[0] == '-' || trimmed[0] == '+') {
+		if _, err := a.parseImmediate(trimmed); err != nil {
+			val, err := a.EvaluateExpression(trimmed[1:])
+			if err != nil {
+				return 0, err
+			}
+			if trimmed[0] == '-' {
+				return -val, nil
+			}
+			return val, nil
+		}
+	}
+
+	// LOW / HIGH (sjasmplus): "LOW(x)", "HIGH x". They apply to the
+	// operand that follows; binary operators around them were split above.
+	if arg, isHigh, ok := lowHighOperand(trimmed); ok {
+		val, err := a.EvaluateExpression(arg)
+		if err != nil {
+			return 0, err
+		}
+		if isHigh {
+			return (val >> 8) & 0xFF, nil
+		}
+		return val & 0xFF, nil
 	}
 
 	// Check for current address symbol
@@ -447,6 +508,7 @@ func (a *Assembler) parseImmediate(s string) (int, error) {
 		return int(val), err
 	}
 }
+
 // stripGroup returns the contents of expr when one pair of parentheses
 // encloses all of it: "(1+2)" yes, "(1)+(2)" no.
 func stripGroup(expr string) (string, bool) {
@@ -485,6 +547,118 @@ func topLevelIndexes(expr, op string) []int {
 		}
 	}
 	return found
+}
+
+// lastBinaryTopLevel finds the last binary + or - outside parentheses. A
+// sign with no operand before it (start of text, or after another operator
+// or an opening parenthesis) is unary and does not split: "A*-B" is A*(-B),
+// "5--1" is 5-(-1).
+func lastBinaryTopLevel(expr string, op byte) int {
+	found := topLevelIndexes(expr, string(op))
+	for k := len(found) - 1; k >= 0; k-- {
+		i := found[k]
+		j := i - 1
+		for j >= 0 && (expr[j] == ' ' || expr[j] == '\t') {
+			j--
+		}
+		if j < 0 {
+			continue
+		}
+		if operandEnd(expr[:j+1]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// operandEnd reports whether text ends with an operand (a number, symbol,
+// "$", a closing parenthesis or a quoted character), so that a following
+// + or - is binary.
+func operandEnd(text string) bool {
+	c := text[len(text)-1]
+	if assemblyIdentifierByte(c) || c == ')' || c == '$' || c == '.' || c == '\'' || c == '"' {
+		// "LOW" / "HIGH" as a word before the sign are operators: HIGH -1.
+		upper := strings.ToUpper(text)
+		for _, w := range []string{"LOW", "HIGH"} {
+			if strings.HasSuffix(upper, w) {
+				k := len(upper) - len(w)
+				if k == 0 || !assemblyIdentifierByte(upper[k-1]) && upper[k-1] != '.' {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// lowHighOperand splits "LOW x", "LOW(x)", "HIGH x", "HIGH(x)" into the
+// operand and which byte it selects.
+func lowHighOperand(expr string) (string, bool, bool) {
+	upper := strings.ToUpper(expr)
+	for _, w := range []struct {
+		word string
+		high bool
+	}{{"LOW", false}, {"HIGH", true}} {
+		if !strings.HasPrefix(upper, w.word) || len(expr) == len(w.word) {
+			continue
+		}
+		next := expr[len(w.word)]
+		if next != '(' && next != ' ' && next != '\t' {
+			continue
+		}
+		arg := strings.TrimSpace(expr[len(w.word):])
+		if arg == "" {
+			continue
+		}
+		return arg, w.high, true
+	}
+	return "", false, false
+}
+
+// lastComparison finds the last comparison operator outside parentheses and
+// quotes: <=, >=, ==, !=, <>, =, <, > (not << or >>).
+func lastComparison(expr string) (int, string) {
+	depth := 0
+	idx, op := -1, ""
+	var quote byte
+	for i := 0; i < len(expr); i++ {
+		c := expr[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+			continue
+		case '(':
+			depth++
+			continue
+		case ')':
+			depth--
+			continue
+		}
+		if depth != 0 {
+			continue
+		}
+		two := ""
+		if i+1 < len(expr) {
+			two = expr[i : i+2]
+		}
+		switch {
+		case two == "<<" || two == ">>":
+			i++
+		case two == "<=" || two == ">=" || two == "==" || two == "!=" || two == "<>":
+			idx, op = i, two
+			i++
+		case c == '<' || c == '>' || c == '=':
+			idx, op = i, string(c)
+		}
+	}
+	return idx, op
 }
 
 // lastTopLevel is strings.LastIndex restricted to text outside parentheses.

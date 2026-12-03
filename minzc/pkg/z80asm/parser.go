@@ -22,6 +22,9 @@ type Line struct {
 	// bits wide, so the encoder refuses such lines instead of silently copying
 	// only bits 0-15.
 	FakePair string
+	// Raw holds the body of a LUA ... ENDLUA block (Directive "LUA"),
+	// unparsed: Lua text is not assembly.
+	Raw string
 }
 
 // assemblyCommentIndex distinguishes comment delimiters from data bytes in
@@ -149,6 +152,11 @@ func isDirective(token string) bool {
 		"ALIGN", "INCLUDE", "INCBIN", "MACRO", "ENDM",
 		".ASSUME", "ASSUME", // eZ80 ADL mode control
 		"TARGET", "MODEL", // Platform-specific directives
+		// sjasmplus directives (DISPLAY, ASSERT and DEVICE/SAVESNA are
+		// implemented, the others refused with a reason)
+		"DISPLAY", "ASSERT", "DEVICE", "SAVESNA", "ENDLUA",
+		"SAVEBIN", "SAVETAP", "EMPTYTAP", "SAVETRD", "EMPTYTRD", "SAVEDEV", "SAVENEX",
+		"SAVECPCSNA", "SAVECDT", "SAVE3DOS", "SAVEAMSDOS", "SAVEHOB",
 	}
 	for _, d := range directives {
 		if upper == d {
@@ -232,11 +240,38 @@ func ParseSource(source string) ([]*Line, error) {
 	lineNum := 1
 
 	for scanner.Scan() {
-		line, err := ParseLine(scanner.Text(), lineNum)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", lineNum, err)
+		text := scanner.Text()
+		if opt, ok := luaBlockStart(text); ok {
+			// LUA [pass] ... ENDLUA: the body is Lua, kept as raw text.
+			start := lineNum
+			var body []string
+			closed := false
+			for scanner.Scan() {
+				lineNum++
+				if isLuaBlockEnd(scanner.Text()) {
+					closed = true
+					break
+				}
+				body = append(body, scanner.Text())
+			}
+			if !closed {
+				return nil, fmt.Errorf("line %d: LUA block without ENDLUA", start)
+			}
+			l := &Line{Number: start, Directive: "LUA", Raw: strings.Join(body, "\n")}
+			if opt != "" {
+				l.Operands = []string{opt}
+			}
+			lines = append(lines, l)
+			lineNum++
+			continue
 		}
-		lines = append(lines, line)
+		for _, stmt := range splitStatements(text) {
+			line, err := ParseLine(stmt, lineNum)
+			if err != nil {
+				return nil, fmt.Errorf("line %d: %w", lineNum, err)
+			}
+			lines = append(lines, line)
+		}
 		lineNum++
 	}
 
@@ -245,6 +280,106 @@ func ParseSource(source string) ([]*Line, error) {
 	}
 
 	return lines, nil
+}
+
+// luaBlockStart recognises "LUA" / "LUA ALLPASS" (any case, after
+// optional leading blanks) and returns the pass option.
+func luaBlockStart(text string) (string, bool) {
+	if idx := assemblyCommentIndex(text); idx >= 0 {
+		text = text[:idx]
+	}
+	f := strings.Fields(text)
+	if len(f) == 0 || len(f) > 2 || !strings.EqualFold(f[0], "LUA") {
+		return "", false
+	}
+	if len(f) == 2 {
+		return strings.ToUpper(f[1]), true
+	}
+	return "", true
+}
+
+func isLuaBlockEnd(text string) bool {
+	if idx := assemblyCommentIndex(text); idx >= 0 {
+		text = text[:idx]
+	}
+	f := strings.Fields(text)
+	return len(f) == 1 && strings.EqualFold(f[0], "ENDLUA")
+}
+
+// splitStatements splits a source line at the colons that separate
+// several statements (sjasmplus: "ld a,1 : ld b,a"). A leading label keeps
+// its colon and stays with the first statement ("lbl: ld a,1 : ret" gives
+// "lbl: ld a,1" and "ret"), so "lbl: EQU 5" still works. Colons in quotes,
+// parentheses or the comment do not split. A line without such a colon is
+// returned unchanged.
+func splitStatements(text string) []string {
+	code, comment := text, ""
+	if idx := assemblyCommentIndex(text); idx >= 0 {
+		code, comment = text[:idx], text[idx:]
+	}
+	var cuts []int
+	depth := 0
+	var quote byte
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(code) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch {
+		case c == '"' || c == '\'' && (i == 0 || !assemblyIdentifierByte(code[i-1])):
+			quote = c
+		case c == '(' || c == '[':
+			depth++
+		case c == ')' || c == ']':
+			depth--
+		case c == ':' && depth == 0:
+			cuts = append(cuts, i)
+		}
+	}
+	if len(cuts) == 0 {
+		return []string{text}
+	}
+	var parts []string
+	prev := 0
+	for _, c := range cuts {
+		parts = append(parts, code[prev:c])
+		prev = c + 1
+	}
+	parts = append(parts, code[prev:])
+
+	var out []string
+	first := 0
+	// A label: one identifier directly followed by the first colon
+	// ("lbl:"; "nop : nop" is two statements).
+	if lbl := strings.TrimLeft(parts[0], " \t"); lbl != "" && !strings.ContainsAny(lbl, " \t") {
+		head := parts[0] + ":"
+		if len(parts) > 1 {
+			head += parts[1]
+			first = 2
+		} else {
+			first = 1
+		}
+		out = append(out, head)
+	}
+	for _, p := range parts[first:] {
+		if strings.TrimSpace(p) != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return []string{text}
+	}
+	if comment != "" {
+		out[0] += comment
+	}
+	return out
 }
 
 // parseRegister parses a register name

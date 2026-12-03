@@ -241,7 +241,7 @@ func (a *Assembler) parseOperandAs(operand string, pattern OperandPattern) (inte
 
 		// Reject IX/IY indexed addressing — those use OpTypeIndIdx
 		upperInner := strings.ToUpper(strings.TrimSpace(inner))
-		if strings.HasPrefix(upperInner, "IX") || strings.HasPrefix(upperInner, "IY") {
+		if isIndexExpr(upperInner) {
 			return nil, false
 		}
 
@@ -321,30 +321,16 @@ func (a *Assembler) parseOperandAs(operand string, pattern OperandPattern) (inte
 			return nil, false
 		}
 
-		rest := inner[len(prefix):]
+		rest := strings.TrimSpace(inner[len(prefix):])
 		if rest == "" {
 			// (IX) = (IX+0)
 			return int8(0), true
 		}
-		if rest[0] != '+' && rest[0] != '-' {
+		disp, ok := a.indexDisplacement(rest)
+		if !ok {
 			return nil, false
 		}
-
-		var offsetStr string
-		if rest[0] == '+' {
-			offsetStr = strings.TrimSpace(rest[1:])
-		} else {
-			offsetStr = strings.TrimSpace(rest) // Keep the minus sign
-		}
-
-		val, err := parseNumber(offsetStr)
-		if err != nil {
-			return nil, false
-		}
-		if val > 127 && val < 0xFF80 {
-			return nil, false
-		}
-		return int8(val), true
+		return disp, true
 
 	case OpTypeIdxDisp:
 		// Bare IX+d or IY+d without parentheses (used by LEA, PEA)
@@ -362,25 +348,13 @@ func (a *Assembler) parseOperandAs(operand string, pattern OperandPattern) (inte
 
 		rest := strings.TrimSpace(operand[len(prefix):])
 		disp := int8(0)
-		if rest == "" {
+		if rest != "" {
 			// IX alone = IX+0
-		} else if rest[0] == '+' || rest[0] == '-' {
-			var offsetStr string
-			if rest[0] == '+' {
-				offsetStr = strings.TrimSpace(rest[1:])
-			} else {
-				offsetStr = strings.TrimSpace(rest) // keep minus
-			}
-			val, err := parseNumber(offsetStr)
-			if err != nil {
+			d, ok := a.indexDisplacement(rest)
+			if !ok {
 				return nil, false
 			}
-			if val > 127 && val < 0xFF80 {
-				return nil, false
-			}
-			disp = int8(val)
-		} else {
-			return nil, false
+			disp = d
 		}
 
 		// Return both the index register and displacement as an idxDisp struct
@@ -405,6 +379,49 @@ func (a *Assembler) parseOperandAs(operand string, pattern OperandPattern) (inte
 	default:
 		return nil, false
 	}
+}
+
+// indexDisplacement evaluates the displacement part of (IX+d) / (IY+d):
+// rest is the text after the register name, "+expr" or "-expr". The
+// displacement may be any expression (symbols, arithmetic): "+ENT_X",
+// "+OFF+1", "-SIZE". It must lie in -128..127, or be that value written as
+// a 16-bit two's complement ($FF80..$FFFF), as numeric displacements were
+// accepted before.
+func (a *Assembler) indexDisplacement(rest string) (int8, bool) {
+	if rest == "" || (rest[0] != '+' && rest[0] != '-') {
+		return 0, false
+	}
+	// "0+expr" / "0-expr" keeps the sign attached to the first term only:
+	// IX-SIZE+1 is -SIZE+1, not -(SIZE+1).
+	val, err := a.EvaluateExpression("0" + rest)
+	if err != nil {
+		return 0, false
+	}
+	switch {
+	case val >= -128 && val <= 127:
+	case val >= 0xFF80 && val <= 0xFFFF:
+		// 16-bit two's complement written out: IX+$FFFF = IX-1.
+	default:
+		return 0, false
+	}
+	return int8(val), true
+}
+
+// isIndexExpr reports whether the (upper-cased, trimmed) text inside
+// parentheses addresses through IX or IY: "IX", "IY+5", "IX - SIZE". A
+// symbol that merely starts with the letters (IXTAB) is a memory address.
+func isIndexExpr(upper string) bool {
+	if !strings.HasPrefix(upper, "IX") && !strings.HasPrefix(upper, "IY") {
+		return false
+	}
+	if len(upper) == 2 {
+		return true
+	}
+	switch upper[2] {
+	case '+', '-', ' ', '\t':
+		return true
+	}
+	return false
 }
 
 // parseReg8 parses an 8-bit register name (including undocumented IX/IY halves)
