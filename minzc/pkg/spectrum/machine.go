@@ -24,6 +24,12 @@ type Machine struct {
 	// PC traps: address → handler (for ROM trap loading)
 	pcTraps map[uint16]func()
 
+	// Exec trap: one handler consulted before every instruction whose PC
+	// lies in [execLo, execLo+execSpan] (see SetExecTrap). nil = unused.
+	execTrap func(pc uint16) bool
+	execLo   uint16
+	execSpan uint16
+
 	// AY sound chip (nil for 48K without AY)
 	AY *AYChip
 	// AY2 is the second TurboSound chip (nil unless EnableTurboSound was called)
@@ -240,6 +246,10 @@ func (m *Machine) RunFrame() {
 				continue
 			}
 		}
+		if m.execTrap != nil && m.CPU.PC()-m.execLo <= m.execSpan && m.execTrap(m.CPU.PC()) {
+			m.ULA.StepTo(m.CPU.Tstates())
+			continue
+		}
 		if prof != nil {
 			pc := m.CPU.PC()
 			prof.BeforeOpcode(pc, m.AbsoluteTStates())
@@ -314,6 +324,9 @@ func (m *Machine) RunFrameFast() {
 				trap()
 				continue
 			}
+		}
+		if m.execTrap != nil && m.CPU.PC()-m.execLo <= m.execSpan && m.execTrap(m.CPU.PC()) {
+			continue
 		}
 		if prof != nil {
 			pc := m.CPU.PC()
@@ -426,7 +439,29 @@ func (m *Machine) HandlePCTrap() bool {
 		trap()
 		return true
 	}
+	if m.execTrap != nil && m.CPU.PC()-m.execLo <= m.execSpan {
+		return m.execTrap(m.CPU.PC())
+	}
 	return false
+}
+
+// SetExecTrap installs the handler consulted before every instruction whose
+// PC lies in [lo, hi] (after the PC traps). When the handler returns true it
+// has dealt with that PC itself - changed registers and/or let T-states pass -
+// and no opcode is executed; when it returns false the instruction runs as
+// usual. The handler may call SetExecTrapRange to move its window, which is
+// how a device that pages a ROM in on one address range and out on another
+// keeps the per-instruction cost to a range compare while it is paged out.
+// A nil handler removes the trap; an unused trap costs one nil check per
+// instruction.
+func (m *Machine) SetExecTrap(lo, hi uint16, handler func(pc uint16) bool) {
+	m.execTrap = handler
+	m.SetExecTrapRange(lo, hi)
+}
+
+// SetExecTrapRange changes the PC window of the installed exec trap.
+func (m *Machine) SetExecTrapRange(lo, hi uint16) {
+	m.execLo, m.execSpan = lo, hi-lo
 }
 
 // RemovePCTrap removes a PC trap.

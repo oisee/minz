@@ -151,14 +151,80 @@ Shifted punctuation (e.g. Shift+8 = `*`) automatically maps to the correct Spect
 | `--snapshot` | Load .sna snapshot |
 | `--tap` | Load .tap tape (instant trap loading) |
 | `--tap-realtime` | Load tape in real-time with audio |
-| `--trd` | Load .trd disk image |
-| `--scl` | Load .scl disk image (auto-converts to TRD) |
+| `--trd` | Boot a .trd disk image: `RUN "boot"` (see [TR-DOS disk images](#tr-dos-disk-images)) |
+| `--scl` | Boot a .scl disk image (unpacked to a TRD in memory) |
+| `--trd-run` | RUN this BASIC file from the disk instead of `boot` |
 | `--trd-load` | Load specific file from disk: `name:ext:addr` |
 | `--trd-dir` | List disk directory and exit |
+| `--trd-timing` | `instant` (default) or `honest`: DOS disk functions take real drive time |
+| `--trd-api` | `trdos`: TR-DOS emulation. `sector`: the legacy `$3D13` sector API for native MinZ programs. Default `auto`: `sector` when `--snapshot`/`--run`/`--load` supplies the program, otherwise `trdos` |
+| `--trd-writeback` | Persist disk writes to the `--trd` image |
 | `--load` | Load raw binary to memory: `FILE@ADDR` or `FILE@ADDR:PAGE` (repeatable) |
 | `--run` | Load and run: `FILE@ADDR` (shortcut for `--load FILE@ADDR --set PC=ADDR,SP=FFFF,DI,IM=1`) |
 | `--save-snapshot` | Save .sna snapshot after running frames (headless) |
 | `--snapshot-at-tstate` | Save .sna at exact T-state: `T` or `T:FILE.sna` |
+
+### TR-DOS disk images
+
+`--trd` and `--scl` images start the way they do on a machine with a Beta Disk
+interface and a disk in drive A: the 48K ROM initialises, BASIC gets the TR-DOS
+memory layout, and `RUN "boot"` is performed. The BASIC loader on the disk is run
+by the real 48K interpreter; what it then asks of TR-DOS is served by a high-level
+emulation in `pkg/spectrum/trdos`. **No TR-DOS ROM is needed and none is shipped.**
+Each DOS entry point is implemented from its call contract (registers, memory and
+ports in and out, elapsed time) as a trap that is active only while the PC is
+"inside" the paged DOS ROM, which in turn only pages in under the 48K BASIC ROM.
+
+Emulated:
+
+- TRD and SCL images, catalogue, files and sectors, with `--trd-writeback`.
+- `RUN "boot"` (a disk without `boot` starts its first BASIC file), and `--trd-run NAME`.
+- TR-DOS commands issued from BASIC through `#3D03`: `LOAD` and `RUN` of BASIC
+  and CODE files.
+- The `#3D13` function table: sector read/write, catalogue entries, find, load,
+  verify, save, delete and the small set-up functions. Disk functions return with
+  interrupts enabled and with the register state the real entry point leaves.
+- The `#3D2F` trampoline, with the contracts of the ROM routines that known
+  loaders reach through it: port output, command with wait, status check, and
+  the sector read and write loops. These loops are resumable, so the frame
+  interrupt keeps arriving while a loader is "in the ROM".
+- A WD1793 at register level behind those routines: seek and step timing,
+  disk rotation (16 sectors per track in the standard interleave), Read Address,
+  Read/Write Sector, and Lost Data when a byte is not collected in time.
+
+`--trd-timing instant` (default) makes each `#3D03`/`#3D13` disk operation cost a
+token 1000 T-states; `honest` makes it take the seek and rotation time of a drive,
+with interrupts held off as on the real thing. Loaders that drive the controller
+themselves always see real timing.
+
+Not emulated:
+
+- The command processor (no TR-DOS prompt) and catalogue printing (`CAT`, `#3D13`
+  function 7 prints nothing).
+- Formatting, Read Track / Write Track, CRC errors and copy protections that rely
+  on them.
+- The disc-error dialogue and DOS error reports.
+- Drives B-D: one drive, 80 tracks, two sides.
+- `SAVE`, `ERASE`, `COPY` and other commands from BASIC (the `#3D13` save and
+  delete functions are there).
+- The DOS ROM's own interrupt handler. A program that keeps interrupts enabled
+  while it is inside the DOS ROM must be in IM 2 with its own handler (as loaders
+  that do this are); an IM 1 interrupt accepted while the DOS ROM is paged in
+  stops the emulation at `#0038`.
+- ROM routines outside the covered set. A program that reaches one stops with a
+  message on stderr naming the address, rather than running on guessed behaviour.
+
+There is no flag for a TR-DOS ROM image, and no Beta Disk hardware behind a real
+ROM; `--rom`/`--rom1` replace the main ROMs as before.
+
+**Native MinZ programs** (`stdlib/zx` sector modules, the embedded demos) use an
+older, simpler sector API at `$3D13`: `formats.InstallTRDTraps`, `--trd-api sector`.
+It is not TR-DOS compatible - sectors in E are 1-based, tracks in D are grouped by
+head, errors come back in B, and the interrupt state is not changed - and it is
+kept as it is for those programs. It is selected automatically when a disk is
+combined with `--snapshot`, `--run` or `--load` (the program is already in memory
+and was built against that API); `--trd-api trdos` attaches the TR-DOS emulation
+to such a program instead.
 
 ### CPU Control
 | Flag | Description |
@@ -259,7 +325,11 @@ mzx --tap demo.tap --screenshot demo.png --frames 500
 # Capture specific frames from a demo
 mzx --tap demo.tap --dump-keyframes frames/ --frames 100..500 --skip
 
-# 128K with disk image
+# Boot a TR-DOS disk (RUN "boot"), instant or honest disk timing
+mzx --model pentagon --trd disk.trd
+mzx --model pentagon --scl disk.scl --trd-timing honest
+
+# 128K with disk image, one CODE file loaded to an address
 mzx --model pentagon --trd game.trd --trd-load "GAME:C:32768"
 
 # Load binary into specific 128K RAM page
@@ -278,7 +348,7 @@ minzc/cmd/mzx/
     └── 48.rom       # Embedded 48K ROM
 
 minzc/pkg/spectrum/
-├── machine.go       # Machine orchestrator, frame execution
+├── machine.go       # Machine orchestrator, frame execution, PC and exec traps
 ├── cpu.go           # CPUCore interface + RemogattoAdapter
 ├── memory.go        # 64KB + 128K paging + contention
 ├── ula.go           # Video rendering (T-state accurate)
@@ -289,11 +359,20 @@ minzc/pkg/spectrum/
 ├── tape_signal.go   # Real-time tape audio provider
 └── formats/
     ├── tap.go       # .tap tape loading + traps
-    ├── trd.go       # .trd/.scl disk + TR-DOS traps
+    ├── trd.go       # .trd image, write-back, legacy $3D13 sector API
+    ├── trdos.go     # TR-DOS emulation attached to a machine, RUN "boot"
     ├── sna.go       # .sna snapshot format (48K + 128K)
     ├── sna_test.go  # SNA roundtrip tests (48K, 128K, collision, cross-machine)
     ├── console.go   # BASIC output capture
     └── basic.go     # BASIC tokenizer + exec
+
+minzc/pkg/spectrum/trdos/   # TR-DOS high-level emulation (no ROM code)
+├── image.go         # TRD/SCL images, catalogue, files, sectors
+├── hle.go           # DOS paging state, memory layout, RUN "boot"
+├── command.go       # #3D03 commands from BASIC
+├── functions.go     # #3D13 function table
+├── romcalls.go      # contracts of ROM routines reached through #3D2F
+└── wd1793.go        # controller model: seek, rotation, lost data
 ```
 
 ---
