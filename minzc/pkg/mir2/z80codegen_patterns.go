@@ -1064,7 +1064,11 @@ func (g *z80cg) scanGlobalFieldPatterns(b *Block) {
 		}
 		// LD (nn),DE/BC preserves A, flags and all register pairs. Suppress
 		// the adjacent one-use AddrOf; no intervening instruction can observe it.
-		if !inst.Volatile && !def.Volatile && (value == "DE" || value == "BC") && allUses[addrReg] == 1 && i > 0 && b.Insts[i-1] == def {
+		// ADL: a word global owns a padding byte, so LD (nn),IX/IY (all 24
+		// bits; bits 16-23 land in the padding) stores an index pair
+		// directly instead of byte by byte through A.
+		indexValue := (value == "IX" || value == "IY") && g.wide24() && g.adlWideCell(sanitizeIdent(def.Sym))
+		if !inst.Volatile && !def.Volatile && (value == "DE" || value == "BC" || indexValue) && allUses[addrReg] == 1 && i > 0 && b.Insts[i-1] == def {
 			g.globalU16StoreSym[addrReg] = def.Sym
 			g.globalFieldSkip[addrReg] = true
 		}

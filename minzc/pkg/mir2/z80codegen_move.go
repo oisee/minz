@@ -562,6 +562,17 @@ func (g *z80cg) genExt(inst *Inst) {
 // destination may overlap either bank of its narrow operand. LD and EXX do not
 // change flags; the outer AF save also preserves an unrelated accumulator.
 func (g *z80cg) genUnsignedExtBytes(dst, src string, srcW, dstW int) {
+	// ADL: a word copy between two whole register pairs is one pair copy
+	// (PUSH/POP, which the ADL text pass turns into EX DE,HL, LEA or byte
+	// loads where liveness allows) instead of a byte snapshot through A and
+	// the stack (an index pair to HL took 6 instructions). It writes only
+	// dst, all 24 bits: bits 16-23 of a 16-bit value are unspecified (ADR
+	// 0054 §3). A and the flags are kept, as by the snapshot.
+	if srcW == 16 && dstW == 16 && g.pairs24() && isWholePair(dst) && isWholePair(src) {
+		g.emitMov(dst, src, 16)
+		g.invalidate(dst)
+		return
+	}
 	// These byte loads need neither A as scratch nor a snapshot: read the
 	// source into the low half before clearing the high half, even for H/D/B.
 	if srcW == 8 && dstW == 16 && (dst == "BC" || dst == "DE" || dst == "HL") &&

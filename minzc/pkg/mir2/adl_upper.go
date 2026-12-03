@@ -163,6 +163,7 @@ type adlInsn struct {
 	mn  string   // mnemonic, upper case, with suffix ("ADD.S")
 	ops []string // operands, upper case, trimmed
 	nw  bool     // "; @adlnw": a 24-bit INC rr proven not to carry out of bit 15
+	pad bool     // "; @adlpad": LD (nn),rr into a 16-bit cell whose third byte is padding
 	// callUses: for a CALL of a module function with a known header, the
 	// registers the callee reads (its parameters); valid when callKnown.
 	callUses  uint64
@@ -308,6 +309,12 @@ func adlEffectOf(in *adlInsn) adlEffect {
 					return unknown
 				}
 				e.uses = m | r // a pair store writes all three bytes
+				if p, ok := adlPairIndex[s]; ok && in.pad {
+					// The third byte lands in a padding byte nothing reads
+					// as data: only bits 0-15 of the pair are used.
+					h, l, _ := adlPairRes(p)
+					e.uses = m | h | l
+				}
 				return e
 			}
 			if _, isMem := adlMemUses(s); isMem {
@@ -787,7 +794,7 @@ func adlParse(text string) []*adlNode {
 				ops = append(ops, o)
 			}
 		}
-		n.insn = &adlInsn{mn: mn, ops: ops, nw: strings.Contains(comment, "@adlnw")}
+		n.insn = &adlInsn{mn: mn, ops: ops, nw: strings.Contains(comment, "@adlnw"), pad: strings.Contains(comment, "@adlpad")}
 	}
 	return nodes
 }

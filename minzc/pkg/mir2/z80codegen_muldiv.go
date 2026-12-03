@@ -1784,7 +1784,7 @@ func (g *z80cg) saveWrittenScratch(inst *Inst) func() {
 		// A primary word store temporarily advances HL and restores it itself.
 		// Counting both INC and DEC as lasting writes would add a redundant
 		// PUSH/POP around every store through a loop-carried pointer.
-		if inst.Op == OpStore && (inst.Ty == TyU16 || inst.Ty == TyI16) && restoredHLWordStore(body.String()) {
+		if inst.Op == OpStore && (inst.Ty == TyU16 || inst.Ty == TyI16) && restoredHLWordStore(body.String(), g.wide24()) {
 			delete(writes, "H")
 			delete(writes, "L")
 		}
@@ -1976,13 +1976,24 @@ func scratchSequenceWrites(asm string, adl bool) map[string]bool {
 
 // Admit only the straight-line, canonical four-instruction word store. No
 // branch, aliasing byte write or unrelated pointer arithmetic can hide here.
-func restoredHLWordStore(asm string) bool {
+func restoredHLWordStore(asm string, adl bool) bool {
 	var lines []string
 	for _, line := range strings.Split(asm, "\n") {
 		line = strings.Join(strings.Fields(strings.SplitN(line, ";", 2)[0]), " ")
-		if line != "" {
-			lines = append(lines, line)
+		if line == "" {
+			continue
 		}
+		if adl {
+			switch line {
+			case "EX AF, AF'", "LD A, IXL", "LD A, IXH", "LD A, IYL", "LD A, IYH",
+				"LEA DE, IX+0", "LEA DE, IY+0", "LEA BC, IX+0", "LEA BC, IY+0":
+				// ADL (the Z80 product keeps its historical save): none of
+				// these writes H or L; an index pair's byte staged in A (or
+				// the shadow A) or the pair copied to a free pair first.
+				continue
+			}
+		}
+		lines = append(lines, line)
 	}
 	if len(lines) != 4 || lines[1] != "INC HL" || lines[3] != "DEC HL" {
 		return false
