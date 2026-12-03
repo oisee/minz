@@ -31,7 +31,9 @@ func graceMeasureModule(tb testing.TB, src string, useHIR, final bool, useMIR ..
 	tb.Helper()
 	h := graceMeasureParse(tb, src)
 	if final {
-		s, err := CompileHIRSteps(h, Options{UseHIRGrace: useHIR, UseGrace: len(useMIR) > 0 && useMIR[0], AssertMode: "mir2", SkipZ80Emission: true})
+		// HIR Grace's hoist measured on its own: the default MIR pass
+		// (HoistInvariantPure) makes the same hoist when the operands die.
+		s, err := CompileHIRSteps(h, Options{UseHIRGrace: useHIR, UseGrace: len(useMIR) > 0 && useMIR[0], AssertMode: "mir2", SkipZ80Emission: true, DisableInvariantHoist: true})
 		if err != nil {
 			tb.Fatal(err)
 		}

@@ -78,8 +78,8 @@ func hoistInvariantPureOnce(f *Func) bool {
 			continue // needs an unconditional preheader to place the code
 		}
 		pre := l.Preheader
-		// Where each register is read: by which instructions, and by edge
-		// arguments (counted per edge) of which blocks.
+		// Where each register is read: by which instruction, or by the
+		// terminator of which block.
 		type use struct {
 			inst  *Inst
 			block *Block
@@ -97,13 +97,9 @@ func hoistInvariantPureOnce(f *Func) bool {
 				}
 			}
 		}
-		// headerArg maps a header parameter to its entering root when the
-		// back edge passes it unchanged (l.Invariant), and isCarry tells
-		// whether a terminator use of r in block b is just that carrying.
-		paramOf := map[Reg]int{}
-		for k, p := range l.Header.Params {
-			paramOf[p.Dst] = k
-		}
+		// isCarry tells whether the terminator uses of r in block b only
+		// carry it, unchanged, into an invariant header parameter (the
+		// entry edge passes the root, the back edge the parameter itself).
 		isCarry := func(r Reg, b *Block) bool {
 			only := true
 			found := false

@@ -144,6 +144,11 @@ type Options struct {
 	// DisableSmallInline keeps eZ80 calls to small multi-block leaves
 	// (mir2.InlineSmall); an internal differential-testing switch.
 	DisableSmallInline bool `json:",omitempty"`
+	// DisableInvariantHoist turns off HoistInvariantPure (loop-invariant
+	// arithmetic to the preheader). Measurements of HIR Grace's own
+	// invariant hoist set it, since the default MIR pass performs the same
+	// hoist when the operands die in the loop.
+	DisableInvariantHoist bool `json:",omitempty"`
 
 	disableEZ80AccPressure bool // measurement switch for the eZ80 accumulator-pressure default
 
@@ -621,7 +626,9 @@ func compileMIRProductSteps(hm *hir.Module, opt Options, s Steps, splitInfo map[
 		mir2.SinkIntoSingleUseSuccessor(f)
 		// Loop-invariant arithmetic whose operands die in the loop moves to
 		// the preheader (n*4 of a wait loop was recomputed every pass).
-		mir2.HoistInvariantPure(f)
+		if !opt.DisableInvariantHoist {
+			mir2.HoistInvariantPure(f)
+		}
 		if !variantFor(opt, f.Name).BitTests {
 			mir2.PrepareShiftCarry(f)
 		}

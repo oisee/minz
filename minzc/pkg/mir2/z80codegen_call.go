@@ -823,6 +823,13 @@ func (g *z80cg) emitCallArgsForInst(args []Reg, callee *Func, call *Inst) {
 			copies = append(copies, parallelCopy{dstName: dstPhys, ty: param.Ty, isImm: true, srcName: sym})
 			continue
 		}
+		if v, ok := g.callPinnedConsts[arg]; ok && g.deadConsts[arg] && call != nil {
+			switch dstPhys {
+			case "A", "B", "C", "D", "E", "H", "L":
+				copies = append(copies, parallelCopy{dstName: dstPhys, ty: param.Ty, isImm: true, immVal: v})
+				continue
+			}
+		}
 		copies = append(copies, parallelCopy{srcName: srcPhys, dstName: dstPhys, ty: param.Ty})
 	}
 	if len(copies) == 0 {

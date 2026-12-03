@@ -2703,11 +2703,6 @@ func (l *lowerer) lowerExpr(e Expr) mir2.Reg {
 			}
 			if !smcCall {
 				tgtCls := classForParam(paramTy, i)
-				// A literal for a register-pinned parameter (@z80_e v) is
-				// built in that register: `LD E,n`, not `LD C,n / LD E,C`.
-				if _, literal := a.(*IntLitExpr); literal && i < len(calleeParams) && calleeParams[i].RegClass != 0 && mir2.IsInt(calleeParams[i].Ty) {
-					tgtCls = calleeParams[i].RegClass
-				}
 				if tgtCls != classForExpr(paramTy) {
 					r = l.bld.Move(r, paramTy, tgtCls)
 				}

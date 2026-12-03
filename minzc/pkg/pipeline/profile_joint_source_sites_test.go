@@ -80,7 +80,9 @@ fun checked_packet(ptr:^u8,n:u8,a:u16,b:u16,seed:u16)->u16 {
 		}
 	}
 	for _, size := range []bool{false, true} {
-		r, err := MeasureJointSourceSiteVariantSets(factory, p, w, Options{AssertMode: "none", UseHIRGrace: true, OptSize: size}, 4)
+		// HIR Grace's hoist measured on its own: the default MIR pass
+		// (HoistInvariantPure) makes the same hoist when the operands die.
+		r, err := MeasureJointSourceSiteVariantSets(factory, p, w, Options{AssertMode: "none", UseHIRGrace: true, OptSize: size, DisableInvariantHoist: true}, 4)
 		if err != nil {
 			t.Fatal(err)
 		}
