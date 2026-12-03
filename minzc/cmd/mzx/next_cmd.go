@@ -55,21 +55,26 @@ const nextUsage = `mzx --model next: headless ZX Spectrum Next subset
   --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
   --video NAME            video timing: vga50 (default, 128K geometry 228x311),
-                          vga50-48k (224x312), pentagon (224x320), hdmi50 (216x312)
+                          vga50-48k (224x312), pentagon (224x320), vga60 (228x264),
+                          vga60-48k (224x264), hdmi50 (core 2.x HDMI, 216x312)
   --sd DIR                serve esxDOS file calls (RST $08) from DIR, read-only
   --sd-write              allow the esxDOS calls to create and write files in DIR
   --sd-rate N             charge N bytes/second for esxDOS reads/writes (default 0 = unlimited)
 
-Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, per-scanline rendering
-(row resolution), copper, Layer 2 (256x192x8, 320x256x8, 640x256x4 left
-pixels) with scroll and clip, sprites (128, 4/8-bit patterns, mirror/rotate,
-scale, relative sprites, clip, priority, per-line limit), tilemap (40x32 and
-80x32, attributes, text mode, scroll, clip), layer order $15 and blend modes,
-global transparency and fallback colour, all palettes, ULA screen, esxDOS
-file traps, TurboSound Next (3 x AY at 1.75 MHz). Not modelled: zxnDMA,
-contention, line interrupts, ULANext/LoRes/Timex modes, NextZXOS beyond the
-file calls, sub-row raster effects. Many hardware details are unverified
-assumptions; see the pkg/nextzx package comment.
+Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, frame and line
+interrupts, per-scanline rendering (row resolution), copper (cycle timing,
+line offset), Layer 2 (256x192x8, 320x256x8, 640x256x4 left pixels) with
+scroll, clip and the $123B memory mapping, sprites (128, 4/8-bit patterns,
+attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
+priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
+text and 512-tile modes, scroll, clip), layer order $15, blend modes and
+stencil, global transparency and fallback colour, all palettes, ULA screen,
+esxDOS file traps, .nex loading as the official loader does it (28 MHz,
+register reset), TurboSound Next (3 x AY at 1.75 MHz). Not modelled: zxnDMA,
+contention, hardware IM2, ULANext/ULA+/LoRes/Timex modes, NextZXOS beyond
+the file calls, sub-row raster effects. Checked against the Next
+documentation and the official FPGA core sources; what they leave open is
+marked UNVERIFIED in the pkg/nextzx sources.
 `
 
 func runNext(args []string) {
