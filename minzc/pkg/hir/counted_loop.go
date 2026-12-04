@@ -130,60 +130,7 @@ func (l *lowerer) tryCountedLoop(st *WhileStmt, fact mir2.StaticLoop) bool {
 	if muts[iv.Name] || muts[boundName] {
 		return false
 	}
-	safe := true
-	references := map[string]bool{}
-	walkGraceBlocks(body, "", func(_ string, block *Block) {
-		for _, s := range block.Body {
-			switch x := s.(type) {
-			case *Block, *IfStmt:
-			case *WhileStmt, *ForRangeStmt, *ForEachStmt:
-				// B serves the innermost loop; an outer DJNZ would push the
-				// inner counter into A or a spill slot.
-				if !l.permitCountedLoops {
-					safe = false
-				}
-			case *VarDeclStmt:
-				// Shadowing needs binding-aware mutation proofs.
-				if x.Name == iv.Name || x.Name == boundName || x.Volatile {
-					safe = false
-				}
-			case *AssignStmt:
-				if v, ok := x.Target.(*VarRefExpr); ok {
-					if v.Name == iv.Name || v.Name == boundName || v.Volatile {
-						safe = false
-					}
-				}
-			case *ExprStmt:
-			default:
-				safe = false
-			}
-			visitStmtExprs(s, func(e Expr) {
-				switch x := e.(type) {
-				case *CallExpr, *CallIndirectExpr, *LetInExpr, *GenNextExpr, *GenMakeExpr:
-					safe = false
-				case *VarRefExpr:
-					if _, exists := l.env[x.Name]; exists {
-						references[x.Name] = true
-					}
-					if x.Volatile {
-						safe = false
-					}
-				case *LoadExpr:
-					if x.Volatile {
-						safe = false
-					}
-				case *IndexExpr:
-					// Preserve the existing MIR counted-pointer optimisation.
-					if exprUsesVar(x.Idx, iv.Name) {
-						safe = false
-					}
-					if x.Volatile {
-						safe = false
-					}
-				}
-			})
-		}
-	})
+	safe, references := l.countedBodySafe(body, iv.Name, boundName)
 	if !safe {
 		return false
 	}
@@ -390,4 +337,177 @@ func (l *lowerer) countedLoopPairBudget(body *Block, references map[string]bool)
 		}
 	})
 	return len(words)+extra <= 2
+}
+
+// countedBodySafe reports whether a counted-loop body may run under a DJNZ
+// counter, and which enclosing locals it reads.
+func (l *lowerer) countedBodySafe(body *Block, ivName, boundName string) (bool, map[string]bool) {
+	safe := true
+	references := map[string]bool{}
+	walkGraceBlocks(body, "", func(_ string, block *Block) {
+		for _, s := range block.Body {
+			switch x := s.(type) {
+			case *Block, *IfStmt:
+			case *ReturnStmt:
+				// A return leaves the function: the counter simply dies,
+				// so the trip-count proof and the DJNZ back edge stay valid.
+			case *WhileStmt, *ForRangeStmt, *ForEachStmt:
+				// B serves the innermost loop; an outer DJNZ would push the
+				// inner counter into A or a spill slot.
+				if !l.permitCountedLoops {
+					safe = false
+				}
+			case *VarDeclStmt:
+				// Shadowing needs binding-aware mutation proofs.
+				if x.Name == ivName || x.Name == boundName || x.Volatile {
+					safe = false
+				}
+			case *AssignStmt:
+				if v, ok := x.Target.(*VarRefExpr); ok {
+					if v.Name == ivName || v.Name == boundName || v.Volatile {
+						safe = false
+					}
+				}
+			case *ExprStmt:
+			default:
+				safe = false
+			}
+			visitStmtExprs(s, func(e Expr) {
+				switch x := e.(type) {
+				case *CallExpr, *CallIndirectExpr, *LetInExpr, *GenNextExpr, *GenMakeExpr:
+					safe = false
+				case *VarRefExpr:
+					if _, exists := l.env[x.Name]; exists {
+						references[x.Name] = true
+					}
+					if x.Volatile {
+						safe = false
+					}
+				case *LoadExpr:
+					if x.Volatile {
+						safe = false
+					}
+				case *IndexExpr:
+					// Preserve the existing MIR counted-pointer optimisation.
+					if exprUsesVar(x.Idx, ivName) {
+						safe = false
+					}
+					if x.Volatile {
+						safe = false
+					}
+				}
+			})
+		}
+	})
+	return safe, references
+}
+
+// tryCountDownLoop lowers `while n != 0 { body; n = n - 1 }` over a local u8
+// n to a DJNZ loop whose counter is n itself. A zero n skips the loop, as
+// the while test does; the body may read n (it sees the value before the
+// decrement) but not write it. Returns from the body are allowed. The loop
+// leaves n == 0.
+func (l *lowerer) tryCountDownLoop(st *WhileStmt, fact mir2.StaticLoop) bool {
+	cmp, ok := st.Cond.(*BinExpr)
+	if !ok || cmp.Op != "!=" || len(st.Body.Body) == 0 {
+		return false
+	}
+	zero, ok := countedValue(cmp.R).(*IntLitExpr)
+	if !ok || zero.Val != 0 || !mir2.IsInt(zero.Ty) {
+		return false
+	}
+	iv, ok := countedValue(cmp.L).(*VarRefExpr)
+	if !ok || iv.Volatile || iv.Ty != mir2.TyU8 || l.localCells[iv.Name] || l.addressTaken[iv.Name] {
+		return false
+	}
+	initial, local := l.env[iv.Name]
+	if !local || l.envTy[iv.Name] != mir2.TyU8 || !l.countedRegHasType(initial, mir2.TyU8) {
+		return false
+	}
+	n := len(st.Body.Body)
+	step, ok := st.Body.Body[n-1].(*AssignStmt)
+	if !ok {
+		return false
+	}
+	target, ok := step.Target.(*VarRefExpr)
+	if !ok || target.Name != iv.Name || target.Volatile || target.Ty != mir2.TyU8 {
+		return false
+	}
+	value := step.Val
+	if c, ok := value.(*CastExpr); ok && c.Ty == mir2.TyU8 {
+		value = c.X
+	}
+	sub, ok := value.(*BinExpr)
+	if !ok || sub.Op != "-" || !mir2.IsInt(sub.Ty) {
+		return false
+	}
+	one, ok := sub.R.(*IntLitExpr)
+	if !ok || one.Val != 1 {
+		return false
+	}
+	lhs, ok := countedValue(sub.L).(*VarRefExpr)
+	if !ok || lhs.Name != iv.Name || lhs.Ty != mir2.TyU8 {
+		return false
+	}
+	body := &Block{Body: st.Body.Body[:n-1]}
+	muts := l.scanMutations(body, l.env)
+	if muts[iv.Name] {
+		return false
+	}
+	safe, references := l.countedBodySafe(body, iv.Name, "")
+	if !safe {
+		return false
+	}
+	if !l.permitCountedLoops && !l.countedLoopPairBudget(body, references) {
+		return false
+	}
+	envBefore := cloneMap(l.env)
+	used := references
+	for name := range muts {
+		used[name] = true
+	}
+	readsIV := used[iv.Name]
+	delete(used, iv.Name)
+	carried := sortedKeys(used, envBefore)
+	bodyLabel, exitLabel := l.fresh("count_body"), l.fresh("count_exit")
+	zeroReg := l.bld.Const(0, mir2.TyU8, mir2.ClassGeneral)
+	cond := l.bld.Cmp(mir2.CmpNe, initial, zeroReg, mir2.ClassFlag, false)
+	count := l.bld.Move(initial, mir2.TyU8, mir2.ClassCounter)
+	args := append([]mir2.Reg{count}, l.collectArgs(carried)...)
+	zeroExit := append(l.collectArgs(carried), zeroReg)
+	l.bld.BrIf(cond, bodyLabel, args, exitLabel, zeroExit)
+	fact.Counted = true
+	l.recordStaticLoop(bodyLabel, fact)
+	loop := l.bld.SwitchToNewBlock(bodyLabel)
+	if origin, ok := l.lineage[st]; ok {
+		if l.mf.LoopOrigins == nil {
+			l.mf.LoopOrigins = map[string]mir2.LoopOrigin{}
+		}
+		l.mf.LoopOrigins[bodyLabel] = mir2.LoopOrigin{SiteID: origin.SiteID, Role: origin.Role, Rule: origin.Rule}
+	}
+	cnt := l.bld.BlockParam(loop, mir2.TyU8, mir2.ClassCounter)
+	env := cloneMap(envBefore)
+	for _, name := range carried {
+		env[name] = l.bld.BlockParam(loop, l.envTy[name], classForLoop(l.envTy[name], name))
+	}
+	if readsIV {
+		env[iv.Name] = cnt
+	}
+	l.env = env
+	previous := l.inLoopContext
+	l.inLoopContext = true
+	l.lowerBlock(body)
+	l.inLoopContext = previous
+	updates := l.collectArgs(carried)
+	back := append([]mir2.Reg{}, updates...)
+	exitArgs := append(updates, zeroReg)
+	l.bld.DJNZ(cnt, bodyLabel, back, exitLabel, exitArgs)
+	exit := l.bld.SwitchToNewBlock(exitLabel)
+	env = cloneMap(envBefore)
+	for _, name := range carried {
+		env[name] = l.bld.BlockParam(exit, l.envTy[name], classForExpr(l.envTy[name]))
+	}
+	env[iv.Name] = l.bld.BlockParam(exit, mir2.TyU8, classForExpr(mir2.TyU8))
+	l.env = env
+	return true
 }
