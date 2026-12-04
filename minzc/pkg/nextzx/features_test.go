@@ -738,3 +738,29 @@ func TestULAScroll(t *testing.T) {
 		t.Fatalf("border scrolled: %v, want %v", got, want)
 	}
 }
+
+// TestInterruptResponseTime: accepting a maskable interrupt costs 13 T in
+// IM 1 and 19 T in IM 2 (Zilog UM0080 "Interrupt Response"; FUSE z80.c).
+// The core charges 7 T for the acknowledge; the memory accessor adds 3 T for
+// each byte of the PC push and, in IM 2, of the vector read.
+func TestInterruptResponseTime(t *testing.T) {
+	for _, tc := range []struct {
+		im   byte
+		want int
+	}{{1, 13}, {2, 19}} {
+		m := New()
+		idle(m)
+		c := m.CPU
+		c.IM, c.I, c.IFF1, c.IFF2 = tc.im, 0x80, 1, 1
+		c.SetSP(0xFF00)
+		m.raiseInt(c.Tstates / m.frameSpd)
+		before := c.Tstates
+		m.takeInterrupt()
+		if got := c.Tstates - before; got != tc.want {
+			t.Fatalf("IM %d: response %d T, want %d", tc.im, got, tc.want)
+		}
+		if c.IFF1 != 0 {
+			t.Fatalf("IM %d: interrupt not taken", tc.im)
+		}
+	}
+}
