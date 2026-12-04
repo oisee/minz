@@ -14,7 +14,8 @@
 //     instruction / one row; the sprite line is prepared a line earlier;
 //   - the copper ($60-$64, four start modes, WAIT/MOVE at 28 MHz cycle
 //     timing through the NextReg write path, the line offset $64);
-//   - the ULA screen and border through the ULA palette, with its clip window;
+//   - the ULA screen and border through the ULA palette, with its clip window
+//     and hardware scroll ($26/$27);
 //   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp shown as the
 //     left pixel of each pair) with palette offset, scroll ($16/$17/$71),
 //     clip window, the palette priority bit and the port $123B memory
@@ -39,7 +40,7 @@
 // Not modelled: zxnDMA, ULA contention, hardware IM2 and the interrupt
 // status registers, CTC and UART, ULANext, ULA+, LoRes and Timex modes,
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
-// unified paging register $8E, ULA scroll ($26/$27),
+// unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
 // flash attributes, raster effects inside a row, reading sprite attributes
 // or patterns back, NextZXOS beyond the file calls.
 //
