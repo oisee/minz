@@ -309,22 +309,22 @@ func (s *ProfileSummary) Add(f FrameProfile) {
 // Write prints the summary: one line per column with max and mean. It
 // returns the first write error.
 func (s *ProfileSummary) Write(w io.Writer) error {
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("profile: %d frames\n", s.n))
+	var lines []string
+	lines = append(lines, fmt.Sprintf("profile: %d frames\n", s.n))
 	if s.n > 0 {
 		mean := func(sum, n int) string { return strconv.FormatFloat(float64(sum)/float64(n), 'f', 1, 64) }
 		for i, name := range []string{"t_total", "t_isr", "t_halt", "t_main", "int_lost"} {
-			b.WriteString(fmt.Sprintf("  %-9s max %8d  mean %10s\n", name, s.max[i], mean(s.sum[i], s.n)))
+			lines = append(lines, fmt.Sprintf("  %-9s max %8d  mean %10s\n", name, s.max[i], mean(s.sum[i], s.n)))
 		}
 		if s.lateN > 0 {
-			b.WriteString(fmt.Sprintf("  %-9s max %8d  mean %10s  (%d frames with the frame interrupt taken)\n", "int_late", s.lateMax, mean(s.lateSum, s.lateN), s.lateN))
+			lines = append(lines, fmt.Sprintf("  %-9s max %8d  mean %10s  (%d frames with the frame interrupt taken)\n", "int_late", s.lateMax, mean(s.lateSum, s.lateN), s.lateN))
 		} else {
-			b.WriteString(fmt.Sprintf("  %-9s the frame interrupt was never taken\n", "int_late"))
+			lines = append(lines, fmt.Sprintf("  %-9s the frame interrupt was never taken\n", "int_late"))
 		}
 		for _, t := range sortedTags(s.tagSum) {
-			b.WriteString(fmt.Sprintf("  tag %-5d max %8d  mean %10s\n", t, s.tagMax[t], mean(s.tagSum[t], s.n)))
+			lines = append(lines, fmt.Sprintf("  tag %-5d max %8d  mean %10s\n", t, s.tagMax[t], mean(s.tagSum[t], s.n)))
 		}
 	}
-	_, err := io.WriteString(w, b.String())
+	_, err := io.WriteString(w, strings.Join(lines, ""))
 	return err
 }
