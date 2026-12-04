@@ -684,3 +684,83 @@ func TestPort7FFD(t *testing.T) {
 		t.Fatalf("unlock through $08 bit 7: slot 6 = %d", m.slot[6])
 	}
 }
+
+// TestULAScroll: NextReg $26/$27 scroll the ULA screen (nextreg.txt: X 0-255,
+// Y 0-191; zxula.vhd: the column wraps mod 32 with the pixel shift, py_s =
+// vc + scroll wraps at 192 for every 8-bit offset). The attribute moves with
+// its byte; the border does not scroll.
+func TestULAScroll(t *testing.T) {
+	m := New()
+	idle(m)
+	for i := 0; i < 768; i++ {
+		m.Poke(0x5800+uint16(i), 7<<3) // paper white, ink black
+	}
+	m.Poke(0x5800, 2<<3) // cell (0,0): paper red
+	m.Poke(0x4000, 0x80) // pixel (0,0) set: ink black
+	ink, red, white := rgbOf(defaultULA[0]), rgbOf(defaultULA[2]), rgbOf(defaultULA[7])
+	check := func(name string, x, y int, want [3]byte) {
+		t.Helper()
+		if got := fbAt(m, 32+x, 32+y); got != want {
+			t.Fatalf("%s: screen (%d,%d) = %v, want %v", name, x, y, got, want)
+		}
+	}
+	m.Render()
+	check("no scroll ink", 0, 0, ink)
+	check("no scroll paper", 1, 0, red)
+	check("no scroll cell (1,0)", 8, 0, white)
+
+	m.SetNextReg(0x26, 1)
+	m.Render()
+	check("x=1: source x 1", 0, 0, red)
+	check("x=1: source x 0 wraps to the right edge", 255, 0, ink)
+	check("x=1: source cell (1,0) starts at 7", 7, 0, white)
+	check("x=1: attribute follows its byte", 6, 0, red)
+
+	m.SetNextReg(0x26, 0)
+	m.SetNextReg(0x27, 1)
+	m.Render()
+	check("y=1: source row 0 at the bottom", 0, 191, ink)
+	check("y=1: source row 1 at the top", 0, 0, red)
+
+	m.SetNextReg(0x27, 191)
+	m.Render()
+	check("y=191: source row 0 on row 1", 0, 1, ink)
+
+	m.SetNextReg(0x27, 200) // out of the documented range: py_s mod 192
+	m.Render()
+	check("y=200: source row 0 on row 184", 0, 184, ink)
+
+	m.SetNextReg(0x26, 3)
+	m.SetNextReg(0x27, 5)
+	m.Render()
+	check("x=3,y=5: source (0,0) at (253,187)", 253, 187, ink)
+	if got, want := fbAt(m, 0, 0), rgbOf(m.palette[0][16+m.border]&0x1FF); got != want {
+		t.Fatalf("border scrolled: %v, want %v", got, want)
+	}
+}
+
+// TestInterruptResponseTime: accepting a maskable interrupt costs 13 T in
+// IM 1 and 19 T in IM 2 (Zilog UM0080 "Interrupt Response"; FUSE z80.c).
+// The core charges 7 T for the acknowledge; the memory accessor adds 3 T for
+// each byte of the PC push and, in IM 2, of the vector read.
+func TestInterruptResponseTime(t *testing.T) {
+	for _, tc := range []struct {
+		im   byte
+		want int
+	}{{1, 13}, {2, 19}} {
+		m := New()
+		idle(m)
+		c := m.CPU
+		c.IM, c.I, c.IFF1, c.IFF2 = tc.im, 0x80, 1, 1
+		c.SetSP(0xFF00)
+		m.raiseInt(c.Tstates / m.frameSpd)
+		before := c.Tstates
+		m.takeInterrupt()
+		if got := c.Tstates - before; got != tc.want {
+			t.Fatalf("IM %d: response %d T, want %d", tc.im, got, tc.want)
+		}
+		if c.IFF1 != 0 {
+			t.Fatalf("IM %d: interrupt not taken", tc.im)
+		}
+	}
+}

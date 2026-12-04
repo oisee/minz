@@ -189,6 +189,9 @@ func (m *Machine) takeInterrupt() {
 		m.intPending = false
 		return
 	}
+	if m.dmaBusy() { // no interrupt while the DMA holds the bus
+		return
+	}
 	if c.IFF1 != 0 {
 		m.intPending = false
 		c.Interrupt()
@@ -252,6 +255,7 @@ func (m *Machine) catchUp(now int) {
 
 // finishFrame processes the raster to the end of the frame.
 func (m *Machine) finishFrame() {
+	m.dma.reqT -= m.frameT // the frame loop rebases CPU time after this
 	m.catchUp(m.frameBaseT() - 1)
 	for m.rowNext < ScreenH {
 		if m.sprNext <= m.rowNext {

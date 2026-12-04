@@ -14,7 +14,8 @@
 //     instruction / one row; the sprite line is prepared a line earlier;
 //   - the copper ($60-$64, four start modes, WAIT/MOVE at 28 MHz cycle
 //     timing through the NextReg write path, the line offset $64);
-//   - the ULA screen and border through the ULA palette, with its clip window;
+//   - the ULA screen and border through the ULA palette, with its clip window
+//     and hardware scroll ($26/$27);
 //   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp shown as the
 //     left pixel of each pair) with palette offset, scroll ($16/$17/$71),
 //     clip window, the palette priority bit and the port $123B memory
@@ -34,12 +35,14 @@
 //     (esxdos.go), with a modelled transfer rate;
 //   - .nex loading as the official loader does it, with Layer 2 / ULA /
 //     tilemap loading screens, V1.3 screens and copper block, and the file
-//     handle option (nex.go).
+//     handle option (nex.go);
+//   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
+//     continuous and burst modes with the prescaler, bus hold timing.
 //
-// Not modelled: zxnDMA, ULA contention, hardware IM2 and the interrupt
+// Not modelled: ULA contention, hardware IM2 and the interrupt
 // status registers, CTC and UART, ULANext, ULA+, LoRes and Timex modes,
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
-// unified paging register $8E, ULA scroll ($26/$27),
+// unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
 // flash attributes, raster effects inside a row, reading sprite attributes
 // or patterns back, NextZXOS beyond the file calls.
 //
@@ -120,6 +123,8 @@ type Machine struct {
 	intEnd      int  // CPU T-state at which the pulse ends
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
+
+	dma dmaState // zxnDMA (dma.go)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -429,6 +434,9 @@ func (m *Machine) RunUntilHalt(maxFrames int) (int, bool) {
 }
 
 func (m *Machine) step() {
+	if m.dmaStep() { // the DMA holds the bus (dma.go)
+		return
+	}
 	c := m.CPU
 	if !c.Halted && m.fs != nil && m.slot[0] == ROMPage && m.read(c.PC()) == 0xCF {
 		m.esxCall() // RST $08 with a file system attached
@@ -559,6 +567,8 @@ func (m *Machine) in(a uint16) byte {
 		return m.l2Port
 	case a == 0x303B:
 		return m.spriteStatus()
+	case isDMAPort(a):
+		return m.dmaRead(a)
 	case a&0xC002 == 0xC000: // $FFFD: register of the selected AY
 		return m.AY[m.ayCur].ReadRegister(m.ayRegs[m.ayCur])
 	}
@@ -586,6 +596,8 @@ func (m *Machine) out(a uint16, v byte) {
 		m.spriteAttrWrite(v)
 	case a&0xFF == 0x5B:
 		m.spritePatWrite(v)
+	case isDMAPort(a):
+		m.dmaWrite(a, v)
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
 	case a&0x8003 == 0x0001 && a&0xF000 != 0x1000 && a&0xF7 != 0xF1:
