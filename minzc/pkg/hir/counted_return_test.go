@@ -51,6 +51,22 @@ fun down(x: u8, k: u8) -> u8 {
     }
     return s + n
 }
+
+fun first(x: u8) -> u8 {
+    for i in 0..8 {
+        return x + 1
+    }
+    return 0
+}
+
+fun downfirst(k: u8) -> u8 {
+    var n: u8 = k
+    while n != 0 {
+        return n
+        n = n - 1
+    }
+    return 77
+}
 `
 
 func TestCountedLoopWithEarlyReturn(t *testing.T) {
@@ -96,6 +112,12 @@ func TestCountedLoopWithEarlyReturn(t *testing.T) {
 			if a, b := call(on, "twomiss", x, y), call(off, "twomiss", x, y); a != b {
 				t.Fatalf("twomiss(%d,%d) = %d, want %d", x, y, a, b)
 			}
+		}
+		if a, b := call(on, "first", x), call(off, "first", x); a != b {
+			t.Fatalf("first(%d) = %d, want %d", x, a, b)
+		}
+		if a, b := call(on, "downfirst", x), call(off, "downfirst", x); a != b {
+			t.Fatalf("downfirst(%d) = %d, want %d", x, a, b)
 		}
 		for _, k := range []int64{0, 1, 2, 7, 8, 9, 200, 255} {
 			if a, b := call(on, "down", x, k), call(off, "down", x, k); a != b {

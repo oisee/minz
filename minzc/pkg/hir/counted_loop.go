@@ -223,7 +223,11 @@ func (l *lowerer) tryCountedLoop(st *WhileStmt, fact mir2.StaticLoop) bool {
 	updates := l.collectArgs(carried)
 	back := append([]mir2.Reg{}, updates...)
 	exitArgs := append(updates, finalIV)
-	l.bld.DJNZ(cnt, bodyLabel, back, exitLabel, exitArgs)
+	// A body that always returns has no back edge: the loop runs at most
+	// once and the exit is reached only from the entry test.
+	if !l.bld.Cur.IsSealed() {
+		l.bld.DJNZ(cnt, bodyLabel, back, exitLabel, exitArgs)
+	}
 	exit := l.bld.SwitchToNewBlock(exitLabel)
 	env = cloneMap(envBefore)
 	for _, name := range carried {
@@ -501,7 +505,11 @@ func (l *lowerer) tryCountDownLoop(st *WhileStmt, fact mir2.StaticLoop) bool {
 	updates := l.collectArgs(carried)
 	back := append([]mir2.Reg{}, updates...)
 	exitArgs := append(updates, zeroReg)
-	l.bld.DJNZ(cnt, bodyLabel, back, exitLabel, exitArgs)
+	// A body that always returns has no back edge: the loop runs at most
+	// once and the exit is reached only from the entry test.
+	if !l.bld.Cur.IsSealed() {
+		l.bld.DJNZ(cnt, bodyLabel, back, exitLabel, exitArgs)
+	}
 	exit := l.bld.SwitchToNewBlock(exitLabel)
 	env = cloneMap(envBefore)
 	for _, name := range carried {
