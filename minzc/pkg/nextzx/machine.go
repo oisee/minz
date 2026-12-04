@@ -115,6 +115,7 @@ type Machine struct {
 	rowL2       [ScreenW]pix
 	rowTile     [ScreenW]pix
 	lineIntDone bool // the line interrupt fired in this frame
+	lineIntFrom int  // frame time from which the line interrupt may fire (again)
 	intPending  bool // an interrupt pulse is active
 	intEnd      int  // CPU T-state at which the pulse ends
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
@@ -330,6 +331,9 @@ func (m *Machine) SetNextReg(r, v byte) {
 		m.Regs[0x22] = m.Regs[0x22]&^6 | v&2 | (^v&1)<<2
 	case r == 0x22:
 		m.Regs[0xC4] = m.Regs[0xC4]&^3 | v&2 | (^v>>2)&1
+		m.lineIntRearm()
+	case r == 0x23:
+		m.lineIntRearm()
 	case r == 0x07:
 		v &= 3
 	case r == 0x69:
