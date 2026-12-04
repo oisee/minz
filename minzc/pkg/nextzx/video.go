@@ -123,6 +123,15 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 			// of bank 7's first 8 KB that every CPU write to that bank updates).
 			scr = &m.pages[14]
 		}
+		// Hardware scroll (NextReg $26 X, $27 Y; zxula.vhd): the clip above
+		// compares the screen position, the fetch uses the scrolled one. X
+		// wraps at 256 (the column adds mod 32, the pixel shift follows), Y
+		// wraps at 192 (py_s mod 192 for every 8-bit offset). The attribute
+		// moves with its byte. Not modelled: the half-pixel step ($68 bit 2)
+		// and offset changes inside a row (the row is drawn with the values
+		// current when it is rendered).
+		sx = (sx + int(m.Regs[0x26])) & 0xFF
+		sy = (sy + int(m.Regs[0x27])) % 192
 		addr := (sy&0xC0)<<5 | (sy&7)<<8 | (sy&0x38)<<2 | sx>>3
 		bit := scr[addr]>>(7-uint(sx&7))&1 != 0
 		at := scr[0x1800+(sy>>3)*32+sx>>3]
