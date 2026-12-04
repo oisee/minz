@@ -4,6 +4,7 @@ package main
 // graphical and the headless build; there is no window for this model yet.
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"image"
@@ -61,6 +62,27 @@ const nextUsage = `mzx --model next: headless ZX Spectrum Next subset
   --sd-write              allow the esxDOS calls to create and write files in DIR
   --sd-rate N             charge N bytes/second for esxDOS reads/writes (default 0 = unlimited)
 
+Per-frame profile:
+  --profile FILE.jsonl    write one JSON line per frame and a max/mean summary to stderr:
+                          {"frame":N,"t_total":T,"t_isr":T,"t_halt":T,"t_main":T,
+                           "int_lost":N,"int_late":T,"fbcrc":"8 hex digits","tags":{"TAG":T,...}}
+                          T-states at the CPU speed; t_isr+t_halt+t_main = t_total.
+                          t_isr: interrupt acknowledge to the RET/RETI/RETN that pops its
+                          return address (nested handlers counted once); t_halt: HALT
+                          repetitions outside handlers; int_lost: pulses not taken (DI over
+                          the pulse, or replaced by the next one); int_late: frame start to
+                          the frame interrupt's acknowledge (-1: not taken); fbcrc: CRC-32 of
+                          the shown screen; tags: main T per tag (present once a tag is written)
+  --profile-tag-port N    tag port (default $CF, not decoded otherwise): the byte written
+                          there tags the main-loop T that follows (tag 0 until the first
+                          write). N <= $FF matches the low address byte, larger N all 16 bits
+  --profile-fbcrc MODE    ula (default): ULA bitmap + attributes of bank 5, or bank 7 when
+                          the shadow screen is selected; render: the rendered 320x256 RGBA frame
+  --snap N                after frame N (counted from 0) write RAM, NextRegs and CPU registers
+                          to the --snap-dir directory: ram.bin (224 x 8 KB pages, page p at
+                          p*8192), nextregs.bin (256 bytes), state.json (CPU, MMU, ports)
+  --snap-dir DIR          snapshot directory (default snap_N)
+
 Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, frame and line
 interrupts, per-scanline rendering (row resolution), copper (cycle timing,
 line offset), Layer 2 (256x192x8, 320x256x8, 640x256x4 left pixels) with
@@ -103,6 +125,11 @@ func runNext(args []string) {
 	sd := fs.String("sd", "", "")
 	sdWrite := fs.Bool("sd-write", false, "")
 	sdRate := fs.Float64("sd-rate", 0, "")
+	profile := fs.String("profile", "", "")
+	tagPort := fs.String("profile-tag-port", "", "")
+	fbcrc := fs.String("profile-fbcrc", "ula", "")
+	snap := fs.Int("snap", -1, "")
+	snapDir := fs.String("snap-dir", "", "")
 	fs.Parse(args)
 
 	m := nextzx.New()
@@ -194,10 +221,74 @@ func runNext(args []string) {
 			log.Fatal(err)
 		}
 	}
+	var prof *nextzx.Profiler
+	var profOut *bufio.Writer
+	var profFile *os.File
+	var summary nextzx.ProfileSummary
+	if *profile != "" {
+		prof = &nextzx.Profiler{}
+		if *tagPort != "" {
+			_, p := split("x@" + *tagPort)
+			if p <= 0 || p > 0xFFFF {
+				log.Fatalf("--profile-tag-port %s: want 1-$FFFF", *tagPort)
+			}
+			prof.TagPort = uint16(p)
+		}
+		switch *fbcrc {
+		case "ula":
+		case "render":
+			prof.RenderedCRC = true
+		default:
+			log.Fatalf("--profile-fbcrc %q: want ula or render", *fbcrc)
+		}
+		f, err := os.Create(*profile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		profFile = f
+		profOut = bufio.NewWriter(f)
+		m.SetProfiler(prof)
+	} else if *tagPort != "" || *fbcrc != "ula" {
+		log.Fatal("--profile-tag-port and --profile-fbcrc need --profile FILE")
+	}
+	if *snapDir != "" && *snap < 0 {
+		log.Fatal("--snap-dir needs --snap N")
+	}
+	if *snap >= *frames {
+		log.Fatalf("--snap %d: only %d frames are run (--frames)", *snap, *frames)
+	}
+	var line []byte
 	for i := 0; i < *frames; i++ {
 		m.RunFrame()
+		if prof != nil {
+			line = append(prof.Last.AppendJSON(line[:0]), '\n')
+			if _, err := profOut.Write(line); err != nil {
+				log.Fatal(err)
+			}
+			summary.Add(prof.Last)
+		}
 		if *dump != "" && i >= *from && (i-*from)%*every == 0 {
 			savePNG(filepath.Join(*dump, fmt.Sprintf("frame_%05d.png", i)), m.Framebuffer())
+		}
+		if i == *snap {
+			dir := *snapDir
+			if dir == "" {
+				dir = fmt.Sprintf("snap_%d", i)
+			}
+			if err := m.WriteSnapshot(dir); err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
+	if prof != nil {
+		if err := profOut.Flush(); err != nil {
+			log.Fatal(err)
+		}
+		if err := profFile.Close(); err != nil {
+			log.Fatal(err)
+		}
+		if err := summary.Write(os.Stderr); err != nil {
+			log.Fatal(err)
 		}
 	}
 	if *shot != "" {

@@ -112,6 +112,7 @@ type Machine struct {
 	clip     [4][4]byte // x1, x2, y1, y2 of Layer 2, sprites, ULA, tilemap
 	clipIdx  [4]int
 	fs       *fileSys
+	prof     *Profiler
 
 	sprNext     int             // next window row whose sprite line is prepared
 	sprBuf      [2][ScreenW]pix // prepared sprite lines (row y in sprBuf[y&1])
@@ -393,6 +394,10 @@ func (m *Machine) Palette(p int, i byte) uint16 { return m.palette[p][i] }
 // end with the video rendered row by row as the raster reaches each row and
 // the copper running alongside (raster.go), then the frame's sound.
 func (m *Machine) RunFrame() {
+	if m.prof != nil {
+		m.runFrameProfiled()
+		return
+	}
 	c := m.CPU
 	m.beginFrame()
 	for c.Tstates < m.frameT {
@@ -571,6 +576,9 @@ func (m *Machine) in(a uint16) byte {
 }
 
 func (m *Machine) out(a uint16, v byte) {
+	if m.prof != nil && m.prof.tagMatch(a) {
+		m.prof.setTag(v) // the port is not decoded otherwise
+	}
 	switch {
 	case a == 0x243B:
 		m.sel = v
