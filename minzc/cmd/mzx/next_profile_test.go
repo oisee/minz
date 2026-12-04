@@ -40,14 +40,16 @@ func TestRunNextProfileAndSnap(t *testing.T) {
 	runNext([]string{"--model", "next", "--load-page", hnd + "@0", "--run", bin + "@$8000", "--frames", "4",
 		"--profile", prof, "--profile-tag-port", "$9F", "--snap", "2", "--snap-dir", snap})
 	os.Stderr = old
-	w.Close()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
 	stderr, _ := io.ReadAll(r)
 
 	f, err := os.Open(prof)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read-only
 	var rows []map[string]any
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {

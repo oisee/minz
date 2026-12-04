@@ -223,6 +223,7 @@ func runNext(args []string) {
 	}
 	var prof *nextzx.Profiler
 	var profOut *bufio.Writer
+	var profFile *os.File
 	var summary nextzx.ProfileSummary
 	if *profile != "" {
 		prof = &nextzx.Profiler{}
@@ -244,7 +245,7 @@ func runNext(args []string) {
 		if err != nil {
 			log.Fatal(err)
 		}
-		defer f.Close()
+		profFile = f
 		profOut = bufio.NewWriter(f)
 		m.SetProfiler(prof)
 	} else if *tagPort != "" || *fbcrc != "ula" {
@@ -283,7 +284,12 @@ func runNext(args []string) {
 		if err := profOut.Flush(); err != nil {
 			log.Fatal(err)
 		}
-		summary.Write(os.Stderr)
+		if err := profFile.Close(); err != nil {
+			log.Fatal(err)
+		}
+		if err := summary.Write(os.Stderr); err != nil {
+			log.Fatal(err)
+		}
 	}
 	if *shot != "" {
 		savePNG(*shot, m.Framebuffer())
