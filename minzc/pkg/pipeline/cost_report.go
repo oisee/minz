@@ -74,8 +74,8 @@ func (im *variantImage) costFacts(f *mir2.Func, facts wcet.Facts) {
 	static := map[int]bool{}
 	if loops, ok := im.staticLoopFacts(f); ok {
 		for pc, fact := range loops {
-			if fact.Trips >= 0 {
-				put(pc, wcet.LoopBound{Trips: fact.Trips, Counted: fact.Counted})
+			if trips := costTrips(fact); trips >= 0 {
+				put(pc, wcet.LoopBound{Trips: trips, Counted: fact.Counted})
 				static[pc] = true
 			}
 		}
@@ -86,7 +86,7 @@ func (im *variantImage) costFacts(f *mir2.Func, facts wcet.Facts) {
 		if _, own := facts.Loops[pc]; own || static[pc] {
 			continue
 		}
-		put(pc, wcet.LoopBound{Trips: entry.fact.Trips, Counted: true})
+		put(pc, wcet.LoopBound{Trips: costTrips(entry.fact), Counted: true})
 		if h := im.labelAddresses(f, entry.head); len(h) == 1 {
 			facts.Guards[pc] = h[0]
 		}
@@ -103,6 +103,20 @@ func (im *variantImage) costFacts(f *mir2.Func, facts wcet.Facts) {
 			put(pc, wcet.LoopBound{Trips: trips, Counted: true})
 		}
 	}
+}
+
+// costTrips is the trip count of a StaticLoop fact for the cost report:
+// Trips, or else CallTrips (the same proof for a loop whose body makes direct
+// calls of capture-free functions, which cannot write its induction
+// variable; the calls themselves are costed like any other). -1 when unknown.
+func costTrips(fact mir2.StaticLoop) int64 {
+	if fact.Trips >= 0 {
+		return fact.Trips
+	}
+	if fact.CallProof && fact.CallTrips >= 0 {
+		return fact.CallTrips
+	}
+	return -1
 }
 
 type loopBodyFact struct {
@@ -133,7 +147,7 @@ func (im *variantImage) loopBodyFacts(f *mir2.Func) map[int]loopBodyFact {
 	}
 	for _, l := range mir2.AnalyzeNaturalLoops(f) {
 		fact, ok := f.StaticLoops[l.Header.Label]
-		if !ok || fact.Counted || fact.Trips <= 0 || l.Header.Term == nil {
+		if !ok || fact.Counted || costTrips(fact) <= 0 || l.Header.Term == nil {
 			continue
 		}
 		var body string

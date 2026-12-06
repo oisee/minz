@@ -101,6 +101,29 @@ fun mix(a: u16, b: u8) -> u16 {
   for i in 0..4 { s = s + a / (u16(b) + 1) }
   return s % 1000 + a * 3
 }
+fun step3(x: u16) -> u16 { return x + 3 }
+fun pick(x: u16, y: u16) -> u16 {
+  if x < y { return y - x }
+  return x / 3
+}
+fun callloop(a: u16) -> u16 {
+  var s: u16 = 0
+  var i: u8 = 0
+  while i < 3 {
+    s = s + step3(a)
+    i = i + 1
+  }
+  return s
+}
+fun callloop2(a: u16, b: u16) -> u16 {
+  var s: u16 = 0
+  var i: u16 = 0
+  while i < 5 {
+    s = s + pick(a, b + i)
+    i = i + 1
+  }
+  return s
+}
 fun main() { }
 `
 
@@ -127,7 +150,7 @@ type costOracleCase struct {
 var costOracleCases = []costOracleCase{
 	{"nanz", costOracleSource, []string{"sum8", "sum16", "clamp", "abs_diff", "count_eq", "any_step", "nested", "mulsum", "caller", "deep"}},
 	{"c", costOracleC, []string{"sum8", "wsum", "clampc", "maxof", "twice", "grid2"}},
-	{"nanz", costOracleArith, []string{"d8", "m8", "sd8", "sm8", "d16", "m16", "sd16", "sm16", "mul16", "smul16", "mulw", "mulbb", "cdiv", "mix"}},
+	{"nanz", costOracleArith, []string{"d8", "m8", "sd8", "sm8", "d16", "m16", "sd16", "sm16", "mul16", "smul16", "mulw", "mulbb", "cdiv", "mix", "callloop", "callloop2"}},
 	{"c", costOracleArithC, []string{"d8", "m8", "sd8", "d16", "m16", "sd16", "sm16", "mul16", "smul16", "mulw"}},
 }
 
