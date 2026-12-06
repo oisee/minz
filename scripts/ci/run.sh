@@ -5,6 +5,7 @@ job=${1:?matrix, judges, sweep, fuzz, fuzz-direct, fuzz-bytes, or fuzz-targeted}
 report_dir=${REPORT_DIR:-$CI_BIN/reports/$job}
 mkdir -p "$report_dir"
 chmod +x "$CI_BIN/candidate-mz" "$CI_BIN/baseline-mz"
+[[ -f $CI_BIN/candidate-costcheck ]] && chmod +x "$CI_BIN/candidate-costcheck"
 jobs=${JOBS:-$(nproc)}
 controls=--no-controls
 [[ ${CONTROLS:-false} == true ]] && controls=--controls
@@ -48,7 +49,9 @@ case "$job" in
   fuzz|fuzz-direct|fuzz-bytes)
     extra=(--fail-on backend --mode folded)
     [[ ${NIGHTLY:-false} == true ]] && extra=(--fail-on all --mode folded)
-    [[ $job == fuzz-direct ]] && extra=(--fail-on all --mode direct-call)
+    # The first 200 direct-call seeds also check every measured call against
+    # the bounds of mz --emit-costs (fuzz_diff.py --check-costs, cmd/costcheck).
+    [[ $job == fuzz-direct ]] && extra=(--fail-on all --mode direct-call --check-costs --cost-seeds 200 --costcheck "$CI_BIN/candidate-costcheck")
     # Spilled bytes, constant shifts and bit-accumulate steps: the corpus that
     # exposes the wrong code fixed in #338 and #339, which the default grammar
     # cannot generate.

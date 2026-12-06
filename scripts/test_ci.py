@@ -65,19 +65,36 @@ os.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])
 import os, sys
 from pathlib import Path
 assert 'assert fuzz_entry(' in Path(sys.argv[1]).read_text()
+if '--emit-costs' in sys.argv:
+    Path(sys.argv[sys.argv.index('-o') + 1]).write_text('; product')
+    Path(sys.argv[sys.argv.index('--emit-costs') + 1]).write_text('{{}}')
+    raise SystemExit(0)
 if os.environ['FAKE_FINDING'] == 'true' and sys.argv[sys.argv.index('--asserts-force') + 1] == 'z80':
     print('error: assert [z80]: got 1, want 2', file=sys.stderr)
     print('ASSERTS: executed=1 passed=0 failed=1', file=sys.stderr)
     raise SystemExit(1)
 print('ASSERTS: executed=1 passed=1 failed=0', file=sys.stderr)
 '''
-            for name, expected in [('pass', 0), ('finding', 1), ('tool-error', 2)]:
+            # The bounds check (--check-costs) reads the helper's JSON; a
+            # violation is a finding like a wrong value.
+            costcheck = bins / 'candidate-costcheck'
+            costcheck.write_text(f'''#!{sys.executable}
+import json, os
+over = os.environ['FAKE_COST_VIOLATION'] == 'true'
+f = {{'name': 'fuzz_entry', 'status': 'bounded', 'min': 10, 'max': 20, 'calls': 9, 'observed': [10, 30 if over else 20]}}
+v = [{{'func': 'fuzz_entry', 't': 30, 'min': 10, 'max': 20, 'call': 'fuzz_entry(1, 2, 3)', 'args': [1, 2, 3]}}] if over else []
+print(json.dumps({{'calls': 9, 'irregular': 0, 'functions': [f], 'violations': v}}))
+raise SystemExit(1 if over else 0)
+''')
+            costcheck.chmod(0o755)
+            for name, expected in [('pass', 0), ('finding', 1), ('cost-violation', 1), ('tool-error', 2)]:
                 with self.subTest(name=name):
                     # An executable without a valid header raises a tool error.
                     candidate.write_text('invalid executable' if expected == 2 else compiler)
                     report = root / name
                     env = dict(os.environ, CI_BIN=str(bins), REPORT_DIR=str(report),
-                               FUZZ_COUNT='1', JOBS='1', FAKE_FINDING=str(expected == 1).lower(),
+                               FUZZ_COUNT='1', JOBS='1', FAKE_FINDING=str(name == 'finding').lower(),
+                               FAKE_COST_VIOLATION=str(name == 'cost-violation').lower(),
                                GITHUB_STEP_SUMMARY=str(root / 'step-summary.md'))
                     proc = subprocess.run(['bash', str(ROOT / 'scripts/ci/run.sh'), 'fuzz-direct'],
                                           cwd=ROOT, env=env, capture_output=True, text=True)
@@ -88,9 +105,14 @@ print('ASSERTS: executed=1 passed=1 failed=0', file=sys.stderr)
                     self.assertIn(summary, (root / 'step-summary.md').read_text())
                     if expected != 2:
                         results = json.loads((report / 'results.json').read_text())
-                        self.assertEqual(results[0]['status'], 'Z80 != MIR2' if expected else 'pass')
+                        want = {'pass': 'pass', 'finding': 'Z80 != MIR2', 'cost-violation': 'cost bound violation'}[name]
+                        self.assertEqual(results[0]['status'], want)
                         self.assertIn('Direct-call findings and tool errors fail the job.', summary)
-                    if expected == 1:
+                        self.assertIn(f"cost check: {int(name != 'finding')} programs", (report / 'log.txt').read_text())
+                    if name == 'cost-violation':
+                        self.assertIn('seed 0: cost bound violation', summary)
+                        self.assertTrue((report / 'seed-0.costs.nanz').exists())
+                    elif expected == 1:
                         self.assertIn('seed 0: Z80 != MIR2', summary)
                         self.assertTrue((report / 'seed-0.nanz').exists())
                     elif expected == 2:

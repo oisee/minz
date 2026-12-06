@@ -102,6 +102,24 @@ python3 scripts/fuzz_diff.py --mz /tmp/main-mz --byte-shifts --mode direct-call 
 It is mutually exclusive with the other corpora, which keep their seed-to-source
 mappings; the tokenizer's new `<<`/`>>` tokens never occur in them.
 
+`--check-costs` (any corpus, `z80` or `z80n`) also checks the T-state bounds of
+`mz --emit-costs` ([Cost report](../docs/Cost_Report.md)) on every passing
+seed. It needs the helper `go build -o /tmp/costcheck ./cmd/costcheck` (default
+location: next to `--mz`; or `--costcheck PATH`). The helper recompiles the
+seed as mz does and refuses to go on unless its `.a80` and JSON are
+byte-identical to mz's; it then calls the asserted function with the
+assertion's arguments and `--cost-calls` (default 8) random argument sets and
+measures every `CALL` to a reported function, from its first instruction
+through its `RET`. A call outside `[min, max]` (or below `min` when
+unbounded) is reported as `cost bound violation` and saved as
+`seed-N.costs.nanz`. `--cost-seeds N` limits the check to the first N seeds of
+the window (CI's `fuzz-direct` uses 200). Without `--check-costs` nothing
+changes.
+
+```sh
+python3 scripts/fuzz_diff.py --mz /tmp/mz --costcheck /tmp/costcheck --check-costs --mode direct-call --seed 0 --count 3000 -j 8 --no-reduce --output /tmp/fuzz-costs
+```
+
 `scripts/fuzz_regargs.py` is a separate, targeted generator for calls whose
 four to six arguments arrive in `@z80_<reg>`-annotated registers, index-register
 halves included. A middle function forwards a permutation of its own pinned

@@ -23,6 +23,7 @@ import (
 	"github.com/minz/minzc/pkg/mir2"
 	"github.com/minz/minzc/pkg/nanz"
 	"github.com/minz/minzc/pkg/pipeline"
+	"github.com/minz/minzc/pkg/wcet"
 	"github.com/minz/minzc/pkg/z80asm"
 )
 
@@ -60,13 +61,33 @@ type program struct {
 	raw, final *mir2.Module
 	z80n       bool // a minz-z80n product: runs on the Z80N emulator
 	blockMap   *blockprof.Map
-	counts     blockprof.Counts // per-address executions (-profile-out)
+	costs      *wcet.Report             // -cost-out: the product's cost report (mz --emit-costs)
+	observed   map[string]*costObserved // -cost-out: measured calls per function
+	counts     blockprof.Counts         // per-address executions (-profile-out)
 }
 
 // Measured block profiles (ADR 0056 Stage D): -profile-out FILE writes the
 // MinZ product's block profile for this workload; -profile-use FILE
 // compiles with one.
 var profileOut, profileUse string
+
+// -cost-out FILE (MinZ only) writes the product's cost report (mz
+// --emit-costs, docs/Cost_Report.md) beside the T-states observed over this
+// workload for every call of each function: execute() itself and each CALL
+// to a reported function, from its first instruction through its RET.
+var costOut string
+
+type costObserved struct {
+	Calls     int   `json:"calls"`
+	Min       int64 `json:"min"`
+	Max       int64 `json:"max"`
+	Irregular int   `json:"irregular"`
+}
+
+type costRow struct {
+	wcet.FuncCost
+	Observed *costObserved `json:"observed"`
+}
 
 func read(path string) []byte {
 	b, e := os.ReadFile(path)
@@ -418,6 +439,12 @@ func buildMinZ(source, out, profile string, z80n bool) (*program, error) {
 	save(filepath.Join(out, "program.bin"), a.Binary)
 	writeJSON(filepath.Join(out, "symbols.json"), a.Symbols)
 	p := &program{image: map[int]byte{}, symbols: a.Symbols, raw: raw, final: s.MIR2Module, z80n: z80n, blockMap: s.BlockMap}
+	if costOut != "" {
+		if p.costs, e = pipeline.CostReport(s); e != nil {
+			return nil, e
+		}
+		p.observed = map[string]*costObserved{}
+	}
 	if profileOut != "" {
 		p.counts = blockprof.Counts{}
 	}
@@ -621,14 +648,46 @@ func measure(p *program, samples []sample, sizes map[string]int, r *report) erro
 		mem[0xefff] = 0xf1
 		z.SetRegisters(emulator.Registers{PC: uint16(entry), SP: 0xeffe})
 		start := z.GetCycles()
+		var tracker *pipeline.CallTracker
+		if p.costs != nil {
+			entries := map[uint16]string{}
+			for _, f := range p.costs.Functions {
+				if a, ok := p.symbols[f.Name]; ok {
+					entries[uint16(a)] = f.Name
+				}
+			}
+			tracker = pipeline.NewCallTracker(entries)
+			if name, ok := entries[uint16(entry)]; ok {
+				tracker.Enter(name, start, 0xeffe)
+			}
+		}
 		for steps := 0; steps < 1000000 && z.GetPC() != 0xf100; steps++ {
 			if p.counts != nil {
 				p.counts[uint32(z.GetPC())]++
 			}
-			z.Step()
+			if tracker != nil {
+				tracker.Step(z)
+			} else {
+				z.Step()
+			}
 		}
 		regs := z.GetRegisters()
 		o.T = uint64(z.GetCycles() - start)
+		if tracker != nil {
+			for _, c := range tracker.Calls {
+				ob := p.observed[c.Func]
+				if ob == nil {
+					ob = &costObserved{Min: c.T, Max: c.T}
+					p.observed[c.Func] = ob
+				}
+				if c.Irregular {
+					ob.Irregular++
+					continue
+				}
+				ob.Calls++
+				ob.Min, ob.Max = min(ob.Min, c.T), max(ob.Max, c.T)
+			}
+		}
 		o.Result = binary.LittleEndian.Uint16(mem[addresses["result"] : addresses["result"]+2])
 		if regs.PC != 0xf100 || regs.SP != 0xf000 {
 			o.NativeError = fmt.Sprintf("return PC/SP %04x/%04x", regs.PC, regs.SP)
@@ -664,6 +723,13 @@ func measure(p *program, samples []sample, sizes map[string]int, r *report) erro
 		}
 	}
 	r.Calls = len(r.Observations)
+	if p.costs != nil {
+		rows := []costRow{}
+		for _, f := range p.costs.Functions {
+			rows = append(rows, costRow{f, p.observed[f.Name]})
+		}
+		writeJSON(costOut, rows)
+	}
 	if r.Status == "" {
 		r.Status = "PASS"
 	}
@@ -682,6 +748,7 @@ func main() {
 	include := flag.String("include", "", "additional quoted/system include directory")
 	flag.StringVar(&profileOut, "profile-out", "", "MinZ only: write the product's measured block profile (mzprof format) here")
 	flag.StringVar(&profileUse, "profile-use", "", "MinZ only: compile with this block profile (mz --profile-use)")
+	flag.StringVar(&costOut, "cost-out", "", "MinZ only: write the cost report (mz --emit-costs) with the T-states observed per function over this workload")
 	flag.Parse()
 	cBuildOpts.NoLibc = !*withLibc
 	cBuildOpts.BaseDir = filepath.Dir(*source)
