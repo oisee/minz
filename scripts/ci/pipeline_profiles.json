@@ -142,6 +142,7 @@
     "TestDemandedBytePromotionNative",
     "TestDiamondCommonShiftVMZ80",
     "TestDiamondDivisionSpillSeedsVMZ80",
+    "TestDJNZHoistUsesConstantTrips",
     "TestDirectStoreAddressHoldsNoHomeNative",
     "TestDivModModuleVMZ80",
     "TestEZ80ADLByteLoops",

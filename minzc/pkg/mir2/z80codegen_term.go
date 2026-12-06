@@ -339,15 +339,23 @@ func (g *z80cg) genTerm(f *Func, t Term) {
 		if counter == "B" && needsBodyCopy && !g.functionOptions.DJNZTrampoline {
 			// The hoist runs the shuffle on every iteration including the last,
 			// and the exit reads the shuffled homes. The trampoline instead pays
-			// a JRS on every iteration (12T). With one iteration, the worst case,
-			// the hoist must cost no more than the trampoline's exit path.
+			// a JRS on every iteration (12T). Over n iterations the hoist gains
+			// 12n + oldExit - hoist - newExit when the DJNZ falls through after
+			// n passes, and 12 per taken pass on a path that leaves the loop
+			// earlier (a return never passes the latch). So with a constant
+			// counter n the hoist is no worse on any path when the first
+			// expression is not negative; with an unknown counter n is one.
+			trips := int64(1)
+			if n, ok := DJNZConstantTrips(f)[t.Body]; ok && n > 1 {
+				trips = n
+			}
 			if adjusted, ok := g.hoistedDJNZExitCopies(f, t, bodyCopies, exitCopies); ok {
 				newExit, restoreNew := g.trialCopies(adjusted)
 				restoreNew()
 				oldExit, restoreOld := g.trialCopies(exitCopies)
 				restoreOld()
 				hoist, restore := g.trialCopies(bodyCopies)
-				pays := asmTStates(hoist)+asmTStates(newExit) <= asmTStates(oldExit)+12
+				pays := int64(asmTStates(hoist)+asmTStates(newExit)) <= int64(asmTStates(oldExit))+12*trips
 				if pays && g.djnzTargetWithinRangeAfter(bodyLabel, hoist) {
 					g.sb.WriteString(hoist)
 					exitCopies = adjusted
