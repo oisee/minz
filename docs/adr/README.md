@@ -36,6 +36,7 @@ We use a lightweight format inspired by Michael Nygard's template:
 | [ADR-0055](0055-nanz-typed-pointer-steps.md) | Nanz typed pointers name the unit of a step | Accepted | 2026-11-29 |
 | [ADR-0056](0056-target-descriptions-z80-z80n-ez80.md) | Target descriptions: Z80, Z80N and eZ80 as three targets of one pipeline | Proposed | 2026-11-30 |
 | [ADR-0057](0057-sound-function-cost-bounds.md) | Sound per-function T-state bounds on the final image (stage 1) | Proposed | 2026-12-06 |
+| [ADR-0058](0058-budgets-and-sliced-loops.md) | Checked time budgets and sliced loops (stage 2) | Proposed | 2026-12-06 |
 
 ## Creating a New ADR
 

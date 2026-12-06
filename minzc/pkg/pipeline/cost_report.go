@@ -56,7 +56,9 @@ func CostReport(s Steps) (*wcet.Report, error) {
 	if s.z80n {
 		target = "z80n"
 	}
-	return wcet.Analyze(prog, facts, target), nil
+	report := wcet.Analyze(prog, facts, target)
+	attachBudgets(report, s)
+	return report, nil
 }
 
 // costFacts adds f's proved loop bounds. An address with two different

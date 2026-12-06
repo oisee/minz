@@ -1013,7 +1013,16 @@ func (p *parser) parseModule() (*hir.Module, error) {
 			// @extern fun ...  or  @extern(0xNNNN) fun ...
 			p.l.next()
 			attr := p.l.peek()
-			if attr.kind == tokIdent && attr.val == "extern" {
+			if attr.kind == tokIdent && (attr.val == "budget" || attr.val == "slices") {
+				f, cursor, err := p.parseBudgetedFun()
+				if err != nil {
+					return nil, err
+				}
+				if cursor != nil {
+					m.Globals = append(m.Globals, *cursor)
+				}
+				m.Funcs = append(m.Funcs, f)
+			} else if attr.kind == tokIdent && attr.val == "extern" {
 				p.l.next()
 				// Optional address and explicit physical clobber contract.
 				var externAddr uint16

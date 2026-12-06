@@ -240,6 +240,8 @@ func compileVariantSearch(source *hir.Module, options ...Options) (Steps, error)
 	// Several products are compiled; the emitted one alone reports its
 	// Z80-VALIDATE diagnostics (emitSelected).
 	o.deferZ80Validation = !rotationOff
+	// Budgets are checked once, on the product CompileHIRSteps returns.
+	o.noBudgetCheck = true
 	emitSelected := func(s Steps) Steps {
 		for _, text := range s.z80ValidationLog {
 			fmt.Print(text)

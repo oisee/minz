@@ -63,6 +63,21 @@ type FuncCost struct {
 	// calls and loops of that path. Both only for bounded functions.
 	SelfMax   *int64     `json:"self_max,omitempty"`
 	WorstPath []PathStep `json:"worst_path,omitempty"`
+	// Budget is the function's @budget or @slices limit in T-states, when
+	// it has one (docs/Budgets_and_Slices.md); absent otherwise.
+	Budget *int64 `json:"budget,omitempty"`
+	// Slices describes a @slices function: present only for those.
+	Slices *SliceCost `json:"slices,omitempty"`
+}
+
+// SliceCost is the iteration count the compiler chose for a @slices
+// function and the bounds of one call (docs/Budgets_and_Slices.md).
+type SliceCost struct {
+	K     int64 `json:"k"`     // iterations of the source loop per call
+	Trips int64 `json:"trips"` // iterations of the source loop
+	Calls int64 `json:"calls"` // calls per pass, ceil(trips / k)
+	Min   int64 `json:"min"`   // T-states of one call, as the function's min
+	Max   int64 `json:"max"`   // and max
 }
 
 // LoopCost describes one natural loop of a function.
