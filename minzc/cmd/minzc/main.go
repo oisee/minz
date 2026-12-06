@@ -115,8 +115,9 @@ var (
 	ez80Org              string // --ez80-org: origin of the bare eZ80 image (hex)
 
 	// Debug info
-	emitSLD         bool // Emit SLD file for DeZog source-level debugging
-	annotateTStates bool // Annotate each instruction with its Z80 T-state cost
+	emitSLD         bool   // Emit SLD file for DeZog source-level debugging
+	annotateTStates bool   // Annotate each instruction with its Z80 T-state cost
+	emitCosts       string // --emit-costs FILE: per-function T-state bounds (docs/Cost_Report.md)
 
 	// Transpiler flags
 	emitFormat string // emit format: "nanz" (HIR pretty-printed as Nanz source), "mir2-raw", "mir2"
@@ -318,6 +319,7 @@ func init() {
 	rootCmd.Flags().StringVar(&ez80Org, "ez80-org", "", "with --ez80-bare: image origin in hex (default 040000)")
 	rootCmd.Flags().BoolVar(&emitSLD, "emit-sld", false, "emit SLD file for DeZog source-level debugging")
 	rootCmd.Flags().BoolVar(&annotateTStates, "annotate-tstates", false, "annotate each Z80 instruction with its T-state cost")
+	rootCmd.Flags().StringVar(&emitCosts, "emit-costs", "", "write sound per-function T-state bounds of the final Z80 image as JSON to this file, and a '; cost:' line under each function header of the .a80")
 	rootCmd.Flags().StringVar(&emitFormat, "emit", "", "emit format: nanz, hir, lanz, mir2-raw, mir2, llvm, wasm, cuda, opencl, vulkan, metal")
 	rootCmd.Flags().StringVar(&gpuRun, "gpu-run", "", "compile and run on GPU: cuda, opencl, vulkan, all")
 }
@@ -337,6 +339,9 @@ func compile(sourceFile string) error {
 		return err
 	}
 	if err := validateCLIRuntime(sourceFile); err != nil {
+		return err
+	}
+	if err := validateEmitCostsCLI(sourceFile); err != nil {
 		return err
 	}
 	if memoryHostSearchCLIRequested() {
@@ -1438,9 +1443,19 @@ func compileViaHIR(sourceFile string) error {
 		return closeErr
 	}
 	if steps.Assembly == "" {
+		if emitCosts != "" {
+			return fmt.Errorf("--emit-costs: no Z80 assembly was produced")
+		}
 		return nil
 	}
 	asmSrc := steps.Assembly
+	if emitCosts != "" {
+		annotated, err := writeCostReport(steps, emitCosts)
+		if err != nil {
+			return err
+		}
+		asmSrc = annotated
+	}
 
 	// Determine output path
 	base := sourceFile[:len(sourceFile)-len(ext)]

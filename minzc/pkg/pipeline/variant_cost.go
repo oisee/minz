@@ -1,15 +1,13 @@
 package pipeline
 
 import (
-	"bytes"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/minz/minzc/pkg/mir2"
-	"github.com/minz/minzc/pkg/z80n"
-	"github.com/minz/minzc/pkg/z80timing"
+	"github.com/minz/minzc/pkg/wcet"
 )
 
 type variantEdge struct {
@@ -100,74 +98,37 @@ func assembleVariant(s Steps) (*variantImage, error) {
 			text = strings.TrimSpace(text[colon+1:])
 		}
 		mnemonic, _, _ := strings.Cut(text, " ")
-		if mnemonic == "DB" || mnemonic == "DW" || mnemonic == "DS" || mnemonic == "DEFB" || mnemonic == "DEFW" {
+		if wcet.IsData(mnemonic) {
 			continue
 		}
-		prefix, op := byte(0), line.Bytes[0]
-		if op == 0xcb || op == 0xed || op == 0xdd || op == 0xfd {
-			if len(line.Bytes) < 2 {
-				return nil, fmt.Errorf("truncated opcode")
-			}
-			prefix, op = op, line.Bytes[1]
+		in, err := wcet.Decode(line.Address, line.Bytes, mnemonic, s.z80n)
+		if err != nil {
+			return nil, err
 		}
-		t, nt := z80timing.Lookup(prefix, op)
-		if s.z80n && prefix == 0xed {
-			if in := z80n.Lookup(op); in != nil {
-				t, nt = in.T, in.T
-			}
-		}
-		if (prefix == 0xdd || prefix == 0xfd) && op == 0xcb {
-			if len(line.Bytes) != 4 {
-				return nil, fmt.Errorf("indexed bit opcode")
-			}
-			t = 23
-			if line.Bytes[3]>>6 == 1 {
-				t = 20
-			}
-			nt = t
-		}
-		if t <= 0 || nt <= 0 {
-			return nil, fmt.Errorf("unknown timing")
-		}
-		pc, next := line.Address, line.Address+len(line.Bytes)
-		b := line.Bytes[0]
+		pc, next := line.Address, in.Next
 		node := variantInstruction{owner: owner, text: text}
 		add := func(to int, cost int) { node.edges = append(node.edges, variantEdge{to, int64(cost)}) }
-		switch {
-		case b == 0xc9:
-			add(-1, t)
-		case b&0xc7 == 0xc0:
-			add(-1, t)
-			add(next, nt) // RET cc
-		case b == 0xc3 || b&0xc7 == 0xc2:
-			if len(line.Bytes) != 3 {
-				return nil, fmt.Errorf("jump length")
+		switch in.Kind {
+		case wcet.Ret:
+			add(-1, in.Taken)
+		case wcet.RetCC:
+			add(-1, in.Taken)
+			add(next, in.NotTaken) // RET cc
+		case wcet.Jump, wcet.JumpCC:
+			add(in.Target, in.Taken)
+			if in.Kind == wcet.JumpCC {
+				add(next, in.NotTaken)
 			}
-			target := int(line.Bytes[1]) | int(line.Bytes[2])<<8
-			add(target, t)
-			if b != 0xc3 {
-				add(next, nt)
+		case wcet.Call: // Unconditional direct CALL, including its actual helper body.
+			if cost, ok := im.byteMultiplyCost(in.Target); ok {
+				add(next, in.Taken+cost)
 			}
-		case b == 0x18 || b == 0x10 || b&0xe7 == 0x20:
-			if len(line.Bytes) != 2 {
-				return nil, fmt.Errorf("relative length")
-			}
-			add(next+int(int8(line.Bytes[1])), t)
-			if b != 0x18 {
-				add(next, nt)
-			}
-		case b == 0xcd: // Unconditional direct CALL, including its actual helper body.
-			target := int(line.Bytes[1]) | int(line.Bytes[2])<<8
-			if cost, ok := im.byteMultiplyCost(target); ok {
-				add(next, t+cost)
-			}
-		case mnemonic == "CALL" || mnemonic == "RST" || mnemonic == "JP" || mnemonic == "HALT" || mnemonic == "LDIR" || mnemonic == "LDDR" || mnemonic == "CPIR" || mnemonic == "CPDR" || mnemonic == "INIR" || mnemonic == "INDR" || mnemonic == "OTIR" || mnemonic == "OTDR" || mnemonic == "RETI" || mnemonic == "RETN" ||
-			mnemonic == "LDIRX" || mnemonic == "LDDRX" || mnemonic == "LDPIRX":
+		case wcet.Seq:
+			add(next, in.Taken)
+		default:
 			// Helpers, indirect jumps, I/O repetition, and internal repeat counts need
 			// their own context model. They refuse scoring rather than costing zero.
 			node.edges = nil
-		default:
-			add(next, t)
 		}
 		im.nodes[pc] = node
 	}
@@ -175,18 +136,12 @@ func assembleVariant(s Steps) (*variantImage, error) {
 }
 
 // byteMultiplyCost recognizes the complete encoded add-and-shift leaf, independent
-// of its symbol name. D starts at eight and is decremented exactly once per bit;
-// only B's bits affect timing. Charge the all-ones path (463T, including RET),
-// never the stale ~80T runtime comment. Any changed opcode/branch refuses scoring.
-// Caller setup, preservation of B/BC/DE and restoration remain ordinary CFG nodes.
+// of its symbol name (wcet.ByteMultiplyCost). Only B's bits affect timing; charge
+// the all-ones path (463T, including RET), never the stale ~80T runtime comment.
+// Any changed opcode/branch refuses scoring. Caller setup, preservation of
+// B/BC/DE and restoration remain ordinary CFG nodes.
 func (im *variantImage) byteMultiplyCost(target int) (int, bool) {
-	body := []byte{0x0e, 0, 0x16, 8, 0xcb, 0x38, 0x30, 5,
-		0x5f, 0x79, 0x83, 0x4f, 0x7b, 0x87, 0x15, 0x20, 0xf3, 0x79, 0xc9}
-	offset := target - 0x8000
-	if offset < 0 || offset+len(body) > len(im.binary) || !bytes.Equal(im.binary[offset:offset+len(body)], body) {
-		return 0, false
-	}
-	return 14 + 8*(8+7+20+4+4+12) - 5 + 4 + 10, true
+	return wcet.ByteMultiplyCost(im.binary, 0x8000, target)
 }
 
 // Unreferenced entries have a compiler-selected calling convention published in
@@ -290,6 +245,36 @@ func (im *variantImage) rotatedLoopFacts(f *mir2.Func) (map[int]mir2.StaticLoop,
 		}
 	}
 	return out, true
+}
+
+// staticLoopFacts maps code addresses to the StaticLoop facts of f. The
+// codegen spelling is derived from the actual assembly's symbols rather than
+// exposing a new backend naming API. Ambiguous aliases refuse (ok false).
+// The variant scorer and the cost report (cost_report.go) share it.
+func (im *variantImage) staticLoopFacts(f *mir2.Func) (map[int]mir2.StaticLoop, bool) {
+	facts := map[int]mir2.StaticLoop{}
+	for label, fact := range f.StaticLoops {
+		for _, pc := range im.labelAddresses(f, label) {
+			if old, exists := facts[pc]; exists && old != fact {
+				return nil, false
+			}
+			facts[pc] = fact
+		}
+	}
+	return facts, true
+}
+
+// labelAddresses returns the addresses of the emitted local labels of f that
+// spell MIR block label.
+func (im *variantImage) labelAddresses(f *mir2.Func, label string) []int {
+	var out []int
+	suffix := "_" + label
+	for symbol, pc := range im.symbols {
+		if strings.Contains(symbol, ".") && strings.HasSuffix(symbol, suffix) && im.nodes[pc].owner == f.Name {
+			out = append(out, pc)
+		}
+	}
+	return out
 }
 
 const variantCostLimit int64 = 1 << 55
@@ -396,19 +381,9 @@ func (im *variantImage) score(f *mir2.Func) (int64, bool) {
 		}
 	}
 	dominates := func(a, b int) bool { i := index[a]; return dom[index[b]][i/64]&(uint64(1)<<uint(i%64)) != 0 }
-	facts := map[int]mir2.StaticLoop{}
-	for label, fact := range f.StaticLoops {
-		// Derive the codegen spelling from the actual assembly's symbols rather
-		// than exposing a new backend naming API. Ambiguous aliases refuse scoring.
-		suffix := "_" + label
-		for symbol, pc := range im.symbols {
-			if strings.Contains(symbol, ".") && strings.HasSuffix(symbol, suffix) && im.nodes[pc].owner == f.Name {
-				if old, exists := facts[pc]; exists && old != fact {
-					return 0, false
-				}
-				facts[pc] = fact
-			}
-		}
+	facts, ok := im.staticLoopFacts(f)
+	if !ok {
+		return 0, false
 	}
 	loops := map[int]*variantLoop{}
 	var rotatedFacts map[int]mir2.StaticLoop

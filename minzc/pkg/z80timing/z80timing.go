@@ -10,10 +10,13 @@
 //   - Calibrated via remogatto/z80 (FUSE-tested) in pkg/z80testing
 //   - See reports/2026-03-09-037-TState_Counting_Fixed.md for calibration notes
 //
-// Note on remogatto ContendPort behaviour:
-//   OUT (n), A is 7T here (not textbook 11T) because remogatto does not trigger
-//   ContendPort for non-ZX-Spectrum addresses.  The delta is constant across all
-//   benchmarks, so relative comparisons remain valid.
+// OUT (n), A is 11T (the textbook figure); the table and the emulator agree.
+//
+// Some entries are known to differ from the emulator (LD (HL),A, SBC A,n,
+// LD (IX+d),A, the ED forms of LD (nn),rr, RRD/RLD, CPIR/INIR/OTIR and their
+// decrementing forms, IM n). Code generation depends on this table, so they
+// are corrected in pkg/wcet (exact.go) for the cost report instead, where
+// TestExactTimingMatchesEmulator checks every opcode.
 package z80timing
 
 // ── Data transfer ─────────────────────────────────────────────────────────────
