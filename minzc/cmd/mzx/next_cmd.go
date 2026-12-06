@@ -12,6 +12,7 @@ import (
 	"image"
 	"image/png"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,7 +44,7 @@ const nextUsage = `mzx --model next: ZX Spectrum Next subset, headless or in a w
 Window or headless:
   The run is headless when any of --frames, --screenshot, --dump-frames, --every,
   --from, --wav, --psg, --until-halt, --profile, --profile-tag-port, --profile-fbcrc,
-  --snap, --snap-dir, --peek, --stats, --trace-unmodelled or --headless is given;
+  --profile-call, --profile-mark, --profile-events, --profile-summary, --profile-frames, --snap, --snap-dir, --peek, --stats, --trace-unmodelled or --headless is given;
   otherwise the graphical mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
   --headless              run headless (50 frames unless --frames says otherwise)
   --window                open the window even with --frames N, which then quits after
@@ -117,6 +118,43 @@ Per-frame profile:
                           write). N <= $FF matches the low address byte, larger N all 16 bits
   --profile-fbcrc MODE    ula (default): ULA bitmap + attributes of bank 5, or bank 7 when
                           the shadow screen is selected; render: the rendered 320x256 RGBA frame
+
+Call profile and marks (headless; with or without --profile):
+  --profile-call NAME=ADDR[@PAGE][:CAP]
+                          profile the routine entered at ADDR (hex; repeatable). A call
+                          starts when PC reaches ADDR outside an interrupt handler and
+                          returns when SP = entry SP + 2 with PC = the word at the entry SP
+                          (RET, RET cc, RETI/RETN, POP + JP (HL)). Abandoned: SP rises more
+                          than 2 above the entry SP (JP out, LD SP), or the return slot was
+                          popped and the routine is entered again at that SP, or the slot
+                          was overwritten. Reaching ADDR again at the same SP with the same
+                          return address is a loop head, not a new call; a deeper SP nests
+                          (recursion). Entries inside handlers are skipped and counted. At
+                          most 1024 calls open, else the run stops with an error. @PAGE:
+                          only when MMU slot ADDR/$2000 holds that 8 KB page (decimal, or
+                          hex with $/0x/#). :CAP samples a value at entry into "val": A B C
+                          D E H L BC DE HL IX IY, or (HEX) for the byte at that address
+  --profile-mark NAME=ADDR[@PAGE][:CAP]
+                          record each pass of PC through ADDR (repeatable; also in handlers)
+  --profile-events FILE.jsonl
+                          stream the call and mark records as JSON lines while running
+                          (buffered, flushed every frame); without it only aggregates are kept
+  --profile-frames FROM-TO
+                          write only records whose exit frame (calls) or frame (marks) is
+                          in FROM..TO (inclusive, either end may be left out); aggregates
+                          still cover the whole run
+  --profile-summary FILE.json
+                          write the aggregates as one JSON document (also printed to stderr):
+                          per call count/min/max/sum/mean of t_excl, t_incl, t_self with the
+                          frames of the maximum, abandoned/open/skipped/re-entered counts;
+                          per mark count, hits in handlers, first and last frame
+                          All T: CPU T-states as executed (across speed changes); t_isr =
+                          handler T during the call, t_excl = t_incl - t_isr (nested
+                          profiled calls not subtracted), t_self = t_excl minus nested
+                          profiled calls. With --profile, each frame line gains
+                          "calls":{"NAME":{"n":N,"max_excl":T}} (calls returned in the frame).
+                          Schemas: docs/MZX_Design.md.
+
   --snap N                after frame N (counted from 0) write RAM, NextRegs and CPU registers
                           to the --snap-dir directory: ram.bin (224 x 8 KB pages, page p at
                           p*8192), nextregs.bin (256 bytes), state.json (CPU, MMU, ports)
@@ -159,6 +197,9 @@ type nextConfig struct {
 	shot, dump, wav, psg      string
 	stats, untilHalt, unmod   bool
 	profile, tagPort, fbcrc   string
+	profCalls, profMarks      multiFlag
+	profEvents, profSummary   string
+	profFrames                string
 	snapDir                   string
 	window, headless, noAudio bool
 	scale                     int
@@ -167,7 +208,8 @@ type nextConfig struct {
 // nextHeadlessFlags are the flags that ask for a headless run: their output
 // or check only exists there. --frames is among them unless --window is given.
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
-	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click"}
+	"until-halt", "profile", "profile-tag-port", "profile-fbcrc",
+	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -201,6 +243,11 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.profile, "profile", "", "")
 	fs.StringVar(&c.tagPort, "profile-tag-port", "", "")
 	fs.StringVar(&c.fbcrc, "profile-fbcrc", "ula", "")
+	fs.Var(&c.profCalls, "profile-call", "")
+	fs.Var(&c.profMarks, "profile-mark", "")
+	fs.StringVar(&c.profEvents, "profile-events", "", "")
+	fs.StringVar(&c.profSummary, "profile-summary", "", "")
+	fs.StringVar(&c.profFrames, "profile-frames", "", "")
 	fs.IntVar(&c.snap, "snap", -1, "")
 	fs.StringVar(&c.snapDir, "snap-dir", "", "")
 	fs.BoolVar(&c.window, "window", false, "")
@@ -451,6 +498,14 @@ func runNextHeadless(c *nextConfig) {
 	} else if *tagPort != "" || *fbcrc != "ula" {
 		log.Fatal("--profile-tag-port and --profile-fbcrc need --profile FILE")
 	}
+	ev, err := setupNextEvents(c, prof)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if ev != nil && prof == nil {
+		prof = ev.prof
+		m.SetProfiler(prof)
+	}
 	if *snapDir != "" && *snap < 0 {
 		log.Fatal("--snap-dir needs --snap N")
 	}
@@ -477,7 +532,12 @@ func runNextHeadless(c *nextConfig) {
 			m.MouseButtons(b)
 		}
 		m.RunFrame()
-		if prof != nil {
+		if ev != nil {
+			if err := prof.Err(); err != nil {
+				log.Fatal(err)
+			}
+		}
+		if profOut != nil {
 			line = append(prof.Last.AppendJSON(line[:0]), '\n')
 			if _, err := profOut.Write(line); err != nil {
 				log.Fatal(err)
@@ -497,7 +557,12 @@ func runNextHeadless(c *nextConfig) {
 			}
 		}
 	}
-	if prof != nil {
+	if ev != nil {
+		if err := ev.finish(m); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if profOut != nil {
 		if err := profOut.Flush(); err != nil {
 			log.Fatal(err)
 		}
@@ -564,4 +629,119 @@ func savePNG(path string, rgba []byte) {
 	if err := png.Encode(f, img); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// nextEvents is the call profile and marks of a headless run.
+type nextEvents struct {
+	prof    *nextzx.Profiler
+	events  *os.File
+	summary string
+}
+
+// setupNextEvents applies --profile-call, --profile-mark, --profile-events,
+// --profile-frames and --profile-summary to prof (a new profiler when prof
+// is nil). It returns nil when no call or mark is asked for.
+func setupNextEvents(c *nextConfig, prof *nextzx.Profiler) (*nextEvents, error) {
+	if len(c.profCalls) == 0 && len(c.profMarks) == 0 {
+		if c.profEvents != "" || c.profSummary != "" || c.profFrames != "" {
+			return nil, errors.New("--profile-events, --profile-summary and --profile-frames need --profile-call or --profile-mark")
+		}
+		return nil, nil
+	}
+	if c.profFrames != "" && c.profEvents == "" {
+		return nil, errors.New("--profile-frames needs --profile-events FILE")
+	}
+	if prof == nil {
+		prof = &nextzx.Profiler{}
+	}
+	e := &nextEvents{prof: prof, summary: c.profSummary}
+	for _, s := range c.profCalls {
+		w, err := nextzx.ParseWatch(s)
+		if err != nil {
+			return nil, fmt.Errorf("--profile-call %v", err)
+		}
+		if err := prof.AddCall(w); err != nil {
+			return nil, fmt.Errorf("--profile-call: %v", err)
+		}
+	}
+	for _, s := range c.profMarks {
+		w, err := nextzx.ParseWatch(s)
+		if err != nil {
+			return nil, fmt.Errorf("--profile-mark %v", err)
+		}
+		if err := prof.AddMark(w); err != nil {
+			return nil, fmt.Errorf("--profile-mark: %v", err)
+		}
+	}
+	if c.profFrames != "" {
+		from, to, err := parseFrameRange(c.profFrames)
+		if err != nil {
+			return nil, err
+		}
+		prof.SetEventFrames(from, to)
+	}
+	if c.profEvents != "" {
+		f, err := os.Create(c.profEvents)
+		if err != nil {
+			return nil, err
+		}
+		e.events = f
+		prof.Events = f
+	}
+	return e, nil
+}
+
+// parseFrameRange reads FROM-TO, N-, -N or N (decimal, inclusive).
+func parseFrameRange(s string) (uint64, uint64, error) {
+	bad := fmt.Errorf("--profile-frames %q: want FROM-TO (decimal frame numbers, either end optional)", s)
+	a, b, ok := strings.Cut(s, "-")
+	if !ok {
+		b = a
+	}
+	from, to := uint64(0), uint64(math.MaxUint64)
+	var err error
+	if a != "" {
+		if from, err = strconv.ParseUint(a, 10, 64); err != nil {
+			return 0, 0, bad
+		}
+	}
+	if b != "" {
+		if to, err = strconv.ParseUint(b, 10, 64); err != nil {
+			return 0, 0, bad
+		}
+	}
+	if a == "" && b == "" || from > to {
+		return 0, 0, bad
+	}
+	return from, to, nil
+}
+
+// finish closes the open calls, the events file, prints the summary and
+// writes --profile-summary.
+func (e *nextEvents) finish(m *nextzx.Machine) error {
+	err := e.prof.Finish(m)
+	if e.events != nil {
+		if cerr := e.events.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	s := e.prof.Summary()
+	if err := s.WriteText(os.Stderr); err != nil {
+		return err
+	}
+	if e.summary == "" {
+		return nil
+	}
+	f, err := os.Create(e.summary)
+	if err != nil {
+		return err
+	}
+	if err := s.WriteJSON(f); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
