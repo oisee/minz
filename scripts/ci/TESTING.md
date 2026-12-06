@@ -19,6 +19,19 @@ Fuzz workflow success is subject to its existing failure policy, not a claim tha
 all cases agree with the oracle. Direct-call fuzz uses `--fail-on all`: any
 finding or tool error fails the job.
 
+Direct-call fuzz also runs `--check-costs --cost-seeds 200` on the first 200
+seeds of its window (PR and nightly alike): each passing seed is compiled again with `mz --emit-costs`, and
+`cmd/costcheck` (built by `build.sh` as `candidate-costcheck`) re-derives the
+same product, refusing any difference in the `.a80` or the JSON. It then calls
+the asserted function with the assertion's arguments and 8 random argument
+sets, and measures every `CALL` to a reported function from its first
+instruction through its `RET`, interrupts off. A measured call outside a
+bounded function's `[min, max]`, or below an unbounded function's `min`, is a
+`cost bound violation`; a failure of the check itself is a `cost check error`.
+Both fail the job. The check adds two short processes per checked seed, about
+0.4 s together (measured locally), so about 20 s on four cores for the
+window.
+
 Deep pipeline tests run in 12 independent jobs on `v*` tags, nightly and manual
 invocation. Release/manual audits also run the full assertion matrix and fuzz;
 the existing nightly compiler audit supplies that matrix on scheduled runs.

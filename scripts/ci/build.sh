@@ -12,5 +12,7 @@ if [[ ! -x $CI_BIN/baseline-mz ]]; then
   (cd "$base_root/minzc" && go build -o "$CI_BIN/baseline-mz" ./cmd/minzc)
 fi
 (cd minzc && go build -o "$CI_BIN/candidate-mz" ./cmd/minzc)
+# Cost-bound measurement helper for fuzz-direct --check-costs (docs/Cost_Report.md).
+(cd minzc && go build -o "$CI_BIN/candidate-costcheck" ./cmd/costcheck)
 # The source archive contains only the base SHA's tracked files. Downstream
 # jobs create their own Git index for inventory; no object database is uploaded.

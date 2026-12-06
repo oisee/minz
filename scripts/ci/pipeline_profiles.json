@@ -120,6 +120,7 @@
     "TestContractStrategyPinnedNativeSource",
     "TestCopyAndPackedNativeWrapCAndNanz",
     "TestCostReportEmulatorOracle",
+    "TestCostReportMeasureCalls",
     "TestCostReportRefusesEZ80",
     "TestCountedLoopBitLoopProfitabilityVMZ80",
     "TestCountedLoopC89AndRangeShape",
