@@ -165,6 +165,7 @@ EXAMPLES:
 		assembler := z80asm.NewAssembler()
 		assembler.AllowUndocumented = allowUndoc
 		assembler.Strict = strict
+		assembler.WarnJRPromotion = true
 		assembler.CaseSensitive = caseSensitive
 		switch {
 		case optSize:

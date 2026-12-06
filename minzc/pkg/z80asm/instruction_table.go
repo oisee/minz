@@ -661,7 +661,10 @@ func encodeJRRel(a *Assembler, pattern *InstructionPattern, values []interface{}
 				// Auto-promote JR to JP when out of range
 				jpOpcode := jrToJPOpcode(pattern.Encoding[0])
 				if jpOpcode == 0 {
-					return nil, fmt.Errorf("relative jump out of range: %d", offset)
+					return nil, &relativeRangeError{Mnemonic: pattern.Mnemonic, Offset: offset}
+				}
+				if a.currentLine != nil && a.jrPromoted != nil {
+					a.jrPromoted[a.currentLine.Number] = offset
 				}
 				return append([]byte{jpOpcode}, a.emitWord(addr)...), nil
 			}
@@ -1603,3 +1606,14 @@ var (
 	patternIndexOnce sync.Once
 	patternIndex     map[string][]InstructionPattern
 )
+
+// relativeRangeError is a relative jump (DJNZ, or a JR form with no JP
+// equivalent) whose target is outside -128..+127 of the next instruction.
+type relativeRangeError struct {
+	Mnemonic string
+	Offset   int
+}
+
+func (e *relativeRangeError) Error() string {
+	return fmt.Sprintf("%s target out of range: offset %d, must be -128..127", e.Mnemonic, e.Offset)
+}

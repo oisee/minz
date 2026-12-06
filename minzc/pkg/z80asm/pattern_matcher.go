@@ -1,6 +1,7 @@
 package z80asm
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -37,8 +38,10 @@ func (a *Assembler) processInstruction(line *Line) error {
 	}
 
 	// The eZ80 encoder's errors name the reason; keep them. So does the
-	// refusal of a Z80N instruction outside the z80n target.
-	if a.IsEZ80() || isZ80NRefusal(err) {
+	// refusal of a Z80N instruction outside the z80n target, and a relative
+	// jump whose target is out of range.
+	var rangeErr *relativeRangeError
+	if a.IsEZ80() || isZ80NRefusal(err) || errors.As(err, &rangeErr) {
 		return err
 	}
 
@@ -57,6 +60,7 @@ func (a *Assembler) encodeInstructionTable(line *Line) ([]byte, error) {
 	}
 	// Thread JRS flag so encodeJRRel can reserve 3 bytes in pass 1
 	a.currentFromJRS = line.FromJRS
+	a.currentLine = line
 
 	// Parse ADL suffix (e.g., "RST.LIL" -> "RST", ADLSuffixLIL)
 	baseMnemonic, adlSuffix := a.ParseADLSuffix(line.Mnemonic)
