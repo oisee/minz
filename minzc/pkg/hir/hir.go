@@ -169,6 +169,8 @@ type Func struct {
 	IsExtern       bool
 	ExternAddr     uint16 // non-zero → @extern(addr) — call via CALL/RST to fixed address
 	IsIO           bool   // true = effectful (IO); false = pure (compile-time safe)
+	// Budget is a @budget(N) or @slices(N) attribute; nil for most functions.
+	Budget *Budget `json:",omitempty" fingerprint:"omitzero"`
 }
 
 // Param is a typed, named function parameter.

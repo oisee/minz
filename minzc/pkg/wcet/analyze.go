@@ -48,6 +48,9 @@ type FuncCost struct {
 	Reasons []string   `json:"reasons"`
 	Callees []string   `json:"callees"`
 	Loops   []LoopCost `json:"loops"`
+	// Budget is the function's @budget or @slices limit in T-states, when
+	// it has one (docs/Budgets_and_Slices.md); absent otherwise.
+	Budget *int64 `json:"budget,omitempty"`
 }
 
 // LoopCost describes one natural loop of a function.
