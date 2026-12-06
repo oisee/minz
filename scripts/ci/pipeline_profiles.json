@@ -626,6 +626,7 @@
     "TestVariantSearchPointerSizeVMZ80",
     "TestVariantSearchRefusesCrossingPaths",
     "TestVariantSearchScorerVMZ80",
+    "TestVariantSearchScoresEarlyExitLoops",
     "TestVoidMatchEffectsVMZ80",
     "TestWeightedCompositionValidatorRefusesForgedShapes",
     "TestWeightedPointerPrototypeAddressDomain",

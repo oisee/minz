@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -43,7 +44,12 @@ type Assembler struct {
 	CaseSensitive     bool             // Case sensitivity for labels
 	EnableMacros      bool             // Enable macro processing
 	OptMode           OptimizationMode // Optimization mode for JJ collapse
-	CPUMode           CPUMode          // CPU mode: Z80, eZ80 Z80-mode, or eZ80 ADL-mode
+	// WarnJRPromotion reports every plain JR that was out of range and
+	// assembled as JP (3 bytes, 10T) in Result.Warnings. JRS is the
+	// pseudo-instruction that asks for this; a plain JR gets it silently
+	// unless this is set.
+	WarnJRPromotion bool
+	CPUMode         CPUMode // CPU mode: Z80, eZ80 Z80-mode, or eZ80 ADL-mode
 
 	// Internal state
 	instructionSuffix byte    // Per-instruction operand-width override; never changes persistent ADL.
@@ -80,6 +86,10 @@ type Assembler struct {
 
 	// JRS context: set per-instruction so encodeJRRel can reserve 3 bytes in pass 1
 	currentFromJRS bool
+	// currentLine is the source line being encoded; jrPromoted maps the
+	// line of each plain JR promoted to JP in the current pass to its offset.
+	currentLine *Line
+	jrPromoted  map[int]int
 	// jrsLong records eZ80 JRS jumps that a pass from jrsStickyPass on found
 	// out of range: they stay JP, so the layout only grows and converges.
 	jrsLong map[*Line]bool
@@ -593,6 +603,16 @@ func (a *Assembler) AssembleString(source string) (*Result, error) {
 		EZ80:       a.usedEZ80,
 		Display:    a.display,
 	}
+	if a.WarnJRPromotion {
+		lines := make([]int, 0, len(a.jrPromoted))
+		for n := range a.jrPromoted {
+			lines = append(lines, n)
+		}
+		sort.Ints(lines)
+		for _, n := range lines {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("line %d: JR target out of range (offset %d), assembled as JP (3 bytes); write JP, or JRS to allow it", n, a.jrPromoted[n]))
+		}
+	}
 
 	// Copy symbols
 	for name, sym := range a.symbols {
@@ -664,6 +684,7 @@ func (a *Assembler) performPass() {
 	a.passDefined = map[string]bool{}
 	a.display = nil
 	a.device = ""
+	a.jrPromoted = map[int]int{}
 
 	for _, line := range a.lines {
 		if err := a.processLine(line); err != nil {
