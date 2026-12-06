@@ -61,9 +61,11 @@ Window or headless:
 
 Loading (both modes):
   --nex FILE              load a .nex (Layer 2 / ULA loading screens, file handle option) and start it
-  --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE)
-  --load FILE@ADDR        load a binary through the current MMU (repeatable)
-  --load-page FILE@PAGE   load into consecutive 8 KB pages from PAGE (repeatable)
+  --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE);
+                          ADDR is hex, with or without $ or 0x: code.bin@8000 = code.bin@$8000
+  --load FILE@ADDR        load a binary through the current MMU (repeatable); ADDR is hex
+  --load-page FILE@PAGE   load into consecutive 8 KB pages from PAGE (repeatable; PAGE is
+                          decimal, or hex with $ or 0x)
   --rom FILE              16 KB ROM for slots 0-1 (default: none, reads $FF)
   --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
   --video NAME            video timing: vga50 (default, 128K geometry 228x311),
@@ -226,14 +228,16 @@ func (c *nextConfig) wantsWindow(windowBuild bool) (bool, error) {
 // errNoProgram: neither --nex nor --run was given.
 var errNoProgram = errors.New("no program: give --nex FILE or --run FILE@ADDR")
 
-// splitNextArg splits FILE@NUMBER (NUMBER decimal, or hex with $, 0x or #).
-func splitNextArg(s string) (string, int, error) {
+// splitNextArg splits FILE@NUMBER. A number with $, 0x or # is hex; a bare
+// number is read in bareBase: 16 for addresses (as --run and --load of the
+// other models read them), 10 for page numbers.
+func splitNextArg(s string, bareBase int) (string, int, error) {
 	i := strings.LastIndex(s, "@")
 	if i < 0 {
 		return "", 0, fmt.Errorf("%q: want FILE@NUMBER", s)
 	}
 	v := s[i+1:]
-	base := 10
+	base := bareBase
 	if strings.HasPrefix(v, "$") || strings.HasPrefix(v, "0x") || strings.HasPrefix(v, "#") {
 		v = strings.TrimLeft(strings.TrimPrefix(v, "0x"), "$#")
 		base = 16
@@ -241,6 +245,9 @@ func splitNextArg(s string) (string, int, error) {
 	n, err := strconv.ParseInt(v, base, 32)
 	if err != nil {
 		return "", 0, fmt.Errorf("%q: %v", s, err)
+	}
+	if bareBase == 16 && (n < 0 || n > 0xFFFF) {
+		return "", 0, fmt.Errorf("%q: address $%X is outside $0000-$FFFF (a bare address is hex)", s, n)
 	}
 	return s[:i], int(n), nil
 }
@@ -273,7 +280,7 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 		m.LoadROM(b)
 	}
 	for _, l := range c.pageLoads {
-		f, p, err := splitNextArg(l)
+		f, p, err := splitNextArg(l, 10)
 		if err != nil {
 			return fail(err)
 		}
@@ -287,7 +294,7 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 		m.LoadPages(p, b)
 	}
 	for _, l := range c.loads {
-		f, a, err := splitNextArg(l)
+		f, a, err := splitNextArg(l, 16)
 		if err != nil {
 			return fail(err)
 		}
@@ -307,7 +314,7 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 			return fail(err)
 		}
 	case c.runF != "":
-		f, a, err := splitNextArg(c.runF)
+		f, a, err := splitNextArg(c.runF, 16)
 		if err != nil {
 			return fail(err)
 		}
@@ -357,7 +364,7 @@ func runNextHeadless(c *nextConfig) {
 	}
 	defer m.Close()
 	split := func(s string) (string, int) {
-		f, n, err := splitNextArg(s)
+		f, n, err := splitNextArg(s, 10)
 		if err != nil {
 			log.Fatal(err)
 		}
