@@ -494,7 +494,7 @@ func (m *Machine) step() {
 		m.esxCall() // RST $08 with a file system attached
 		return
 	}
-	if !c.Halted && m.read(c.PC()) == 0xED && m.read(c.PC()+1) == 0x4D {
+	if m.hwIM2() && !c.Halted && m.read(c.PC()) == 0xED && m.read(c.PC()+1) == 0x4D {
 		m.im2RETI() // RETI: the daisy chain sees reti_seen (im2.go)
 	}
 	if !c.Halted {
