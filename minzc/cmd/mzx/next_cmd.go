@@ -57,7 +57,9 @@ Window or headless:
   F10 quit (or close the window). The PC keyboard drives the Spectrum key matrix as
   in the other models: letters, digits, Enter, Space, left Shift = CAPS SHIFT, right
   Shift / Ctrl = SYMBOL SHIFT, arrows = CAPS SHIFT+5-8, Backspace = DELETE, US
-  punctuation through SYMBOL SHIFT. The title shows frame, CPU speed and PAUSED/TURBO.
+  punctuation through SYMBOL SHIFT. The host mouse over the picture is the Kempston
+  mouse (one count per Next pixel, left/right/middle buttons, wheel). The title shows
+  frame, CPU speed and PAUSED/TURBO.
 
 Loading (both modes):
   --nex FILE              load a .nex (Layer 2 / ULA loading screens, file handle option) and start it
@@ -94,6 +96,8 @@ Headless outputs:
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
+  --mouse-click N         hold the Kempston mouse's left button during frames N to N+4
+                          (repeatable; frames counted from 0)
 
 Per-frame profile:
   --profile FILE.jsonl    write one JSON line per frame and a max/mean summary to stderr:
@@ -129,11 +133,14 @@ and ULANext, esxDOS file traps, .nex loading as the official loader does it
 (28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA, the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
-port $FE reads. Not modelled: the EAR input, contention, UART (and its interrupts),
+port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
 ULA+/LoRes/Timex modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
+
+// nextClickFrames is how long --mouse-click holds the button (100 ms).
+const nextClickFrames = 5
 
 // nextConfig is a parsed --model next command line.
 type nextConfig struct {
@@ -142,6 +149,7 @@ type nextConfig struct {
 	nex, runF, rom, video, sd string
 	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
+	clicks                    multiFlag
 	sdWrite                   bool
 	sdRate                    float64
 	speed                     int
@@ -157,7 +165,7 @@ type nextConfig struct {
 // nextHeadlessFlags are the flags that ask for a headless run: their output
 // or check only exists there. --frames is among them unless --window is given.
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
-	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless"}
+	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -182,6 +190,7 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.BoolVar(&c.unmod, "trace-unmodelled", false, "")
 	fs.IntVar(&c.speed, "speed", 0, "")
 	fs.Var(&c.peeks, "peek", "")
+	fs.Var(&c.clicks, "mouse-click", "")
 	fs.StringVar(&c.video, "video", nextzx.DefaultTiming, "")
 	fs.StringVar(&c.coreVersion, "core-version", "", "")
 	fs.StringVar(&c.sd, "sd", "", "")
@@ -446,8 +455,25 @@ func runNextHeadless(c *nextConfig) {
 	if *snap >= *frames {
 		log.Fatalf("--snap %d: only %d frames are run (--frames)", *snap, *frames)
 	}
+	var clicks []int
+	for _, s := range c.clicks {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			log.Fatalf("--mouse-click %q: want a frame number", s)
+		}
+		clicks = append(clicks, n)
+	}
 	var line []byte
 	for i := 0; i < *frames; i++ {
+		if len(clicks) > 0 {
+			var b byte
+			for _, n := range clicks {
+				if i >= n && i < n+nextClickFrames {
+					b = 1
+				}
+			}
+			m.MouseButtons(b)
+		}
 		m.RunFrame()
 		if prof != nil {
 			line = append(prof.Last.AppendJSON(line[:0]), '\n')

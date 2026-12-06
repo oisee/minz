@@ -246,19 +246,20 @@ func TestTrackUnmodelled(t *testing.T) {
 	m.out(0x183B, 0x85) // CTC channel 0: modelled
 	m.out(0x143B, 0x01) // UART 0: not modelled
 	m.out(0x00FE, 0x10) // beeper: modelled
-	m.in(0xFADF)        // Kempston mouse buttons
+	m.in(0xFADF)        // Kempston mouse buttons: modelled
+	m.in(0x001F)        // Kempston joystick: not modelled
 	var b strings.Builder
 	m.WriteUnmodelled(&b)
 	out := b.String()
 	for _, want := range []string{
 		"hw-im2 true", "beeper edges 1", "UART $C6 1", "ctc: ZC/TO counts 0 0 0 0, control words 80 00 00 00",
-		"nextreg $05: 1 writes", "port $143B: 1 writes", "port $FADF: 0 writes, 1 reads",
+		"nextreg $05: 1 writes", "port $143B: 1 writes", "port $001F: 0 writes, 1 reads",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-	for _, bad := range []string{"nextreg $14", "port $00FE", "port $183B", "nextreg $C5", "CTC $C5"} {
+	for _, bad := range []string{"nextreg $14", "port $00FE", "port $183B", "nextreg $C5", "CTC $C5", "port $FADF"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("modelled access %q listed:\n%s", bad, out)
 		}

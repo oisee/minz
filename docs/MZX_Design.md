@@ -296,7 +296,10 @@ timer and counter modes on the 28 MHz clock (prescaler 16/256, time constant, so
 trigger edge and wait, channel n-1 clocking channel n), ZC/TO as interrupt devices 3-6 with
 the `$C5` enables, read-back of the down counter (`pkg/nextzx/ctc.go`). The identification registers read as core 3.02.03 on an issue 5 board (`$00` = `$0A`,
 `$01` = `$32`, `$0E` = `$03`, `$0F` = `$03`; `pkg/nextzx/version.go`); `--core-version 3.03.00` changes only what `$01`/`$0E`
-read, for programs that demand a newer core. Not modelled include the UART (and its interrupts), ULA+, LoRes, Timex modes,
+read, for programs that demand a newer core. The Kempston mouse is on ports `$FADF` (wheel,
+buttons active low), `$FBDF` (X) and `$FFDF` (Y) with the `$0A` DPI and button swap
+(`pkg/nextzx/mouse.go`); the window feeds it from the host mouse over the picture, and the
+headless `--mouse-click N` holds the left button for frames N to N+4. Not modelled include the UART (and its interrupts), ULA+, LoRes, Timex modes,
 contention and the EAR input. `mzx --model next --help`
 lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the

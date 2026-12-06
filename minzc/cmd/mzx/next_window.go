@@ -4,6 +4,7 @@ package main
 
 // The --model next window: Ebitengine at 50 ticks per second, one emulated
 // frame per tick (nextLive), the TurboSound and beeper mix played through oto.
+// The host mouse over the picture drives the Kempston mouse.
 
 import (
 	"errors"
@@ -29,6 +30,7 @@ type nextGame struct {
 	player  *oto.Player
 	startup int
 	state   [2]bool // paused, turbo at the last title update
+	w, h    int     // screen size from Layout (device pixels)
 }
 
 func runNextWindow(c *nextConfig) error {
@@ -87,6 +89,17 @@ func (g *nextGame) Update() error {
 		turbo:   ebiten.IsKeyPressed(ebiten.KeyF4),
 		quit:    inpututil.IsKeyJustPressed(ebiten.KeyF10),
 	}
+	in.mouseIn, in.mouseX, in.mouseY = g.cursor()
+	for b, eb := range []ebiten.MouseButton{ebiten.MouseButtonLeft, ebiten.MouseButtonRight, ebiten.MouseButtonMiddle} {
+		if ebiten.IsMouseButtonPressed(eb) {
+			in.mouseButtons |= 1 << b
+		}
+	}
+	if _, wy := ebiten.Wheel(); wy > 0 {
+		in.mouseWheel = 1
+	} else if wy < 0 {
+		in.mouseWheel = -1
+	}
 	m := g.live.m
 	m.ReleaseKeys()
 	pressPCKeys(g.keyMap, func(row, bit int) { m.SetKey(row, bit, true) })
@@ -108,6 +121,22 @@ func (g *nextGame) Update() error {
 	return nil
 }
 
+// cursor returns the cursor position in Next pixels and whether it is over
+// the picture of a focused window (the same placement as Draw).
+func (g *nextGame) cursor() (bool, float64, float64) {
+	if !ebiten.IsFocused() || g.w == 0 {
+		return false, 0, 0
+	}
+	cx, cy := ebiten.CursorPosition()
+	k := min(float64(g.w)/nextzx.ScreenW, float64(g.h)/nextzx.ScreenH)
+	x := (float64(cx) - (float64(g.w)-k*nextzx.ScreenW)/2) / k
+	y := (float64(cy) - (float64(g.h)-k*nextzx.ScreenH)/2) / k
+	if x < 0 || y < 0 || x >= nextzx.ScreenW || y >= nextzx.ScreenH {
+		return false, 0, 0
+	}
+	return true, x, y
+}
+
 func (g *nextGame) Draw(screen *ebiten.Image) {
 	g.screen.WritePixels(g.live.m.Framebuffer())
 	sw, sh := screen.Bounds().Dx(), screen.Bounds().Dy()
@@ -122,5 +151,6 @@ func (g *nextGame) Draw(screen *ebiten.Image) {
 // the only scaling.
 func (g *nextGame) Layout(w, h int) (int, int) {
 	s := ebiten.Monitor().DeviceScaleFactor()
-	return int(float64(w) * s), int(float64(h) * s)
+	g.w, g.h = int(float64(w)*s), int(float64(h)*s)
+	return g.w, g.h
 }

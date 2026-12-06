@@ -47,7 +47,9 @@
 //   - the CTC (ctc.go): the core's four channels on ports $183B-$1B3B,
 //     timer and counter modes on the 28 MHz clock, chaining, ZC/TO
 //     interrupts (devices 3-6) with the $C5 enables;
-//   - the machine ID and core version registers (version.go).
+//   - the machine ID and core version registers (version.go);
+//   - the Kempston mouse on ports $FADF/$FBDF/$FFDF with the $0A DPI and
+//     button swap (mouse.go; MouseMove, MouseButtons, MouseWheel).
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
 // the UART (and so its interrupts), interrupting the DMA ($CC-$CE),
@@ -142,10 +144,11 @@ type Machine struct {
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
 
-	dma  dmaState    // zxnDMA (dma.go)
-	beep beeperState // port $FE EAR/MIC (sound.go)
-	im2  im2State    // hardware IM2 devices and interrupt status (im2.go)
-	ctc  ctcState    // CTC channels (ctc.go)
+	dma   dmaState    // zxnDMA (dma.go)
+	beep  beeperState // port $FE EAR/MIC (sound.go)
+	im2   im2State    // hardware IM2 devices and interrupt status (im2.go)
+	ctc   ctcState    // CTC channels (ctc.go)
+	mouse mouseState  // Kempston mouse (mouse.go)
 
 	coreVer [2]byte     // NextRegs $01 and $0E (version.go)
 	unm     *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
@@ -177,6 +180,7 @@ func New() *Machine {
 		m.Regs[r] = 0xFF
 	}
 	m.Regs[0x85], m.Regs[0x89] = 0x8F, 0x8F
+	m.Regs[0x0A] = 0x01 // mouse DPI 01 (nr_0a_mouse_dpi initial value)
 	m.Regs[0x6E] = 0x6C
 	m.Regs[0x6F] = 0x0C
 	m.clip = [4][4]byte{{0, 255, 0, 191}, {0, 255, 0, 191}, {0, 255, 0, 191}, {0, 159, 0, 255}}
@@ -659,6 +663,8 @@ func (m *Machine) in(a uint16) byte {
 		return m.dmaRead(a)
 	case a&0xF8FF == 0x183B: // CTC (ctc.go)
 		return m.ctcRead(ctcChannel(a))
+	case isMousePort(a): // Kempston mouse (mouse.go)
+		return m.mouseRead(byte(a >> 8 & 0xF))
 	case a&0x00FF == 0xFE:
 		// The key matrix: address bits 8-15 select half-rows (active low),
 		// bits 0-4 are the keys (0 = pressed). Bits 5-7 read as 1: EAR input
