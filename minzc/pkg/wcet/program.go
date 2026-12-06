@@ -102,9 +102,7 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 		if err != nil {
 			// Refused when reached, like any unmodelled encoding.
 			in = Instr{Kind: Unsupported, Target: -1, Next: line.Address + len(line.Bytes)}
-		} else if exact, ok := exactTiming(in, line.Bytes, nextExt); ok {
-			in = exact
-		} else {
+		} else if !supportedEncoding(line.Bytes) {
 			in.Kind = Unsupported
 		}
 		p.Nodes[line.Address] = &Node{PC: line.Address, Bytes: line.Bytes, Text: text, Instr: in, Owner: f}

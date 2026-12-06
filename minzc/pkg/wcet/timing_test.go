@@ -64,8 +64,7 @@ func TestExactTimingMatchesEmulator(t *testing.T) {
 		if err != nil {
 			continue // unknown to the shared table: Build refuses the program
 		}
-		in, ok := exactTiming(in, code[:length], false)
-		if !ok {
+		if !supportedEncoding(code[:length]) {
 			continue
 		}
 		for state := 0; state < 2; state++ {

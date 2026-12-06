@@ -27,11 +27,11 @@ final bytes say what runs.
    header of the `.a80`; without the flag the output is unchanged.
 2. **One decoder.** `wcet.Decode` turns listing bytes into control-flow kind,
    targets and taken/not-taken T-states. The variant scorer uses it too, with
-   identical results, so the two cannot disagree about control flow. The
-   report applies exact corrections on top (`wcet/exact.go`) for entries of
-   the shared table that differ from the emulator; a test checks every opcode
-   of every prefix against the emulator. The table itself is not changed here
-   because code generation depends on it.
+   identical results, so the two cannot disagree about control flow. Its
+   T-states come from the shared table (`pkg/z80timing`), which tests check
+   against the emulator for every opcode of every prefix (an earlier version
+   corrected wrong table entries in `wcet/exact.go`; the table was fixed
+   instead and `exact.go` now only lists the encodings the report refuses).
 3. **Soundness rule.** A number is reported only if it is proved:
    `min <= T(call) <= max` for every execution, measured from the function's
    first instruction to its `RET`, with no interrupts, no contention and no
