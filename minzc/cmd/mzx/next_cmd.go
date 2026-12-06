@@ -1,10 +1,12 @@
 package main
 
-// --model next: headless ZX Spectrum Next subset (pkg/nextzx). Shared by the
-// graphical and the headless build; there is no window for this model yet.
+// --model next: ZX Spectrum Next subset (pkg/nextzx). Shared by the graphical
+// and the headless build; the window (next_window.go) exists only in the
+// graphical build, the per-tick logic it runs is in next_live.go.
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -36,13 +38,45 @@ type multiFlag []string
 func (f *multiFlag) String() string     { return strings.Join(*f, ",") }
 func (f *multiFlag) Set(v string) error { *f = append(*f, v); return nil }
 
-const nextUsage = `mzx --model next: headless ZX Spectrum Next subset
+const nextUsage = `mzx --model next: ZX Spectrum Next subset, headless or in a window
 
+Window or headless:
+  The run is headless when any of --frames, --screenshot, --dump-frames, --every,
+  --from, --wav, --psg, --until-halt, --profile, --profile-tag-port, --profile-fbcrc,
+  --snap, --snap-dir, --peek, --stats or --headless is given; otherwise the graphical
+  mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
+  --headless              run headless (50 frames unless --frames says otherwise)
+  --window                open the window even with --frames N, which then quits after
+                          N frames (counted from the last restart); any other headless
+                          flag is an error with --window, and so is --window in mzx-headless
+  --scale N               initial window size: N x 320x256 (default 3); the window is
+                          resizable and keeps the aspect with nearest-neighbour scaling
+  --no-audio              window without sound (otherwise the TurboSound mix plays live)
+  Window keys: F1 pause/resume, F6 one frame while paused, F5 restart (reloads every
+  file through the same loader), F4 held: turbo (8 frames per tick, sound dropped),
+  F10 quit (or close the window). The PC keyboard drives the Spectrum key matrix as
+  in the other models: letters, digits, Enter, Space, left Shift = CAPS SHIFT, right
+  Shift / Ctrl = SYMBOL SHIFT, arrows = CAPS SHIFT+5-8, Backspace = DELETE, US
+  punctuation through SYMBOL SHIFT. The title shows frame, CPU speed and PAUSED/TURBO.
+
+Loading (both modes):
   --nex FILE              load a .nex (Layer 2 / ULA loading screens, file handle option) and start it
-  --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE)
-  --load FILE@ADDR        load a binary through the current MMU (repeatable)
-  --load-page FILE@PAGE   load into consecutive 8 KB pages from PAGE (repeatable)
+  --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE);
+                          ADDR is hex, with or without $ or 0x: code.bin@8000 = code.bin@$8000
+  --load FILE@ADDR        load a binary through the current MMU (repeatable); ADDR is hex
+  --load-page FILE@PAGE   load into consecutive 8 KB pages from PAGE (repeatable; PAGE is
+                          decimal, or hex with $ or 0x)
   --rom FILE              16 KB ROM for slots 0-1 (default: none, reads $FF)
+  --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
+  --video NAME            video timing: vga50 (default, 128K geometry 228x311),
+                          vga50-48k (224x312), pentagon (224x320), vga60 (228x264),
+                          vga60-48k (224x264), hdmi50 (core 2.x HDMI, 216x312);
+                          the window always runs 50 frames per second
+  --sd DIR                serve esxDOS file calls (RST $08) from DIR, read-only
+  --sd-write              allow the esxDOS calls to create and write files in DIR
+  --sd-rate N             charge N bytes/second for esxDOS reads/writes (default 0 = unlimited)
+
+Headless outputs:
   --frames N              frames to run (50 Hz; default 50)
   --screenshot FILE.png   save the last frame
   --dump-frames DIR       save frames as PNG (see --every, --from)
@@ -53,14 +87,7 @@ const nextUsage = `mzx --model next: headless ZX Spectrum Next subset
   --stats                 print frame count, CPU speed, Layer 2 state, last PC
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
-  --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
-  --video NAME            video timing: vga50 (default, 128K geometry 228x311),
-                          vga50-48k (224x312), pentagon (224x320), vga60 (228x264),
-                          vga60-48k (224x264), hdmi50 (core 2.x HDMI, 216x312)
-  --sd DIR                serve esxDOS file calls (RST $08) from DIR, read-only
-  --sd-write              allow the esxDOS calls to create and write files in DIR
-  --sd-rate N             charge N bytes/second for esxDOS reads/writes (default 0 = unlimited)
 
 Per-frame profile:
   --profile FILE.jsonl    write one JSON line per frame and a max/mean summary to stderr:
@@ -92,118 +119,260 @@ priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen,
 esxDOS file traps, .nex loading as the official loader does it (28 MHz,
-register reset), TurboSound Next (3 x AY at 1.75 MHz). Not modelled: zxnDMA,
-contention, hardware IM2, ULANext/ULA+/LoRes/Timex modes, NextZXOS beyond
+register reset), TurboSound Next (3 x AY at 1.75 MHz), the zxnDMA, the key
+matrix on port $FE reads. Not modelled: the beeper and EAR/MIC, contention, hardware IM2, ULANext/ULA+/LoRes/Timex modes, NextZXOS beyond
 the file calls, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
 
-func runNext(args []string) {
+// nextConfig is a parsed --model next command line.
+type nextConfig struct {
+	fs                        *flag.FlagSet
+	set                       map[string]bool // flags given explicitly
+	nex, runF, rom, video, sd string
+	loads, pageLoads, peeks   multiFlag
+	sdWrite                   bool
+	sdRate                    float64
+	speed                     int
+	frames, every, from, snap int
+	shot, dump, wav, psg      string
+	stats, untilHalt          bool
+	profile, tagPort, fbcrc   string
+	snapDir                   string
+	window, headless, noAudio bool
+	scale                     int
+}
+
+// nextHeadlessFlags are the flags that ask for a headless run: their output
+// or check only exists there. --frames is among them unless --window is given.
+var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
+	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "headless"}
+
+func parseNextArgs(args []string) *nextConfig {
+	c := &nextConfig{}
 	fs := flag.NewFlagSet("mzx-next", flag.ExitOnError)
+	c.fs = fs
 	fs.Usage = func() { fmt.Fprint(os.Stderr, nextUsage) }
 	fs.String("model", "next", "")
-	nex := fs.String("nex", "", "")
-	runF := fs.String("run", "", "")
-	var loads, pageLoads multiFlag
-	fs.Var(&loads, "load", "")
-	fs.Var(&pageLoads, "load-page", "")
-	rom := fs.String("rom", "", "")
-	frames := fs.Int("frames", 50, "")
-	shot := fs.String("screenshot", "", "")
-	dump := fs.String("dump-frames", "", "")
-	every := fs.Int("every", 1, "")
-	from := fs.Int("from", 0, "")
-	wav := fs.String("wav", "", "")
-	psg := fs.String("psg", "", "")
-	stats := fs.Bool("stats", false, "")
-	untilHalt := fs.Bool("until-halt", false, "")
-	speed := fs.Int("speed", 0, "")
-	var peeks multiFlag
-	fs.Var(&peeks, "peek", "")
-	video := fs.String("video", nextzx.DefaultTiming, "")
-	sd := fs.String("sd", "", "")
-	sdWrite := fs.Bool("sd-write", false, "")
-	sdRate := fs.Float64("sd-rate", 0, "")
-	profile := fs.String("profile", "", "")
-	tagPort := fs.String("profile-tag-port", "", "")
-	fbcrc := fs.String("profile-fbcrc", "ula", "")
-	snap := fs.Int("snap", -1, "")
-	snapDir := fs.String("snap-dir", "", "")
+	fs.StringVar(&c.nex, "nex", "", "")
+	fs.StringVar(&c.runF, "run", "", "")
+	fs.Var(&c.loads, "load", "")
+	fs.Var(&c.pageLoads, "load-page", "")
+	fs.StringVar(&c.rom, "rom", "", "")
+	fs.IntVar(&c.frames, "frames", 50, "")
+	fs.StringVar(&c.shot, "screenshot", "", "")
+	fs.StringVar(&c.dump, "dump-frames", "", "")
+	fs.IntVar(&c.every, "every", 1, "")
+	fs.IntVar(&c.from, "from", 0, "")
+	fs.StringVar(&c.wav, "wav", "", "")
+	fs.StringVar(&c.psg, "psg", "", "")
+	fs.BoolVar(&c.stats, "stats", false, "")
+	fs.BoolVar(&c.untilHalt, "until-halt", false, "")
+	fs.IntVar(&c.speed, "speed", 0, "")
+	fs.Var(&c.peeks, "peek", "")
+	fs.StringVar(&c.video, "video", nextzx.DefaultTiming, "")
+	fs.StringVar(&c.sd, "sd", "", "")
+	fs.BoolVar(&c.sdWrite, "sd-write", false, "")
+	fs.Float64Var(&c.sdRate, "sd-rate", 0, "")
+	fs.StringVar(&c.profile, "profile", "", "")
+	fs.StringVar(&c.tagPort, "profile-tag-port", "", "")
+	fs.StringVar(&c.fbcrc, "profile-fbcrc", "ula", "")
+	fs.IntVar(&c.snap, "snap", -1, "")
+	fs.StringVar(&c.snapDir, "snap-dir", "", "")
+	fs.BoolVar(&c.window, "window", false, "")
+	fs.BoolVar(&c.headless, "headless", false, "")
+	fs.BoolVar(&c.noAudio, "no-audio", false, "")
+	fs.IntVar(&c.scale, "scale", 3, "")
 	fs.Parse(args)
+	c.set = map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { c.set[f.Name] = true })
+	return c
+}
 
-	m := nextzx.New()
-	defer m.Close()
-	if err := m.SetTiming(*video); err != nil {
-		log.Fatal(err)
-	}
-	if *sd != "" {
-		if err := m.AttachSD(*sd, *sdWrite); err != nil {
-			log.Fatal(err)
+// wantsWindow applies the selection rule (see nextUsage). It returns an
+// error for contradictory requests.
+func (c *nextConfig) wantsWindow(windowBuild bool) (bool, error) {
+	if c.window {
+		var bad []string
+		for _, f := range nextHeadlessFlags {
+			if c.set[f] && f != "frames" {
+				bad = append(bad, "--"+f)
+			}
 		}
-		m.SetSDRate(*sdRate)
-	} else if *sdWrite || *sdRate != 0 {
-		log.Fatal("--sd-write and --sd-rate need --sd DIR")
+		if len(bad) > 0 {
+			return false, fmt.Errorf("--window cannot be combined with %s", strings.Join(bad, ", "))
+		}
+		if !windowBuild {
+			return false, fmt.Errorf("--window: this is the headless build of mzx (built with -tags mzx_headless); use the graphical mzx for a window")
+		}
+		if c.scale < 1 {
+			return false, fmt.Errorf("--scale %d: want 1 or more", c.scale)
+		}
+		return true, nil
 	}
-	if *rom != "" {
-		b, err := os.ReadFile(*rom)
+	if !windowBuild {
+		return false, nil
+	}
+	for _, f := range nextHeadlessFlags {
+		if c.set[f] {
+			return false, nil
+		}
+	}
+	if c.scale < 1 {
+		return false, fmt.Errorf("--scale %d: want 1 or more", c.scale)
+	}
+	return true, nil
+}
+
+// errNoProgram: neither --nex nor --run was given.
+var errNoProgram = errors.New("no program: give --nex FILE or --run FILE@ADDR")
+
+// splitNextArg splits FILE@NUMBER. A number with $, 0x or # is hex; a bare
+// number is read in bareBase: 16 for addresses (as --run and --load of the
+// other models read them), 10 for page numbers.
+func splitNextArg(s string, bareBase int) (string, int, error) {
+	i := strings.LastIndex(s, "@")
+	if i < 0 {
+		return "", 0, fmt.Errorf("%q: want FILE@NUMBER", s)
+	}
+	v := s[i+1:]
+	base := bareBase
+	if strings.HasPrefix(v, "$") || strings.HasPrefix(v, "0x") || strings.HasPrefix(v, "#") {
+		v = strings.TrimLeft(strings.TrimPrefix(v, "0x"), "$#")
+		base = 16
+	}
+	n, err := strconv.ParseInt(v, base, 32)
+	if err != nil {
+		return "", 0, fmt.Errorf("%q: %v", s, err)
+	}
+	if bareBase == 16 && (n < 0 || n > 0xFFFF) {
+		return "", 0, fmt.Errorf("%q: address $%X is outside $0000-$FFFF (a bare address is hex)", s, n)
+	}
+	return s[:i], int(n), nil
+}
+
+// newNextMachine builds and loads the machine a command line describes,
+// reading every file from disk. The headless run, the window and its
+// restart all start from it, so they run the same frames.
+func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
+	m := nextzx.New()
+	fail := func(err error) (*nextzx.Machine, error) {
+		m.Close()
+		return nil, err
+	}
+	if err := m.SetTiming(c.video); err != nil {
+		return fail(err)
+	}
+	if c.sd != "" {
+		if err := m.AttachSD(c.sd, c.sdWrite); err != nil {
+			return fail(err)
+		}
+		m.SetSDRate(c.sdRate)
+	} else if c.sdWrite || c.sdRate != 0 {
+		return fail(errors.New("--sd-write and --sd-rate need --sd DIR"))
+	}
+	if c.rom != "" {
+		b, err := os.ReadFile(c.rom)
 		if err != nil {
-			log.Fatal(err)
+			return fail(err)
 		}
 		m.LoadROM(b)
 	}
-	split := func(s string) (string, int) {
-		i := strings.LastIndex(s, "@")
-		if i < 0 {
-			log.Fatalf("%q: want FILE@NUMBER", s)
-		}
-		v := s[i+1:]
-		base := 10
-		if strings.HasPrefix(v, "$") || strings.HasPrefix(v, "0x") || strings.HasPrefix(v, "#") {
-			v = strings.TrimLeft(strings.TrimPrefix(v, "0x"), "$#")
-			base = 16
-		}
-		n, err := strconv.ParseInt(v, base, 32)
+	for _, l := range c.pageLoads {
+		f, p, err := splitNextArg(l, 10)
 		if err != nil {
-			log.Fatalf("%q: %v", s, err)
+			return fail(err)
 		}
-		return s[:i], int(n)
-	}
-	read := func(f string) []byte {
 		b, err := os.ReadFile(f)
 		if err != nil {
-			log.Fatal(err)
+			return fail(err)
 		}
-		return b
-	}
-	for _, l := range pageLoads {
-		f, p := split(l)
-		b := read(f)
 		if p+(len(b)+nextzx.PageSize-1)/nextzx.PageSize > nextzx.NumPages {
-			log.Fatalf("%s does not fit from page %d", f, p)
+			return fail(fmt.Errorf("%s does not fit from page %d", f, p))
 		}
 		m.LoadPages(p, b)
 	}
-	for _, l := range loads {
-		f, a := split(l)
-		m.Load(uint16(a), read(f))
+	for _, l := range c.loads {
+		f, a, err := splitNextArg(l, 16)
+		if err != nil {
+			return fail(err)
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return fail(err)
+		}
+		m.Load(uint16(a), b)
 	}
 	switch {
-	case *nex != "":
-		if err := m.LoadNEX(read(*nex)); err != nil {
-			log.Fatal(err)
+	case c.nex != "":
+		b, err := os.ReadFile(c.nex)
+		if err != nil {
+			return fail(err)
 		}
-	case *runF != "":
-		f, a := split(*runF)
-		m.Load(uint16(a), read(f))
+		if err := m.LoadNEX(b); err != nil {
+			return fail(err)
+		}
+	case c.runF != "":
+		f, a, err := splitNextArg(c.runF, 16)
+		if err != nil {
+			return fail(err)
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return fail(err)
+		}
+		m.Load(uint16(a), b)
 		m.CPU.SetPC(uint16(a))
 		m.CPU.SetSP(0xBFFE)
 		m.CPU.IFF1, m.CPU.IFF2 = 0, 0
 	default:
-		fs.Usage()
+		return fail(errNoProgram)
+	}
+	m.SetNextReg(0x07, byte(c.speed&3))
+	return m, nil
+}
+
+func runNext(args []string) {
+	c := parseNextArgs(args)
+	window, err := c.wantsWindow(nextWindowBuild)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if window {
+		if err := runNextWindow(c); err != nil {
+			if errors.Is(err, errNoProgram) {
+				c.fs.Usage()
+				os.Exit(2)
+			}
+			log.Fatal(err)
+		}
+		return
+	}
+	runNextHeadless(c)
+}
+
+// runNextHeadless is the run without a window: the outputs the flags ask for.
+func runNextHeadless(c *nextConfig) {
+	m, err := newNextMachine(c)
+	if err == errNoProgram {
+		c.fs.Usage()
 		os.Exit(2)
 	}
-	m.SetNextReg(0x07, byte(*speed&3))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer m.Close()
+	split := func(s string) (string, int) {
+		f, n, err := splitNextArg(s, 10)
+		if err != nil {
+			log.Fatal(err)
+		}
+		return f, n
+	}
+	frames, shot, dump, every, from := &c.frames, &c.shot, &c.dump, &c.every, &c.from
+	wav, psg, stats, untilHalt, peeks := &c.wav, &c.psg, &c.stats, &c.untilHalt, c.peeks
+	profile, tagPort, fbcrc, snap, snapDir := &c.profile, &c.tagPort, &c.fbcrc, &c.snap, &c.snapDir
 	if *untilHalt {
 		t, ok := m.RunUntilHalt(*frames)
 		fmt.Printf("T-states %d (%s), speed x%d, %.3f ms\n", t, map[bool]string{true: "halted", false: "frame limit"}[ok],

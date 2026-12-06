@@ -59,3 +59,30 @@ func TestRunNextSD(t *testing.T) {
 		t.Fatalf("output: %s", out)
 	}
 }
+
+// A bare address after @ is hex, as for the other models; a bare page
+// number is decimal; an address that does not fit 16 bits is an error.
+func TestSplitNextArgBases(t *testing.T) {
+	for _, c := range []struct {
+		arg  string
+		base int
+		want int
+		bad  bool
+	}{
+		{"a.bin@8000", 16, 0x8000, false},
+		{"a.bin@$8000", 16, 0x8000, false},
+		{"a.bin@0x8000", 16, 0x8000, false},
+		{"a.bin@32768", 16, 0, true},
+		{"a.bin@16", 10, 16, false},
+		{"a.bin@$10", 10, 16, false},
+		{"a.bin", 16, 0, true},
+	} {
+		f, n, err := splitNextArg(c.arg, c.base)
+		if (err != nil) != c.bad {
+			t.Fatalf("%s: err = %v", c.arg, err)
+		}
+		if !c.bad && (f != "a.bin" || n != c.want) {
+			t.Fatalf("%s: got %s, %#x", c.arg, f, n)
+		}
+	}
+}

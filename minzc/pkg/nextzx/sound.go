@@ -7,14 +7,18 @@ import (
 )
 
 // sound renders one frame (SampleRate/50 samples) of the three AY chips,
-// mixed, into the machine's audio buffer. PSG capture, when enabled on a
+// mixed, into the frame buffers that FrameAudio returns, and appends them to
+// the accumulated audio when KeepAudio is on. PSG capture, when enabled on a
 // chip, records the frame's register writes.
 func (m *Machine) sound() {
 	n := SampleRate / 50
-	l := make([]float64, n)
-	r := make([]float64, n)
-	tl := make([]float64, n)
-	tr := make([]float64, n)
+	if len(m.frameL) != n {
+		m.frameL, m.frameR = make([]float64, n), make([]float64, n)
+		m.chipL, m.chipR = make([]float64, n), make([]float64, n)
+	}
+	l, r, tl, tr := m.frameL, m.frameR, m.chipL, m.chipR
+	clear(l)
+	clear(r)
 	for _, ay := range m.AY {
 		ay.PSGEndFrame()
 		ay.RenderSamples(tl, tr, n)
@@ -27,6 +31,33 @@ func (m *Machine) sound() {
 		m.audioL = append(m.audioL, l...)
 		m.audioR = append(m.audioR, r...)
 	}
+}
+
+// FrameAudio returns the mixed stereo samples of the last frame run
+// (SampleRate/50 each, nil before the first frame). The slices are reused by
+// the next frame; this is how a live player drains the audio without
+// KeepAudio accumulating it.
+func (m *Machine) FrameAudio() (l, r []float64) { return m.frameL, m.frameR }
+
+// AppendPCM16 appends the mixed samples l, r as interleaved 16-bit
+// little-endian stereo PCM, each sample multiplied by k and clamped to the
+// int16 range. WriteWAV and live playback both convert through it.
+func AppendPCM16(dst []byte, l, r []float64, k float64) []byte {
+	for i := range l {
+		dst = binary.LittleEndian.AppendUint16(dst, uint16(pcm16(l[i]*k)))
+		dst = binary.LittleEndian.AppendUint16(dst, uint16(pcm16(r[i]*k)))
+	}
+	return dst
+}
+
+func pcm16(v float64) int16 {
+	switch {
+	case v >= 32767:
+		return 32767
+	case v <= -32768:
+		return -32768
+	}
+	return int16(v)
 }
 
 // KeepAudio makes the machine accumulate all rendered audio for WriteWAV.
@@ -67,11 +98,7 @@ func (m *Machine) WriteWAV(w io.Writer, gain float64) error {
 	if _, err := w.Write(hdr); err != nil {
 		return err
 	}
-	buf := make([]byte, n*4)
-	for i := 0; i < n; i++ {
-		binary.LittleEndian.PutUint16(buf[i*4:], uint16(int16(m.audioL[i]*k)))
-		binary.LittleEndian.PutUint16(buf[i*4+2:], uint16(int16(m.audioR[i]*k)))
-	}
+	buf := AppendPCM16(make([]byte, 0, n*4), m.audioL, m.audioR, k)
 	_, err := w.Write(buf)
 	return err
 }
