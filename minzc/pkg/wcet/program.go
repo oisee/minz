@@ -42,13 +42,15 @@ type Program struct {
 	// opcodeOwner maps every opcode byte (prefixes included) and every byte
 	// of a control-transfer instruction to the instruction's address.
 	timingBytes map[int]int
+	// nextExt selects Z80N decoding (ED-prefixed extensions).
+	nextExt bool
 }
 
 // Build decodes an assembled listing. source is the exact text given to the
 // assembler (its line numbers are the listing's), r the assembler result,
 // origin the address of the image's first byte, nextExt the Z80N switch.
 func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program, error) {
-	p := &Program{Origin: origin, Binary: r.Binary, Nodes: map[int]*Node{}, Symbols: r.Symbols, entries: map[int]*Func{}, labels: map[int]string{}, timingBytes: map[int]int{}}
+	p := &Program{Origin: origin, Binary: r.Binary, Nodes: map[int]*Node{}, Symbols: r.Symbols, entries: map[int]*Func{}, labels: map[int]string{}, timingBytes: map[int]int{}, nextExt: nextExt}
 	owners := map[int]*Func{}
 	var owner *Func
 	runtime := false
