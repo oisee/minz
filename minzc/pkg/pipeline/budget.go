@@ -29,8 +29,11 @@ type SliceChoice struct {
 // budgetedFuncs returns the functions of hm with a budget, in source order.
 func budgetedFuncs(hm *hir.Module) []*hir.Func {
 	var out []*hir.Func
+	if hm == nil {
+		return nil
+	}
 	for _, f := range hm.Funcs {
-		if f.Budget != nil {
+		if f != nil && f.Budget != nil {
 			out = append(out, f)
 		}
 	}

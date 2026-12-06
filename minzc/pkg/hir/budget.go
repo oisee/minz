@@ -20,8 +20,11 @@ func (b *Budget) Pos() string { return fmt.Sprintf("%s:%d", b.File, b.Line) }
 
 // HasBudgets reports whether any function of m carries @budget or @slices.
 func HasBudgets(m *Module) bool {
+	if m == nil {
+		return false
+	}
 	for _, f := range m.Funcs {
-		if f.Budget != nil {
+		if f != nil && f.Budget != nil {
 			return true
 		}
 	}
