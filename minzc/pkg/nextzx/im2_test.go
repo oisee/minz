@@ -262,3 +262,28 @@ func TestTrackUnmodelled(t *testing.T) {
 		}
 	}
 }
+
+// The profiler counts a hardware IM2 acknowledge as handler time and the
+// ULA's vector as the frame interrupt (int_late). The program: IM 2 with
+// I = $A0, EI, HALT, JR back; the ULA handler ($8200 via $A076) is
+// LD HL,$9001; INC (HL); EI; RETI = 10 + 11 + 4 + 14 T.
+func TestProfileHWIM2(t *testing.T) {
+	m := New()
+	im2Program(m, 0)
+	m.Load(0x8013, []byte{0xFB, 0x76, 0x18, 0xFD}) // go: EI; HALT; JR $-1
+	m.SetNextReg(0xC0, 0x61)
+	m.SetProfiler(&Profiler{})
+	// Frame 0 starts in IM 0, so the ULA (the core's exception device) also
+	// pulses; the pulse ends before IM 2 and EI and counts as lost, while
+	// the held hardware request is taken after EI.
+	for i := 0; i < 3; i++ {
+		m.RunFrame()
+		p := m.prof.Last
+		if p.TISR != 19+10+11+4+14 || p.IntLate < 0 || p.IntLost != map[bool]int{true: 1}[i == 0] {
+			t.Fatalf("frame %d: %+v, want t_isr %d with int_late set", i, p, 19+10+11+4+14)
+		}
+	}
+	if n := m.Peek(0x9001); n != 3 {
+		t.Fatalf("%d frame interrupts, want 3", n)
+	}
+}
