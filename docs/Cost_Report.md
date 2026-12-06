@@ -47,10 +47,25 @@ peephole, branch relaxation and trampolines), with:
   graph, `min` the shortest. Both arms of every branch are possible unless
   proved otherwise, so `max` can include paths that never run.
 - **Loops.** A loop is costed as `back edges x iteration + exit path`. Trip
-  counts come only from compiler proofs: constant-bound counted loops whose
-  body cannot leave early or change the counter, the same loops after their
-  test moved to the bottom, and DJNZ loops entered with a constant counter. A
-  loop that can leave early is bounded by its full trip count for `max` and
+  counts come only from proofs:
+  - compiler proofs: constant-bound counted loops whose body cannot leave
+    early or change the counter (direct calls of functions without captures
+    are allowed in the body: they cannot write the counter), the same loops
+    after their test moved to the bottom, and DJNZ loops entered with a
+    constant counter;
+  - **counter loops**, proved on the image alone: every back edge is a
+    `DJNZ` to the loop header, or a `JR NZ`/`JP NZ` to it whose only
+    predecessor is a `DEC r` directly before it, and each such latch falls
+    through out of the loop; no other instruction of the loop writes `r`
+    (register effects come from the disassembled bytes; a `CALL`, `RST`,
+    block instruction, indirect jump or any instruction with unknown effects
+    refuses); and on every path into the header the last write of `r` is the
+    same `LD r,n` or `LD rr,nn`, whose operand no absolute store patches.
+    The loop then runs at most `n` times (256 for 0), exactly `n` when the
+    latches are its only exits. The compiler's inline divide and 16-bit
+    multiply loops and hand-written assembly of this shape are covered.
+
+  A loop that can leave early is bounded by its full trip count for `max` and
   may leave in its first iteration for `min`.
 - **Calls.** `CALL nn` adds 17 T plus the callee's range; `CALL cc` adds that
   when taken and 10 T when not. A `JP` (or fall-through) into another
@@ -69,7 +84,7 @@ peephole, branch relaxation and trampolines), with:
 
 | Reason | Meaning |
 |---|---|
-| `loop at .L: trip count not proved` | no proof of the loop's trip count (data-dependent condition, early exit depending on the loop variable, call in the body, ...) |
+| `loop at .L: trip count not proved` | no proof of the loop's trip count (data-dependent condition, early exit depending on the loop variable, indirect call or callback in the body, ...) |
 | `call F: no bound` | a callee has no maximum (its own entry lists why) |
 | `helper F: no bound` | a runtime helper has no maximum |
 | `call to $NNNN: not a function of the image` | call to ROM, the OS or another address outside the compiled functions |
@@ -138,11 +153,15 @@ peephole, branch relaxation and trampolines), with:
 
 - `pkg/wcet` unit tests cover every rule on synthetic assembly and compare
   with the emulator where a function runs.
+- `TestSeqWritesMatchesEmulator` checks the register writes the counter-loop
+  proof relies on against the emulator, for every fall-through opcode of
+  every prefix in random machine states.
 - `TestExactTimingMatchesEmulator` checks the timing of every opcode of every
   prefix against the emulator, including both arms of conditional
   instructions.
 - `TestByteMultiplyHelperExhaustive` runs the multiply helper on all 65536
   inputs.
 - `TestCostReportEmulatorOracle` (`pkg/pipeline`) compiles Nanz and C
-  functions in speed and size modes, runs every function with many inputs on
+  functions (including 8- and 16-bit divide, modulo and multiply, signed and
+  unsigned, with operand edge values) in speed and size modes, runs every function with many inputs on
   the emulator and fails if any measured call lies outside its bounds.
