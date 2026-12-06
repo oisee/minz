@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	// nextLiveGain scales the mixed TurboSound output (FrameAudio, each chip
+	// nextLiveGain scales the mixed TurboSound and beeper output (FrameAudio, each chip
 	// already divided by three) to 16-bit PCM. The --wav file instead
 	// normalises the whole run to its peak, which a live player cannot know.
 	nextLiveGain = 32767.0

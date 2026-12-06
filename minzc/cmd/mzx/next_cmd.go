@@ -43,15 +43,15 @@ const nextUsage = `mzx --model next: ZX Spectrum Next subset, headless or in a w
 Window or headless:
   The run is headless when any of --frames, --screenshot, --dump-frames, --every,
   --from, --wav, --psg, --until-halt, --profile, --profile-tag-port, --profile-fbcrc,
-  --snap, --snap-dir, --peek, --stats or --headless is given; otherwise the graphical
-  mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
+  --snap, --snap-dir, --peek, --stats, --trace-unmodelled or --headless is given;
+  otherwise the graphical mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
   --headless              run headless (50 frames unless --frames says otherwise)
   --window                open the window even with --frames N, which then quits after
                           N frames (counted from the last restart); any other headless
                           flag is an error with --window, and so is --window in mzx-headless
   --scale N               initial window size: N x 320x256 (default 3); the window is
                           resizable and keeps the aspect with nearest-neighbour scaling
-  --no-audio              window without sound (otherwise the TurboSound mix plays live)
+  --no-audio              window without sound (otherwise the TurboSound and beeper mix plays live)
   Window keys: F1 pause/resume, F6 one frame while paused, F5 restart (reloads every
   file through the same loader), F4 held: turbo (8 frames per tick, sound dropped),
   F10 quit (or close the window). The PC keyboard drives the Spectrum key matrix as
@@ -82,9 +82,12 @@ Headless outputs:
   --dump-frames DIR       save frames as PNG (see --every, --from)
   --every K               with --dump-frames: every K-th frame (default 1)
   --from N                with --dump-frames: first frame to save (default 0)
-  --wav FILE.wav          write the mixed TurboSound output (44.1 kHz stereo)
+  --wav FILE.wav          write the mixed TurboSound and beeper output (44.1 kHz stereo)
   --psg PREFIX            write PREFIX_chipN.psg for each AY that was written
   --stats                 print frame count, CPU speed, Layer 2 state, last PC
+  --trace-unmodelled      after the run, list the NextRegs and ports the program used that
+                          the model ignores (writes, reads, first frame), nonzero CTC/UART/DMA
+                          interrupt enables, and whether hw IM2, ULANext and the beeper were used
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
@@ -111,17 +114,19 @@ Per-frame profile:
   --snap-dir DIR          snapshot directory (default snap_N)
 
 Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, frame and line
-interrupts, per-scanline rendering (row resolution), copper (cycle timing,
+interrupts (pulse or hardware IM2 mode with vectors, daisy chain and the
+status registers $C8-$CA), per-scanline rendering (row resolution), copper (cycle timing,
 line offset), Layer 2 (256x192x8, 320x256x8, 640x256x4 left pixels) with
 scroll, clip and the $123B memory mapping, sprites (128, 4/8-bit patterns,
 attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
 priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
-stencil, global transparency and fallback colour, all palettes, ULA screen,
-esxDOS file traps, .nex loading as the official loader does it (28 MHz,
-register reset), TurboSound Next (3 x AY at 1.75 MHz), the zxnDMA, the key
-matrix on port $FE reads. Not modelled: the beeper and EAR/MIC, contention, hardware IM2, ULANext/ULA+/LoRes/Timex modes, NextZXOS beyond
-the file calls, sub-row raster effects. Checked against the Next
+stencil, global transparency and fallback colour, all palettes, ULA screen
+and ULANext, esxDOS file traps, .nex loading as the official loader does it
+(28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
+(port $FE EAR/MIC writes), the zxnDMA, the key matrix on port $FE reads.
+Not modelled: the EAR input, contention, CTC/UART (and their interrupts),
+ULA+/LoRes/Timex modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
@@ -137,7 +142,7 @@ type nextConfig struct {
 	speed                     int
 	frames, every, from, snap int
 	shot, dump, wav, psg      string
-	stats, untilHalt          bool
+	stats, untilHalt, unmod   bool
 	profile, tagPort, fbcrc   string
 	snapDir                   string
 	window, headless, noAudio bool
@@ -147,7 +152,7 @@ type nextConfig struct {
 // nextHeadlessFlags are the flags that ask for a headless run: their output
 // or check only exists there. --frames is among them unless --window is given.
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
-	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "headless"}
+	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -169,6 +174,7 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.psg, "psg", "", "")
 	fs.BoolVar(&c.stats, "stats", false, "")
 	fs.BoolVar(&c.untilHalt, "until-halt", false, "")
+	fs.BoolVar(&c.unmod, "trace-unmodelled", false, "")
 	fs.IntVar(&c.speed, "speed", 0, "")
 	fs.Var(&c.peeks, "peek", "")
 	fs.StringVar(&c.video, "video", nextzx.DefaultTiming, "")
@@ -363,6 +369,9 @@ func runNextHeadless(c *nextConfig) {
 		log.Fatal(err)
 	}
 	defer m.Close()
+	if c.unmod {
+		m.TrackUnmodelled(true)
+	}
 	split := func(s string) (string, int) {
 		f, n, err := splitNextArg(s, 10)
 		if err != nil {
@@ -502,6 +511,7 @@ func runNextHeadless(c *nextConfig) {
 		fmt.Printf("frames %d speed x%d layer2 %v mode %d bank %d PC %04X halted %v\n", m.Frames(), m.Speed(),
 			m.Layer2Enabled(), m.Layer2Mode(), m.Regs[0x12], m.CPU.PC(), m.CPU.Halted)
 	}
+	m.WriteUnmodelled(os.Stdout)
 }
 
 func savePNG(path string, rgba []byte) {

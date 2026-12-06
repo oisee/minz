@@ -284,10 +284,18 @@ DI:HALT             # Trigger on dead CPU (DI + HALT)
 
 ### ZX Spectrum Next (`--model next`, headless)
 
-`--model next` runs the headless Next subset in `pkg/nextzx`; `mzx --model next --help`
+`--model next` runs the Next subset in `pkg/nextzx` (the header of `machine.go` lists what
+is modelled and what is not). The ULA screen supports the classic attribute layout and
+ULANext (NextReg `$43` bit 0, format `$42`); sound is TurboSound (3 AY) plus the beeper
+(port `$FE` bits 4 EAR and 3 MIC on write, placed at the T-state of each change, levels from
+the core's `audio_mixer.vhd`). Interrupts: the frame and line interrupts as pulses, or in
+hardware IM2 mode (NextReg `$C0` bit 0) as held, vectored requests on the core's device
+daisy chain (line > CTC > ULA, cleared by RETI), with the status registers `$C8`-`$CA` and
+`$20`. Not modelled include CTC and UART (and their interrupts), ULA+, LoRes, Timex modes,
+contention and the EAR input. `mzx --model next --help`
 lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
-`--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile and the
-snapshot dump:
+`--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
+snapshot dump and the unmodelled-access trace:
 
 | Flag | Description |
 |------|-------------|
@@ -296,6 +304,7 @@ snapshot dump:
 | `--profile-fbcrc ula\|render` | `ula` (default): CRC of the 6912 bytes of ULA bitmap + attributes of bank 5, or bank 7 when port `$7FFD` bit 3 selects the shadow screen. `render`: CRC of the rendered 320x256 RGBA frame |
 | `--snap N` | After frame N (counted from 0), dump RAM, NextRegs and CPU registers to a directory |
 | `--snap-dir DIR` | Snapshot directory (default `snap_N`) |
+| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), nonzero CTC/UART/DMA interrupt enables, and whether hardware IM2, ULANext and the beeper were used: a quick first look at why a program written for the real machine misbehaves |
 
 Profile line (all T-states are CPU T-states at the frame's speed):
 
