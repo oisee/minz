@@ -3,7 +3,7 @@
 package main
 
 // The --model next window: Ebitengine at 50 ticks per second, one emulated
-// frame per tick (nextLive), the TurboSound mix played through oto.
+// frame per tick (nextLive), the TurboSound and beeper mix played through oto.
 
 import (
 	"errors"

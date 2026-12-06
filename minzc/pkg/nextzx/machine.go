@@ -15,7 +15,8 @@
 //   - the copper ($60-$64, four start modes, WAIT/MOVE at 28 MHz cycle
 //     timing through the NextReg write path, the line offset $64);
 //   - the ULA screen and border through the ULA palette, with its clip window
-//     and hardware scroll ($26/$27);
+//     and hardware scroll ($26/$27), and the ULANext attribute mode ($43
+//     bit 0, format $42; video.go ulaNextIndex);
 //   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp shown as the
 //     left pixel of each pair) with palette offset, scroll ($16/$17/$71),
 //     clip window, the palette priority bit and the port $123B memory
@@ -30,7 +31,9 @@
 //   - layer order ($15: the six orders and the two blend modes with the $68
 //     blend source), stencil mode, global transparency $14, fallback colour
 //     $4A, all eight palettes ($40-$44);
-//   - TurboSound Next (three AY chips through port $FFFD);
+//   - TurboSound Next (three AY chips through port $FFFD) and the beeper
+//     (port $FE bits 4 EAR and 3 MIC on write, mixed at the T-state of each
+//     change; sound.go);
 //   - the Spectrum key matrix on port $FE reads (SetKey; bits 5-7 read 1);
 //   - esxDOS file calls through RST $08 against a host directory
 //     (esxdos.go), with a modelled transfer rate;
@@ -40,9 +43,9 @@
 //   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
 //     continuous and burst modes with the prescaler, bus hold timing.
 //
-// Not modelled: the beeper and EAR/MIC (port $FE bits 3-4 on write, bit 6
-// on read), ULA contention, hardware IM2 and the interrupt
-// status registers, CTC and UART, ULANext, ULA+, LoRes and Timex modes,
+// Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
+// hardware IM2 and the interrupt status registers, CTC and UART, ULA+,
+// LoRes and Timex modes,
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
 // flash attributes, raster effects inside a row, reading sprite attributes
@@ -133,7 +136,8 @@ type Machine struct {
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
 
-	dma dmaState // zxnDMA (dma.go)
+	dma  dmaState    // zxnDMA (dma.go)
+	beep beeperState // port $FE EAR/MIC (sound.go)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -150,6 +154,7 @@ func New() *Machine {
 	m.Regs[0x12] = 8
 	m.Regs[0x13] = 11
 	m.Regs[0x14] = transparent
+	m.Regs[0x42] = 0x07        // ULANext format (nextreg.txt $42: soft reset 0x07)
 	m.Regs[0x4A] = transparent // fallback colour (nextreg.txt: soft reset 0xe3)
 	m.Regs[0x4B] = transparent
 	m.Regs[0x4C] = 0x0F
@@ -366,6 +371,11 @@ func (m *Machine) SetNextReg(r, v byte) {
 		m.lineIntRearm()
 	case r == 0x07:
 		v &= 3
+	case r == 0x08:
+		m.beep.spkOff = v&0x10 == 0 // internal speaker enable (beeper exclusive mode, sound.go)
+		if v&0x80 != 0 {
+			m.p7ffd &^= 0x20 // nextreg.txt $08 bit 7: unlock port $7FFD
+		}
 	case r == 0x69:
 		if v&0x80 != 0 {
 			m.l2Port |= 2
@@ -373,10 +383,6 @@ func (m *Machine) SetNextReg(r, v byte) {
 			m.l2Port &^= 2
 		}
 		m.p7ffd = m.p7ffd&^8 | v>>3&8 // zxnext.vhd: nr_69_we sets port_7ffd_reg(3)
-	case r == 0x08:
-		if v&0x80 != 0 {
-			m.p7ffd &^= 0x20 // nextreg.txt $08 bit 7: unlock port $7FFD
-		}
 	}
 	m.Regs[r] = v
 }
@@ -437,11 +443,12 @@ func (m *Machine) RunFrame() {
 		m.step()
 	}
 	m.finishFrame()
-	c.Tstates -= m.frameT
-	m.intEnd -= m.frameT
+	ft := m.frameT
+	c.Tstates -= ft
+	m.intEnd -= ft
 	// a speed or timing change takes effect at the next frame
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
-	m.sound()
+	m.sound(ft)
 	m.frames++
 }
 
@@ -638,6 +645,7 @@ func (m *Machine) out(a uint16, v byte) {
 		m.dmaWrite(a, v)
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
+		m.beeperWrite(v) // bits 4 (EAR) and 3 (MIC): sound.go
 	case a&0x8003 == 0x0001 && a&0xF000 != 0x1000 && a&0xF7 != 0xF1:
 		m.out7FFD(v)
 	case a&0xC002 == 0xC000: // $FFFD (ports.txt; AY clock 1.75 MHz per zxnext_top_issue5.vhd)

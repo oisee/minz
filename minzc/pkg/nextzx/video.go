@@ -5,6 +5,8 @@ package nextzx
 // is rendered when the raster reaches it (see raster.go), with the registers,
 // palettes and memory as they are at that moment.
 
+import "math/bits"
+
 // pix is one layer's pixel: a 9-bit colour (bit 15: Layer 2 priority), and
 // whether it is opaque.
 type pix struct {
@@ -98,7 +100,8 @@ type ulaPix struct {
 // coordinates, never to the border (zxula.vhd o_ula_clipped); NextReg $68
 // bit 7 disables the ULA output (zxnext.vhd: ula_transparent includes
 // ula_en, ula_mix_transparent does not). The border takes the paper entry
-// 16 + border colour (nextreg.txt $40).
+// 16 + border colour (nextreg.txt $40); in ULANext mode 128 + border colour
+// (see ulaNextIndex).
 func (m *Machine) ulaPixel(x, y int) ulaPix {
 	pal := &m.palette[0]
 	if m.Regs[0x43]&2 != 0 {
@@ -107,8 +110,17 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 	sx, sy := x-32, y-32
 	var idx byte
 	var u ulaPix
+	next := m.Regs[0x43]&1 != 0 // ULANext (nextreg.txt $43 bit 0)
+	bgnd := false               // the colour is the fallback colour $4A (zxula.vhd ula_select_bgnd)
 	if sx < 0 || sx >= 256 || sy < 0 || sy >= 192 {
 		idx = 16 + m.border
+		if next {
+			// zxula.vhd "ULAnext", border branch: paper base 128 + the border
+			// colour (attr bits 5-3, which hold it in the border); format
+			// $FF takes the fallback colour instead.
+			idx = 128 + m.border
+			bgnd = m.Regs[0x42] == 0xFF
+		}
 		u.border = true
 	} else {
 		x1, x2, y1, y2 := m.clipBox(2)
@@ -135,19 +147,45 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 		addr := (sy&0xC0)<<5 | (sy&7)<<8 | (sy&0x38)<<2 | sx>>3
 		bit := scr[addr]>>(7-uint(sx&7))&1 != 0
 		at := scr[0x1800+(sy>>3)*32+sx>>3]
-		ink, paper := at&7, 16+(at>>3)&7
-		if at&0x40 != 0 {
-			ink, paper = ink+8, paper+8
-		}
-		idx = paper
-		if bit {
-			idx = ink
+		if next {
+			idx, bgnd = ulaNextIndex(at, m.Regs[0x42], bit)
+		} else {
+			ink, paper := at&7, 16+(at>>3)&7
+			if at&0x40 != 0 {
+				ink, paper = ink+8, paper+8
+			}
+			idx = paper
+			if bit {
+				idx = ink
+			}
 		}
 	}
-	u.c = pal[idx] & 0x1FF
+	if bgnd {
+		u.c = rgb8to9(m.Regs[0x4A]) // zxnext.vhd: ula_rgb_1 <= fallback_rgb_1 when ula_select_bgnd_1
+	} else {
+		u.c = pal[idx] & 0x1FF
+	}
 	u.mixOK = byte(u.c>>1) != m.Regs[0x14]
 	u.ok = u.mixOK && m.Regs[0x68]&0x80 == 0
 	return u
+}
+
+// ulaNextIndex is the ULA palette index of a screen pixel in ULANext mode
+// (NextReg $43 bit 0) for attribute at, format $42 and the pixel bit, after
+// zxula.vhd ("Standard ULA, ULAnext, ULA+" process) and nextreg.txt $42: ink
+// is at AND format at base 0; paper is the attribute bits above the format
+// at base 128, for the formats 1, 3, 7, 15, 31, 63 and 127 only; for $FF and
+// any other format the paper is the fallback colour $4A (bgnd). There is no
+// bright and no flash (pixel_en ignores attr bit 7 with i_ulanext_en).
+func ulaNextIndex(at, format byte, ink bool) (idx byte, bgnd bool) {
+	if ink {
+		return at & format, false
+	}
+	switch format {
+	case 0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F, 0x7F:
+		return 0x80 | at>>bits.OnesCount8(format), false
+	}
+	return 0, true
 }
 
 // l2Row fills out with Layer 2 for window row y (official core layer2.vhd).

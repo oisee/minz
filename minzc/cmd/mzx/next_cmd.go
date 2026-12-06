@@ -51,7 +51,7 @@ Window or headless:
                           flag is an error with --window, and so is --window in mzx-headless
   --scale N               initial window size: N x 320x256 (default 3); the window is
                           resizable and keeps the aspect with nearest-neighbour scaling
-  --no-audio              window without sound (otherwise the TurboSound mix plays live)
+  --no-audio              window without sound (otherwise the TurboSound and beeper mix plays live)
   Window keys: F1 pause/resume, F6 one frame while paused, F5 restart (reloads every
   file through the same loader), F4 held: turbo (8 frames per tick, sound dropped),
   F10 quit (or close the window). The PC keyboard drives the Spectrum key matrix as
@@ -82,7 +82,7 @@ Headless outputs:
   --dump-frames DIR       save frames as PNG (see --every, --from)
   --every K               with --dump-frames: every K-th frame (default 1)
   --from N                with --dump-frames: first frame to save (default 0)
-  --wav FILE.wav          write the mixed TurboSound output (44.1 kHz stereo)
+  --wav FILE.wav          write the mixed TurboSound and beeper output (44.1 kHz stereo)
   --psg PREFIX            write PREFIX_chipN.psg for each AY that was written
   --stats                 print frame count, CPU speed, Layer 2 state, last PC
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
@@ -117,11 +117,12 @@ scroll, clip and the $123B memory mapping, sprites (128, 4/8-bit patterns,
 attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
 priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
-stencil, global transparency and fallback colour, all palettes, ULA screen,
-esxDOS file traps, .nex loading as the official loader does it (28 MHz,
-register reset), TurboSound Next (3 x AY at 1.75 MHz), the zxnDMA, the key
-matrix on port $FE reads. Not modelled: the beeper and EAR/MIC, contention, hardware IM2, ULANext/ULA+/LoRes/Timex modes, NextZXOS beyond
-the file calls, sub-row raster effects. Checked against the Next
+stencil, global transparency and fallback colour, all palettes, ULA screen
+and ULANext, esxDOS file traps, .nex loading as the official loader does it
+(28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
+(port $FE EAR/MIC writes), the zxnDMA, the key matrix on port $FE reads.
+Not modelled: the EAR input, contention, hardware IM2, ULA+/LoRes/Timex
+modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `

@@ -214,7 +214,7 @@ func (m *Machine) runFrameProfiled() {
 	c.Tstates -= frameT
 	m.intEnd -= frameT
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
-	m.sound()
+	m.sound(frameT)
 	m.frames++
 
 	f.TISR, f.THalt = p.cur.isr, p.cur.halt

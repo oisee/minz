@@ -284,7 +284,12 @@ DI:HALT             # Trigger on dead CPU (DI + HALT)
 
 ### ZX Spectrum Next (`--model next`, headless)
 
-`--model next` runs the headless Next subset in `pkg/nextzx`; `mzx --model next --help`
+`--model next` runs the Next subset in `pkg/nextzx` (the header of `machine.go` lists what
+is modelled and what is not). The ULA screen supports the classic attribute layout and
+ULANext (NextReg `$43` bit 0, format `$42`); sound is TurboSound (3 AY) plus the beeper
+(port `$FE` bits 4 EAR and 3 MIC on write, placed at the T-state of each change, levels from
+the core's `audio_mixer.vhd`). Not modelled include ULA+, LoRes, Timex modes, contention and
+the EAR input. `mzx --model next --help`
 lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile and the
 snapshot dump:
