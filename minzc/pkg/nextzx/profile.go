@@ -164,13 +164,13 @@ func (m *Machine) runFrameProfiled() {
 		}
 	}
 	for c.Tstates < frameT {
-		pending, lineDone := m.intPending, m.lineIntDone
+		pending, lineDone, pulses := m.intPending, m.lineIntDone, m.im2.pulses
 		m.catchUp(c.Tstates / m.frameSpd)
-		if m.lineIntDone && !lineDone { // the line interrupt was raised
+		if m.lineIntDone && !lineDone || m.im2.pulses != pulses { // the line interrupt or a CTC was raised
 			if pending && m.intPending {
 				f.IntLost++
 			}
-			p.pulseULA = false
+			p.pulseULA = m.im2.pulses != pulses && m.im2.pulseDev == im2ULA
 		}
 		if m.intPending || m.im2Waiting() {
 			t0, pulse := c.Tstates, m.intPending

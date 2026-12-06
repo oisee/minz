@@ -57,7 +57,11 @@ Window or headless:
   F10 quit (or close the window). The PC keyboard drives the Spectrum key matrix as
   in the other models: letters, digits, Enter, Space, left Shift = CAPS SHIFT, right
   Shift / Ctrl = SYMBOL SHIFT, arrows = CAPS SHIFT+5-8, Backspace = DELETE, US
-  punctuation through SYMBOL SHIFT. The title shows frame, CPU speed and PAUSED/TURBO.
+  punctuation through SYMBOL SHIFT. Arrows, Backspace (DELETE), Esc (EDIT), Tab (EXTEND),
+  Caps Lock and unshifted ; , . are the Next's extra keys: they also read in NextRegs
+  $B0/$B1, and NextReg $68 bit 4 removes their matrix combination as on the machine. The host mouse over the picture is the Kempston
+  mouse (one count per Next pixel, left/right/middle buttons, wheel). The title shows
+  frame, CPU speed and PAUSED/TURBO.
 
 Loading (both modes):
   --nex FILE              load a .nex (Layer 2 / ULA loading screens, file handle option) and start it
@@ -68,6 +72,8 @@ Loading (both modes):
                           decimal, or hex with $ or 0x)
   --rom FILE              16 KB ROM for slots 0-1 (default: none, reads $FF)
   --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
+  --core-version V        what NextRegs $01/$0E read, MAJOR.MINOR.SUB (default 3.02.03, the
+                          core the model follows); only the version check sees it
   --video NAME            video timing: vga50 (default, 128K geometry 228x311),
                           vga50-48k (224x312), pentagon (224x320), vga60 (228x264),
                           vga60-48k (224x264), hdmi50 (core 2.x HDMI, 216x312);
@@ -86,11 +92,14 @@ Headless outputs:
   --psg PREFIX            write PREFIX_chipN.psg for each AY that was written
   --stats                 print frame count, CPU speed, Layer 2 state, last PC
   --trace-unmodelled      after the run, list the NextRegs and ports the program used that
-                          the model ignores (writes, reads, first frame), nonzero CTC/UART/DMA
-                          interrupt enables, and whether hw IM2, ULANext and the beeper were used
+                          the model ignores (writes, reads, first frame), nonzero UART/DMA
+                          interrupt enables, whether hw IM2, ULANext and the beeper were used,
+                          and the CTC channels' ZC/TO counts
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
+  --mouse-click N         hold the Kempston mouse's left button during frames N to N+4
+                          (repeatable; frames counted from 0)
 
 Per-frame profile:
   --profile FILE.jsonl    write one JSON line per frame and a max/mean summary to stderr:
@@ -124,19 +133,25 @@ text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen
 and ULANext, esxDOS file traps, .nex loading as the official loader does it
 (28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
-(port $FE EAR/MIC writes), the zxnDMA, the key matrix on port $FE reads.
-Not modelled: the EAR input, contention, CTC/UART (and their interrupts),
+(port $FE EAR/MIC writes), the zxnDMA, the CTC (4 channels, timer/counter,
+chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
+port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
 ULA+/LoRes/Timex modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
+
+// nextClickFrames is how long --mouse-click holds the button (100 ms).
+const nextClickFrames = 5
 
 // nextConfig is a parsed --model next command line.
 type nextConfig struct {
 	fs                        *flag.FlagSet
 	set                       map[string]bool // flags given explicitly
 	nex, runF, rom, video, sd string
+	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
+	clicks                    multiFlag
 	sdWrite                   bool
 	sdRate                    float64
 	speed                     int
@@ -152,7 +167,7 @@ type nextConfig struct {
 // nextHeadlessFlags are the flags that ask for a headless run: their output
 // or check only exists there. --frames is among them unless --window is given.
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
-	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless"}
+	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -177,7 +192,9 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.BoolVar(&c.unmod, "trace-unmodelled", false, "")
 	fs.IntVar(&c.speed, "speed", 0, "")
 	fs.Var(&c.peeks, "peek", "")
+	fs.Var(&c.clicks, "mouse-click", "")
 	fs.StringVar(&c.video, "video", nextzx.DefaultTiming, "")
+	fs.StringVar(&c.coreVersion, "core-version", "", "")
 	fs.StringVar(&c.sd, "sd", "", "")
 	fs.BoolVar(&c.sdWrite, "sd-write", false, "")
 	fs.Float64Var(&c.sdRate, "sd-rate", 0, "")
@@ -269,6 +286,11 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 	}
 	if err := m.SetTiming(c.video); err != nil {
 		return fail(err)
+	}
+	if c.coreVersion != "" {
+		if err := m.SetCoreVersion(c.coreVersion); err != nil {
+			return fail(err)
+		}
 	}
 	if c.sd != "" {
 		if err := m.AttachSD(c.sd, c.sdWrite); err != nil {
@@ -435,8 +457,25 @@ func runNextHeadless(c *nextConfig) {
 	if *snap >= *frames {
 		log.Fatalf("--snap %d: only %d frames are run (--frames)", *snap, *frames)
 	}
+	var clicks []int
+	for _, s := range c.clicks {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			log.Fatalf("--mouse-click %q: want a frame number", s)
+		}
+		clicks = append(clicks, n)
+	}
 	var line []byte
 	for i := 0; i < *frames; i++ {
+		if len(clicks) > 0 {
+			var b byte
+			for _, n := range clicks {
+				if i >= n && i < n+nextClickFrames {
+					b = 1
+				}
+			}
+			m.MouseButtons(b)
+		}
 		m.RunFrame()
 		if prof != nil {
 			line = append(prof.Last.AppendJSON(line[:0]), '\n')

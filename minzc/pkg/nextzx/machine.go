@@ -36,17 +36,24 @@
 //   - TurboSound Next (three AY chips through port $FFFD) and the beeper
 //     (port $FE bits 4 EAR and 3 MIC on write, mixed at the T-state of each
 //     change; sound.go);
-//   - the Spectrum key matrix on port $FE reads (SetKey; bits 5-7 read 1);
+//   - the Spectrum key matrix on port $FE reads (SetKey; bits 5-7 read 1)
+//     and the Next's extra keys in $B0/$B1 and the matrix (extkeys.go);
 //   - esxDOS file calls through RST $08 against a host directory
 //     (esxdos.go), with a modelled transfer rate;
 //   - .nex loading as the official loader does it, with Layer 2 / ULA /
 //     tilemap loading screens, V1.3 screens and copper block, and the file
 //     handle option (nex.go);
 //   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
-//     continuous and burst modes with the prescaler, bus hold timing.
+//     continuous and burst modes with the prescaler, bus hold timing;
+//   - the CTC (ctc.go): the core's four channels on ports $183B-$1B3B,
+//     timer and counter modes on the 28 MHz clock, chaining, ZC/TO
+//     interrupts (devices 3-6) with the $C5 enables;
+//   - the machine ID and core version registers (version.go);
+//   - the Kempston mouse on ports $FADF/$FBDF/$FFDF with the $0A DPI and
+//     button swap (mouse.go; MouseMove, MouseButtons, MouseWheel).
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
-// CTC and UART (and so their interrupts), interrupting the DMA ($CC-$CE),
+// the UART (and so its interrupts), interrupting the DMA ($CC-$CE),
 // the NMI and stackless NMI, ULA+, LoRes and Timex modes,
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
@@ -138,10 +145,16 @@ type Machine struct {
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
 
-	dma  dmaState    // zxnDMA (dma.go)
-	beep beeperState // port $FE EAR/MIC (sound.go)
-	im2  im2State    // hardware IM2 devices and interrupt status (im2.go)
-	unm  *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
+	dma     dmaState    // zxnDMA (dma.go)
+	beep    beeperState // port $FE EAR/MIC (sound.go)
+	im2     im2State    // hardware IM2 devices and interrupt status (im2.go)
+	ctc     ctcState    // CTC channels (ctc.go)
+	mouse   mouseState  // Kempston mouse (mouse.go)
+	extKeys uint16      // pressed extra keys, $B1:$B0 (extkeys.go)
+	extRows [8]byte     // their matrix entries per row (1 = pressed)
+
+	coreVer [2]byte     // NextRegs $01 and $0E (version.go)
+	unm     *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -163,6 +176,14 @@ func New() *Machine {
 	m.Regs[0x4B] = transparent
 	m.Regs[0x4C] = 0x0F
 	m.Regs[0xC4] = 0x81 // INT EN 0 soft reset: ULA interrupt enabled
+	// Port decoding enables $82-$89: all 1 after reset (zxnext.vhd
+	// nr_82..nr_89 initial values; $85/$89 bit 7 is the reset type, 1).
+	// The model decodes every port regardless; this is the read-back.
+	for r := 0x82; r <= 0x89; r++ {
+		m.Regs[r] = 0xFF
+	}
+	m.Regs[0x85], m.Regs[0x89] = 0x8F, 0x8F
+	m.Regs[0x0A] = 0x01 // mouse DPI 01 (nr_0a_mouse_dpi initial value)
 	m.Regs[0x6E] = 0x6C
 	m.Regs[0x6F] = 0x0C
 	m.clip = [4][4]byte{{0, 255, 0, 191}, {0, 255, 0, 191}, {0, 255, 0, 191}, {0, 159, 0, 255}}
@@ -184,6 +205,8 @@ func New() *Machine {
 	m.CPU.Reset()
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	m.im2.lastAck = -1
+	m.ctc.reset()
+	m.coreVer = [2]byte{CoreVersion, CoreSubVersion}
 	return m
 }
 
@@ -381,6 +404,8 @@ func (m *Machine) SetNextReg(r, v byte) {
 		m.im2Mode(v)
 	case r == 0x20:
 		m.im2Unq(v)
+	case r == 0xC5:
+		m.ctcIntEn(v)
 	case r >= 0xC8 && r <= 0xCA:
 		m.im2ClearStatus(r, v)
 	case r == 0x07:
@@ -618,10 +643,18 @@ func (m *Machine) in(a uint16) byte {
 				return byte(l >> 8)
 			}
 			return byte(l)
+		case 0xB0, 0xB1: // extended keys (extkeys.go)
+			return byte(m.extKeys >> (8 * (m.sel & 1)))
 		case 0x07: // bits 5-4: current speed, 1-0: programmed speed
 			return m.Regs[0x07]&3<<4 | m.Regs[0x07]&3
 		case 0x08: // bit 7 reads as "port $7FFD is not locked"
 			return m.Regs[0x08]&0x7F | (^m.p7ffd<<2)&0x80
+		}
+		if v, ok := m.versionRead(m.sel); ok { // machine ID and core version (version.go)
+			return v
+		}
+		if m.sel == 0xC5 { // CTC interrupt enables (ctc.go)
+			return m.ctcIntEnRead()
 		}
 		if v, ok := m.im2Read(m.sel); ok { // interrupt control and status (im2.go)
 			return v
@@ -633,13 +666,17 @@ func (m *Machine) in(a uint16) byte {
 		return m.spriteStatus()
 	case isDMAPort(a):
 		return m.dmaRead(a)
+	case a&0xF8FF == 0x183B: // CTC (ctc.go)
+		return m.ctcRead(ctcChannel(a))
+	case isMousePort(a): // Kempston mouse (mouse.go)
+		return m.mouseRead(byte(a >> 8 & 0xF))
 	case a&0x00FF == 0xFE:
 		// The key matrix: address bits 8-15 select half-rows (active low),
 		// bits 0-4 are the keys (0 = pressed). Bits 5-7 read as 1: EAR input
 		// is not modelled (UNVERIFIED: the level an unconnected EAR reads on
 		// a Next), so with no key down the port reads $FF as before the
 		// matrix existed. Only the low byte $FE is decoded, as for writes.
-		return m.keys.Read(byte(a>>8)) | 0xE0
+		return m.keyRead(byte(a>>8)) | 0xE0
 	case a&0xC002 == 0xC000: // $FFFD: register of the selected AY
 		return m.AY[m.ayCur].ReadRegister(m.ayRegs[m.ayCur])
 	}
@@ -672,6 +709,8 @@ func (m *Machine) out(a uint16, v byte) {
 		m.spritePatWrite(v)
 	case isDMAPort(a):
 		m.dmaWrite(a, v)
+	case a&0xF8FF == 0x183B: // CTC (ctc.go)
+		m.ctcWrite(ctcChannel(a), v)
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
 		m.beeperWrite(v) // bits 4 (EAR) and 3 (MIC): sound.go
