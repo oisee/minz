@@ -130,6 +130,8 @@ const cpmRuntimeEntry = `ORG 0x100
 __cpm_entry:
     LD (__cpm_saved_sp), SP
     LD SP, __cpm_stack_top
+    ; a stack switch, not SP as a data pointer (mza --check-sp-data):
+    ; @sp stack
     CALL main
     LD SP, (__cpm_saved_sp)
     RET
