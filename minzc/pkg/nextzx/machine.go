@@ -36,7 +36,8 @@
 //   - TurboSound Next (three AY chips through port $FFFD) and the beeper
 //     (port $FE bits 4 EAR and 3 MIC on write, mixed at the T-state of each
 //     change; sound.go);
-//   - the Spectrum key matrix on port $FE reads (SetKey; bits 5-7 read 1);
+//   - the Spectrum key matrix on port $FE reads (SetKey; bits 5-7 read 1)
+//     and the Next's extra keys in $B0/$B1 and the matrix (extkeys.go);
 //   - esxDOS file calls through RST $08 against a host directory
 //     (esxdos.go), with a modelled transfer rate;
 //   - .nex loading as the official loader does it, with Layer 2 / ULA /
@@ -144,11 +145,13 @@ type Machine struct {
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
 
-	dma   dmaState    // zxnDMA (dma.go)
-	beep  beeperState // port $FE EAR/MIC (sound.go)
-	im2   im2State    // hardware IM2 devices and interrupt status (im2.go)
-	ctc   ctcState    // CTC channels (ctc.go)
-	mouse mouseState  // Kempston mouse (mouse.go)
+	dma     dmaState    // zxnDMA (dma.go)
+	beep    beeperState // port $FE EAR/MIC (sound.go)
+	im2     im2State    // hardware IM2 devices and interrupt status (im2.go)
+	ctc     ctcState    // CTC channels (ctc.go)
+	mouse   mouseState  // Kempston mouse (mouse.go)
+	extKeys uint16      // pressed extra keys, $B1:$B0 (extkeys.go)
+	extRows [8]byte     // their matrix entries per row (1 = pressed)
 
 	coreVer [2]byte     // NextRegs $01 and $0E (version.go)
 	unm     *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
@@ -640,6 +643,8 @@ func (m *Machine) in(a uint16) byte {
 				return byte(l >> 8)
 			}
 			return byte(l)
+		case 0xB0, 0xB1: // extended keys (extkeys.go)
+			return byte(m.extKeys >> (8 * (m.sel & 1)))
 		case 0x07: // bits 5-4: current speed, 1-0: programmed speed
 			return m.Regs[0x07]&3<<4 | m.Regs[0x07]&3
 		case 0x08: // bit 7 reads as "port $7FFD is not locked"
@@ -671,7 +676,7 @@ func (m *Machine) in(a uint16) byte {
 		// is not modelled (UNVERIFIED: the level an unconnected EAR reads on
 		// a Next), so with no key down the port reads $FF as before the
 		// matrix existed. Only the low byte $FE is decoded, as for writes.
-		return m.keys.Read(byte(a>>8)) | 0xE0
+		return m.keyRead(byte(a>>8)) | 0xE0
 	case a&0xC002 == 0xC000: // $FFFD: register of the selected AY
 		return m.AY[m.ayCur].ReadRegister(m.ayRegs[m.ayCur])
 	}

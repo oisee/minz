@@ -299,7 +299,11 @@ the `$C5` enables, read-back of the down counter (`pkg/nextzx/ctc.go`). The iden
 read, for programs that demand a newer core. The Kempston mouse is on ports `$FADF` (wheel,
 buttons active low), `$FBDF` (X) and `$FFDF` (Y) with the `$0A` DPI and button swap
 (`pkg/nextzx/mouse.go`); the window feeds it from the host mouse over the picture, and the
-headless `--mouse-click N` holds the left button for frames N to N+4. Not modelled include the UART (and its interrupts), ULA+, LoRes, Timex modes,
+headless `--mouse-click N` holds the left button for frames N to N+4. The Next keyboard's extra keys
+(cursor keys, DELETE, EDIT, EXTEND, CAPS LOCK, `;` `,` `.` ...) read in NextRegs `$B0`/`$B1`
+and enter their CAPS/SYMBOL SHIFT combination in the matrix unless NextReg `$68` bit 4 is set
+(`Machine.SetExtendedKeys`, `pkg/nextzx/extkeys.go`); in the window the arrows, Backspace, Esc,
+Tab, Caps Lock and unshifted `;` `,` `.` drive them. Not modelled include the UART (and its interrupts), ULA+, LoRes, Timex modes,
 contention and the EAR input. `mzx --model next --help`
 lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the

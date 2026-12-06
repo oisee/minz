@@ -42,7 +42,7 @@ func runNextWindow(c *nextConfig) error {
 	g := &nextGame{
 		live:   live,
 		screen: ebiten.NewImage(nextzx.ScreenW, nextzx.ScreenH),
-		keyMap: buildKeyMap(),
+		keyMap: nextKeyMap(),
 	}
 	if live.audio != nil {
 		ctx, ready, err := oto.NewContext(&oto.NewContextOptions{
@@ -103,6 +103,7 @@ func (g *nextGame) Update() error {
 	m := g.live.m
 	m.ReleaseKeys()
 	pressPCKeys(g.keyMap, func(row, bit int) { m.SetKey(row, bit, true) })
+	m.SetExtendedKeys(nextExtendedKeys())
 	more, err := g.live.tick(in)
 	if err != nil {
 		log.Printf("restart: %v", err)

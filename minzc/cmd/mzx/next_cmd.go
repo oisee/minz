@@ -57,7 +57,9 @@ Window or headless:
   F10 quit (or close the window). The PC keyboard drives the Spectrum key matrix as
   in the other models: letters, digits, Enter, Space, left Shift = CAPS SHIFT, right
   Shift / Ctrl = SYMBOL SHIFT, arrows = CAPS SHIFT+5-8, Backspace = DELETE, US
-  punctuation through SYMBOL SHIFT. The host mouse over the picture is the Kempston
+  punctuation through SYMBOL SHIFT. Arrows, Backspace (DELETE), Esc (EDIT), Tab (EXTEND),
+  Caps Lock and unshifted ; , . are the Next's extra keys: they also read in NextRegs
+  $B0/$B1, and NextReg $68 bit 4 removes their matrix combination as on the machine. The host mouse over the picture is the Kempston
   mouse (one count per Next pixel, left/right/middle buttons, wheel). The title shows
   frame, CPU speed and PAUSED/TURBO.
 
