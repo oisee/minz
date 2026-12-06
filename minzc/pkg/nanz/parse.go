@@ -1013,7 +1013,7 @@ func (p *parser) parseModule() (*hir.Module, error) {
 			// @extern fun ...  or  @extern(0xNNNN) fun ...
 			p.l.next()
 			attr := p.l.peek()
-			if attr.kind == tokIdent && attr.val == "budget" {
+			if attr.kind == tokIdent && (attr.val == "budget" || attr.val == "slices") {
 				f, cursor, err := p.parseBudgetedFun()
 				if err != nil {
 					return nil, err

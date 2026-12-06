@@ -8,12 +8,14 @@ import (
 	"github.com/minz/minzc/pkg/mir2"
 )
 
-// maxBudget caps N in @budget(N); larger budgets are not
+// maxBudget caps N in @budget(N) and @slices(N); larger budgets are not
 // meaningful per call and would only invite overflow.
 const maxBudget = 1 << 40
 
-// parseBudgetedFun parses `@budget(N) fun ...`; the "@" is consumed, the
-// attribute name is next. See docs/Budgets_and_Slices.md.
+// parseBudgetedFun parses `@budget(N) fun ...` or `@slices(N) fun ...`; the
+// "@" is consumed, the attribute name is next. For @slices it rewrites the
+// function (hir.SliceLoopFunc) and returns its cursor global. See
+// docs/Budgets_and_Slices.md.
 func (p *parser) parseBudgetedFun() (*hir.Func, *mir2.Global, error) {
 	attr := p.l.next()
 	pos := fmt.Sprintf("%s:%d", p.name, attr.line)
@@ -46,5 +48,19 @@ func (p *parser) parseBudgetedFun() (*hir.Func, *mir2.Global, error) {
 		return nil, nil, fmt.Errorf("%s: @%s needs a function with a body", pos, attr.val)
 	}
 	f.Budget = &hir.Budget{Limit: limit, File: p.name, Line: attr.line}
-	return f, nil, nil
+	if attr.val == "budget" {
+		return f, nil, nil
+	}
+	cursor := f.Name + "__slice_cursor"
+	for n := 2; p.globalTypes[cursor] != nil; n++ {
+		cursor = fmt.Sprintf("%s__slice_cursor%d", f.Name, n)
+	}
+	g, err := hir.SliceLoopFunc(f, cursor)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %s: %w", pos, f.Name, err)
+	}
+	p.globalTypes[cursor] = g.Ty
+	// Callers see name() -> bool.
+	p.funcSigs[f.Name] = f.RetTy
+	return f, &g, nil
 }

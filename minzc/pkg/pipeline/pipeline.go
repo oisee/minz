@@ -48,9 +48,11 @@ type Steps struct {
 
 	VariantDecisions []VariantDecision
 	VariantSearch    VariantSearchStats
-	// Budgets holds the checked @budget functions of the image by name
-	// (ADR 0058); nil without budgets.
+	// Budgets holds the checked @budget and @slices functions of the image
+	// by name (ADR 0058); nil without budgets.
 	Budgets map[string]FunctionBudget
+	// SliceSearch records the trial compiles that chose @slices counts.
+	SliceSearch SliceSearchStats
 
 	UnsignedPairComparePolicy mir2.UnsignedPairComparePolicy // resolved policy replayed by native re-codegen
 	DisableLoopRotation       bool                           // replayed by native re-codegen
@@ -283,25 +285,7 @@ func DefaultOptions() Options {
 
 // CompileHIRSteps runs the full HIR→MIR2→Z80 pipeline and returns all intermediate outputs.
 func CompileHIRSteps(hm *hir.Module, opts ...Options) (Steps, error) {
-	// Budgets (ADR 0058) are read before compilation, which may inline and
-	// remove functions of hm.
-	budgeted := budgetedFuncs(hm)
-	if len(budgeted) > 0 {
-		opt := DefaultOptions()
-		if len(opts) > 0 {
-			opt = opts[0]
-		}
-		if err := budgetTargetError(budgeted[0], opt); err != nil {
-			return Steps{}, err
-		}
-		if !budgetChecked(opt) || opt.noBudgetCheck {
-			budgeted = nil
-		}
-	}
-	s, err := compileHIRSteps(hm, opts...)
-	if err == nil && len(budgeted) > 0 && s.Assembly != "" {
-		err = checkBudgets(&s, budgeted)
-	}
+	s, err := compileBudgeted(hm, opts...)
 	if err == nil && len(opts) > 0 && opts[0].ProfileMap && s.Assembly != "" {
 		finishBlockMap(&s, opts[0])
 	}
