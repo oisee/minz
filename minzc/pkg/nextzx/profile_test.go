@@ -31,10 +31,11 @@ func TestProfileISRAndHalt(t *testing.T) {
 	m := isrMachine([]byte{0xF5, 0xF1, 0xFB, 0xC9}) // PUSH AF; POP AF; EI; RET
 	const frameT, isr = 70908, 13 + 11 + 10 + 4 + 10
 	want := []FrameProfile{
-		// frame 0: IM 1 and EI run first (12 T), the pulse (0-32 T) is taken
-		// at T 12, before the HALT, so the handler returns to the HALT (4 T)
-		// and the CPU halts to the frame end.
-		{Frame: 0, TTotal: frameT, TISR: isr, TMain: 12 + 4, THalt: frameT - isr - 16, IntLate: 12},
+		// frame 0: IM 1 and EI run first (12 T). EI holds the interrupt off
+		// for one instruction, so the HALT runs (4 T) and the pulse (0-32 T)
+		// is taken at T 16; the handler returns past the HALT to the JR
+		// (12 T), then HALT (4 T) and the CPU halts to the frame end.
+		{Frame: 0, TTotal: frameT, TISR: isr, TMain: 12 + 4 + 12 + 4, THalt: frameT - isr - 32, IntLate: 16},
 		// later frames: halted at the frame start, taken at T 0; the handler
 		// returns past the HALT to the JR (12 T), then HALT (4 T)
 		{Frame: 1, TTotal: frameT, TISR: isr, TMain: 16, THalt: frameT - isr - 16, IntLate: 0},

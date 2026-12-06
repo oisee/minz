@@ -203,7 +203,7 @@ func (m *Machine) takeInterrupt() {
 	if m.dmaBusy() { // no interrupt while the DMA holds the bus
 		return
 	}
-	if c.IFF1 != 0 {
+	if c.IFF1 != 0 && !m.afterEI {
 		m.intPending = false
 		c.Interrupt()
 	}
