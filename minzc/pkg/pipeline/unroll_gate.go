@@ -159,6 +159,7 @@ func decideUnroll(hm *hir.Module, opt Options) (Options, error) {
 	// Trials print nothing: the emitted product reports the module's
 	// diagnostics once ([HIR-SPLIT], [label-audit], Z80-VALIDATE).
 	trial.quietDiagnostics = true
+	trial.noBudgetCheck = true
 	trial.deferZ80Validation = true
 	trial.unrollUngated = true // the candidate keeps what lowering admits
 	baseOpt := trial

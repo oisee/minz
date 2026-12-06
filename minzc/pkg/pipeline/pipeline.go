@@ -48,6 +48,11 @@ type Steps struct {
 
 	VariantDecisions []VariantDecision
 	VariantSearch    VariantSearchStats
+	// Budgets holds the checked @budget and @slices functions of the image
+	// by name (ADR 0058); nil without budgets.
+	Budgets map[string]FunctionBudget
+	// SliceSearch records the trial compiles that chose @slices counts.
+	SliceSearch SliceSearchStats
 
 	UnsignedPairComparePolicy mir2.UnsignedPairComparePolicy // resolved policy replayed by native re-codegen
 	DisableLoopRotation       bool                           // replayed by native re-codegen
@@ -177,6 +182,10 @@ type Options struct {
 	// the product that is emitted reports [HIR-SPLIT] and [label-audit], and
 	// its Z80-VALIDATE report is deferred the same way (deferZ80Validation).
 	quietDiagnostics bool
+	// noBudgetCheck marks internal trial compiles (the unroll gate, the
+	// @slices search): their candidates are not products, so @budget is
+	// checked only on the compile that produces the image (ADR 0058).
+	noBudgetCheck bool
 	// disableShiftCarryPreference: the module's codegen refused the
 	// preferred homes (see compileMIRProductSteps); allocate without it.
 	disableShiftCarryPreference bool
@@ -276,7 +285,7 @@ func DefaultOptions() Options {
 
 // CompileHIRSteps runs the full HIR→MIR2→Z80 pipeline and returns all intermediate outputs.
 func CompileHIRSteps(hm *hir.Module, opts ...Options) (Steps, error) {
-	s, err := compileHIRSteps(hm, opts...)
+	s, err := compileBudgeted(hm, opts...)
 	if err == nil && len(opts) > 0 && opts[0].ProfileMap && s.Assembly != "" {
 		finishBlockMap(&s, opts[0])
 	}
