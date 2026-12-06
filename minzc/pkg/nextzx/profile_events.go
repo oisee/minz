@@ -186,12 +186,12 @@ func (w Watch) String() string {
 // Stat is min/max/sum over returned calls, with the frames of the call
 // that gave the maximum.
 type Stat struct {
-	Min         int64  `json:"min"`
-	Max         int64  `json:"max"`
-	Sum         int64  `json:"sum"`
+	Min         int64   `json:"min"`
+	Max         int64   `json:"max"`
+	Sum         int64   `json:"sum"`
 	Mean        float64 `json:"mean"` // Sum/count rounded to one decimal; 0 without calls
-	MaxFrameIn  uint64 `json:"max_frame_in"`
-	MaxFrameOut uint64 `json:"max_frame_out"`
+	MaxFrameIn  uint64  `json:"max_frame_in"`
+	MaxFrameOut uint64  `json:"max_frame_out"`
 }
 
 func (s *Stat) add(v int64, fin, fout uint64, first bool) {
