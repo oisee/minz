@@ -24,6 +24,8 @@ var (
 	optSpeed      bool
 	emitCosts     string
 	costListing   string
+	checkSPData   string
+	spDataStrict  bool
 )
 
 var rootCmd = &cobra.Command{
@@ -95,7 +97,10 @@ EXAMPLES:
   mza program.asm                     # .asm extension also accepted
   mza prog.a80 -o prog.bin --emit-costs prog.costs.json
                                       # T-state bounds per function
-                                      # (mark entries with "; @func")`,
+                                      # (mark entries with "; @func")
+  mza prog.a80 -o prog.bin --check-sp-data prog.sp.json
+                                      # SP used as a data pointer while
+                                      # interrupts may be accepted`,
 	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		inputFile := args[0]
@@ -244,6 +249,19 @@ EXAMPLES:
 			os.Exit(1)
 		}
 
+		spFailed := false
+		if checkSPData != "" {
+			failed, err := writeSPData(result, target, inputFile, checkSPData, spDataStrict, os.Stderr)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			spFailed = failed
+		} else if spDataStrict {
+			fmt.Fprintf(os.Stderr, "Error: --check-sp-data-strict needs --check-sp-data\n")
+			os.Exit(1)
+		}
+
 		// Generate symbol file if requested
 		if symbolFile != "" {
 			if err := generateSymbolFile(symbolFile, result); err != nil {
@@ -265,6 +283,9 @@ EXAMPLES:
 					fmt.Printf("    %s\n", warning)
 				}
 			}
+		}
+		if spFailed {
+			os.Exit(2)
 		}
 	},
 }
@@ -291,6 +312,10 @@ func init() {
 	// Cost report
 	rootCmd.Flags().StringVar(&emitCosts, "emit-costs", "", "write per-function T-state bounds as JSON (docs/Cost_Report.md); entries: '; @func' labels, CALL targets, program entry")
 	rootCmd.Flags().StringVar(&costListing, "cost-listing", "", "with --emit-costs: write a listing with a '; cost' line before each function")
+
+	// SP-as-data check
+	rootCmd.Flags().StringVar(&checkSPData, "check-sp-data", "", "check for SP used as a data pointer while interrupts may be accepted; write JSON (docs/SP_Data_Check.md); exit 2 on an untolerated error")
+	rootCmd.Flags().BoolVar(&spDataStrict, "check-sp-data-strict", false, "with --check-sp-data: also exit 2 on an untolerated warning")
 
 	// General options
 	rootCmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
