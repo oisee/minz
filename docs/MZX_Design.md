@@ -408,7 +408,7 @@ Summary (`--profile-summary`):
   "max_depth": 1, "error": "only when the run failed",
   "calls": [{"name": "f", "addr": 36864, "page": 20,
              "count": 4945, "abandoned": 0, "open": 1, "skipped_isr": 0, "reentered": 0,
-             "excl": {"min": 14, "max": 14, "sum": 69230, "mean": "14.0", "max_frame_in": 0, "max_frame_out": 0},
+             "excl": {"min": 14, "max": 14, "sum": 69230, "mean": 14.0, "max_frame_in": 0, "max_frame_out": 0},
              "incl": {...}, "self": {...}}],
   "marks": [{"name": "m", "addr": 32771, "count": 4946, "in_isr": 0, "first_frame": 0, "last_frame": 2}]
 }

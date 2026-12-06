@@ -189,7 +189,7 @@ type Stat struct {
 	Min         int64  `json:"min"`
 	Max         int64  `json:"max"`
 	Sum         int64  `json:"sum"`
-	Mean        string `json:"mean"` // Sum/count, one decimal; "" without calls
+	Mean        float64 `json:"mean"` // Sum/count rounded to one decimal; 0 without calls
 	MaxFrameIn  uint64 `json:"max_frame_in"`
 	MaxFrameOut uint64 `json:"max_frame_out"`
 }
@@ -417,7 +417,7 @@ func (p *Profiler) Summary() EventSummary {
 		st := d.st
 		for _, x := range []*Stat{&st.Excl, &st.Incl, &st.Self} {
 			if st.Count > 0 {
-				x.Mean = strconv.FormatFloat(float64(x.Sum)/float64(st.Count), 'f', 1, 64)
+				x.Mean = math.Round(float64(x.Sum)/float64(st.Count)*10) / 10
 			}
 		}
 		s.Calls = append(s.Calls, st)
@@ -454,7 +454,7 @@ func (s *EventSummary) WriteText(w io.Writer) error {
 				n string
 				s Stat
 			}{{"excl", c.Excl}, {"incl", c.Incl}, {"self", c.Self}} {
-				fmt.Fprintf(&b, "    %-4s min %8d  mean %10s  max %8d (frames %d-%d)\n", r.n, r.s.Min, r.s.Mean, r.s.Max, r.s.MaxFrameIn, r.s.MaxFrameOut)
+				fmt.Fprintf(&b, "    %-4s min %8d  mean %10.1f  max %8d (frames %d-%d)\n", r.n, r.s.Min, r.s.Mean, r.s.Max, r.s.MaxFrameIn, r.s.MaxFrameOut)
 			}
 		}
 	}

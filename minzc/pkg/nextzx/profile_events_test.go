@@ -111,7 +111,7 @@ func TestCallProfileSimple(t *testing.T) {
 	}
 	s := p.Summary()
 	c := s.Calls[0]
-	if c.Count != 1 || c.Excl.Min != incl || c.Excl.Max != incl || c.Incl.Sum != incl || c.Excl.Mean != "142.0" || s.RecordsWritten != 1 {
+	if c.Count != 1 || c.Excl.Min != incl || c.Excl.Max != incl || c.Incl.Sum != incl || c.Excl.Mean != 142.0 || s.RecordsWritten != 1 {
 		t.Fatalf("summary %+v", s)
 	}
 	if fc := p.Last.Calls; len(fc) != 1 || fc[0] != (FrameCall{"f", 1, incl}) {
