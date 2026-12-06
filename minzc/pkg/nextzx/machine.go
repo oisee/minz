@@ -7,7 +7,9 @@
 //   - video timing selectable per mode (timing.go: vga50 default with the
 //     128K geometry, vga50-48k, pentagon, vga60, vga60-48k, and the core 2.x
 //     hdmi50), the frame interrupt and the line interrupt as 32/36-cycle
-//     pulses, the active line registers $1E/$1F;
+//     pulses or, in hardware IM2 mode ($C0 bit 0), as vectored requests on
+//     the device daisy chain with RETI, the interrupt status registers
+//     $C8-$CA and $20 (im2.go), the active line registers $1E/$1F;
 //   - per-scanline rendering (raster.go): each 320x256 window row is drawn
 //     when the raster reaches it, so CPU or copper changes of registers,
 //     palettes and memory show from the next row on; resolution is one
@@ -44,8 +46,8 @@
 //     continuous and burst modes with the prescaler, bus hold timing.
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
-// hardware IM2 and the interrupt status registers, CTC and UART, ULA+,
-// LoRes and Timex modes,
+// CTC and UART (and so their interrupts), interrupting the DMA ($CC-$CE),
+// the NMI and stackless NMI, ULA+, LoRes and Timex modes,
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
 // flash attributes, raster effects inside a row, reading sprite attributes
@@ -138,6 +140,7 @@ type Machine struct {
 
 	dma  dmaState    // zxnDMA (dma.go)
 	beep beeperState // port $FE EAR/MIC (sound.go)
+	im2  im2State    // hardware IM2 devices and interrupt status (im2.go)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -179,6 +182,7 @@ func New() *Machine {
 	m.CPU = z80.NewZ80(&mem{m}, &ports{m})
 	m.CPU.Reset()
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
+	m.im2.lastAck = -1
 	return m
 }
 
@@ -369,6 +373,12 @@ func (m *Machine) SetNextReg(r, v byte) {
 		m.lineIntRearm()
 	case r == 0x23:
 		m.lineIntRearm()
+	case r == 0xC0:
+		m.im2Mode(v)
+	case r == 0x20:
+		m.im2Unq(v)
+	case r >= 0xC8 && r <= 0xCA:
+		m.im2ClearStatus(r, v)
 	case r == 0x07:
 		v &= 3
 	case r == 0x08:
@@ -479,6 +489,9 @@ func (m *Machine) step() {
 	if !c.Halted && m.fs != nil && m.slot[0] == ROMPage && m.read(c.PC()) == 0xCF {
 		m.esxCall() // RST $08 with a file system attached
 		return
+	}
+	if !c.Halted && m.read(c.PC()) == 0xED && m.read(c.PC()+1) == 0x4D {
+		m.im2RETI() // RETI: the daisy chain sees reti_seen (im2.go)
 	}
 	if !c.Halted {
 		var size int
@@ -599,6 +612,9 @@ func (m *Machine) in(a uint16) byte {
 			return m.Regs[0x07]&3<<4 | m.Regs[0x07]&3
 		case 0x08: // bit 7 reads as "port $7FFD is not locked"
 			return m.Regs[0x08]&0x7F | (^m.p7ffd<<2)&0x80
+		}
+		if v, ok := m.im2Read(m.sel); ok { // interrupt control and status (im2.go)
+			return v
 		}
 		return m.Regs[m.sel]
 	case a == 0x123B:

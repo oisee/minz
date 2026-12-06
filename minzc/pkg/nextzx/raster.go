@@ -41,8 +41,10 @@ package nextzx
 // bit 2 disables it, and the line interrupt ($22 bit 1, line $22 bit 0 :
 // $23; timing.go lineIntT). Each is a pulse of the timing's IntT CPU cycles
 // (32 or 36): the CPU takes it at the first instruction boundary inside the
-// pulse with IFF1 set. Not modelled: hardware IM2 mode ($C0 bit 0) and its
-// vectors, the interrupt status registers $C8-$CA, CTC and UART interrupts.
+// pulse with IFF1 set. Both go through intSource (im2.go), which records the
+// interrupt status ($C8-$CA) and, in hardware IM2 mode ($C0 bit 0), raises
+// a held, vectored request on the device daisy chain instead of the pulse.
+// Not modelled: CTC and UART interrupts.
 
 type copperState struct {
 	mem       [2048]byte
@@ -180,7 +182,7 @@ func (m *Machine) beginFrame() {
 	m.lineIntDone = false
 	m.lineIntFrom = 0
 	if m.Regs[0x22]&4 == 0 {
-		m.raiseInt(0)
+		m.intSource(im2ULA, 0)
 	}
 }
 
@@ -190,23 +192,29 @@ func (m *Machine) raiseInt(t int) {
 	m.intEnd = t*m.frameSpd + m.timing.IntT
 }
 
-// takeInterrupt lets the CPU accept a pending interrupt pulse.
-func (m *Machine) takeInterrupt() {
+// takeInterrupt lets the CPU accept a hardware IM2 request (im2.go) or a
+// pending interrupt pulse, and reports whether it acknowledged one.
+func (m *Machine) takeInterrupt() bool {
+	if m.takeIM2() {
+		return true
+	}
 	if !m.intPending {
-		return
+		return false
 	}
 	c := m.CPU
 	if c.Tstates >= m.intEnd {
 		m.intPending = false
-		return
+		return false
 	}
 	if m.dmaBusy() { // no interrupt while the DMA holds the bus
-		return
+		return false
 	}
 	if c.IFF1 != 0 && !m.afterEI {
 		m.intPending = false
 		c.Interrupt()
+		return true
 	}
+	return false
 }
 
 // sprPrepT is the frame time at which the sprite engine prepares window row
@@ -254,7 +262,7 @@ func (m *Machine) catchUp(now int) {
 		case intT:
 			m.lineIntDone = true
 			m.lineIntFrom = intT + 1
-			m.raiseInt(intT)
+			m.intSource(im2Line, intT)
 		case sprT:
 			m.spriteRow(m.sprNext, m.sprBuf[m.sprNext&1][:])
 			m.sprNext++

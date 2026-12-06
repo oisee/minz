@@ -288,8 +288,11 @@ DI:HALT             # Trigger on dead CPU (DI + HALT)
 is modelled and what is not). The ULA screen supports the classic attribute layout and
 ULANext (NextReg `$43` bit 0, format `$42`); sound is TurboSound (3 AY) plus the beeper
 (port `$FE` bits 4 EAR and 3 MIC on write, placed at the T-state of each change, levels from
-the core's `audio_mixer.vhd`). Not modelled include ULA+, LoRes, Timex modes, contention and
-the EAR input. `mzx --model next --help`
+the core's `audio_mixer.vhd`). Interrupts: the frame and line interrupts as pulses, or in
+hardware IM2 mode (NextReg `$C0` bit 0) as held, vectored requests on the core's device
+daisy chain (line > CTC > ULA, cleared by RETI), with the status registers `$C8`-`$CA` and
+`$20`. Not modelled include CTC and UART (and their interrupts), ULA+, LoRes, Timex modes,
+contention and the EAR input. `mzx --model next --help`
 lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile and the
 snapshot dump:

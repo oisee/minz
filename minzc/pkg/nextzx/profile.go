@@ -172,22 +172,24 @@ func (m *Machine) runFrameProfiled() {
 			}
 			p.pulseULA = false
 		}
-		if m.intPending {
-			t0 := c.Tstates
-			m.takeInterrupt()
-			if !m.intPending {
-				if c.Tstates != t0 { // acknowledged
-					p.add(catISR, 0, t0, c.Tstates, frameT)
-					if len(p.isrSP) == maxISRDepth { // a handler that never returns
-						p.isrSP = append(p.isrSP[:0], p.isrSP[1:]...)
-					}
-					p.isrSP = append(p.isrSP, c.SP())
-					if p.pulseULA && f.IntLate < 0 {
-						f.IntLate = t0
-					}
-				} else {
-					f.IntLost++
+		if m.intPending || m.im2Waiting() {
+			t0, pulse := c.Tstates, m.intPending
+			hw := m.im2Waiting()
+			if m.takeInterrupt() {
+				p.add(catISR, 0, t0, c.Tstates, frameT)
+				if len(p.isrSP) == maxISRDepth { // a handler that never returns
+					p.isrSP = append(p.isrSP[:0], p.isrSP[1:]...)
 				}
+				p.isrSP = append(p.isrSP, c.SP())
+				ula := p.pulseULA
+				if hw { // hardware IM2: the vector says which device
+					ula = m.im2.lastAck == im2ULA
+				}
+				if ula && f.IntLate < 0 {
+					f.IntLate = t0
+				}
+			} else if pulse && !m.intPending {
+				f.IntLost++
 			}
 		}
 		if m.Trace != nil {

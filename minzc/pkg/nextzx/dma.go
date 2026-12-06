@@ -78,12 +78,12 @@ package nextzx
 //     the bus, the CPU runs from clock B+3, and START_DMA re-requests it at
 //     clock 4kP+2: the CPU gives it back at the first instruction end from
 //     clock 4kP+5 on, and READ_1 follows one clock after that;
-//   - the CPU cannot take an interrupt while the DMA holds the bus, and the
-//     frame and line interrupts are pulses: a transfer covering a whole pulse
-//     loses that interrupt (wiki "The DMA and Interrupts").
+//   - the CPU cannot take an interrupt while the DMA holds the bus; in pulse
+//     mode a transfer covering a whole pulse loses that interrupt (wiki "The
+//     DMA and Interrupts"), in hardware IM2 mode the request waits (im2.go).
 //
-// Not modelled: the DMA interrupt enables $CC-$CE (they need hardware IM2,
-// which is not modelled either), the burst-mode bus hand-over inside an
+// Not modelled: the DMA interrupt enables $CC-$CE (in hardware IM2 mode they
+// let an interrupt stop a transfer; here it never does), the burst-mode bus hand-over inside an
 // instruction (the CPU gives the bus back at instruction ends, not machine
 // cycle ends), the I/O wait states of slow devices, and a DMA on the
 // expansion bus.

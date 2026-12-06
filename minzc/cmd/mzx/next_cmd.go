@@ -111,7 +111,8 @@ Per-frame profile:
   --snap-dir DIR          snapshot directory (default snap_N)
 
 Modelled: Z80N, 8K MMU, CPU speed + 28 MHz wait state, frame and line
-interrupts, per-scanline rendering (row resolution), copper (cycle timing,
+interrupts (pulse or hardware IM2 mode with vectors, daisy chain and the
+status registers $C8-$CA), per-scanline rendering (row resolution), copper (cycle timing,
 line offset), Layer 2 (256x192x8, 320x256x8, 640x256x4 left pixels) with
 scroll, clip and the $123B memory mapping, sprites (128, 4/8-bit patterns,
 attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
@@ -121,8 +122,8 @@ stencil, global transparency and fallback colour, all palettes, ULA screen
 and ULANext, esxDOS file traps, .nex loading as the official loader does it
 (28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA, the key matrix on port $FE reads.
-Not modelled: the EAR input, contention, hardware IM2, ULA+/LoRes/Timex
-modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
+Not modelled: the EAR input, contention, CTC/UART (and their interrupts),
+ULA+/LoRes/Timex modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
