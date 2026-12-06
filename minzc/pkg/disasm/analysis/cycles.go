@@ -36,6 +36,9 @@ func Cycles(mem []byte) (taken int, notTaken int) {
 			}
 		}
 		t := cyclesED(mem[1])
+		if mem[1]&0xf4 == 0xb0 { // LDIR, CPIR, INIR, OTIR and decrementing forms
+			return t, 16 // repeat taken / final iteration
+		}
 		return t, t
 
 	case 0xDD, 0xFD:
@@ -248,10 +251,10 @@ func cyclesCB(op byte) int {
 func cyclesED(op byte) int {
 	switch op {
 	// IN r,(C) / OUT (C),r
-	case 0x40, 0x48, 0x50, 0x58, 0x60, 0x68, 0x78:
-		return 12 // IN
-	case 0x41, 0x49, 0x51, 0x59, 0x61, 0x69, 0x79:
-		return 12 // OUT
+	case 0x40, 0x48, 0x50, 0x58, 0x60, 0x68, 0x70, 0x78:
+		return 12 // IN (ED 70: IN F,(C))
+	case 0x41, 0x49, 0x51, 0x59, 0x61, 0x69, 0x71, 0x79:
+		return 12 // OUT (ED 71: OUT (C),0)
 
 	// SBC HL,rr / ADC HL,rr
 	case 0x42, 0x52, 0x62, 0x72: // SBC HL,rr
@@ -269,8 +272,8 @@ func cyclesED(op byte) int {
 	case 0x44:
 		return 8
 
-	// RETN / RETI
-	case 0x45:
+	// RETN / RETI (and the RETN aliases)
+	case 0x45, 0x55, 0x5D, 0x65, 0x6D, 0x75, 0x7D:
 		return 14
 	case 0x4D:
 		return 14
@@ -299,7 +302,7 @@ func cyclesED(op byte) int {
 
 	// Block instructions (repeating)
 	case 0xB0, 0xB8: // LDIR, LDDR
-		return 21 // 21 when repeating, 16 when done (we report max)
+		return 21 // 21 when repeating, 16 when done (Cycles reports both)
 	case 0xB1, 0xB9: // CPIR, CPDR
 		return 21
 	case 0xB2, 0xBA: // INIR, INDR

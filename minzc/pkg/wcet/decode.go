@@ -44,7 +44,7 @@ const (
 	// RetInterrupt is RETI or RETN.
 	RetInterrupt
 	// Unsupported marks, in the cost report only, an encoding whose timing
-	// or control flow is not modelled (exactTiming). Decode never returns it.
+	// or control flow is not modelled (supportedEncoding). Decode never returns it.
 	Unsupported
 )
 
@@ -102,10 +102,7 @@ func Decode(addr int, b []byte, mnemonic string, nextExt bool) (Instr, error) {
 		if len(b) != 4 {
 			return Instr{}, fmt.Errorf("indexed bit opcode")
 		}
-		t = 23
-		if b[3]>>6 == 1 {
-			t = 20
-		}
+		t = z80timing.LookupIndexedCB(b[3])
 		nt = t
 	}
 	if t <= 0 || nt <= 0 {
@@ -159,7 +156,6 @@ func Decode(addr int, b []byte, mnemonic string, nextExt bool) (Instr, error) {
 			in.Kind = Halt
 		case "LDIR", "LDDR", "CPIR", "CPDR", "INIR", "INDR", "OTIR", "OTDR", "LDIRX", "LDDRX", "LDPIRX":
 			in.Kind = BlockRepeat
-			in.NotTaken = 16
 			if ext != nil && ext.TLast > 0 {
 				in.NotTaken = ext.TLast
 			}

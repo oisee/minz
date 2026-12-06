@@ -30,8 +30,11 @@ func z80TStates(line string) (primary, secondary int) {
 	case "NOP", "EXX", "CPL", "DAA", "SCF", "CCF", "HALT", "RLA", "RRA", "RLCA", "RRCA":
 		return 4, 0
 	case "EX":
-		// EX DE,HL = 4T; EX (SP),HL = 19T; EX AF,AF' = 4T
+		// EX DE,HL = 4T; EX (SP),HL = 19T; EX (SP),IX/IY = 23T; EX AF,AF' = 4T
 		if strings.Contains(rest, "(SP)") {
+			if strings.Contains(rest, "IX") || strings.Contains(rest, "IY") {
+				return 23, 0
+			}
 			return 19, 0
 		}
 		return 4, 0
@@ -50,20 +53,31 @@ func z80TStates(line string) (primary, secondary int) {
 		// All: r=4T, n=7T, (HL)=7T
 		return tsALU1(rest)
 
-	case "NEG":
+	case "NEG", "IM":
 		return 8, 0
+	case "RETI", "RETN":
+		return 14, 0
+	case "RLD", "RRD":
+		return 18, 0
+	case "LDI", "LDD", "CPI", "CPD", "INI", "IND", "OUTI", "OUTD":
+		return 16, 0
 
 	case "INC", "DEC":
 		return tsINCDEC(rest)
 
-	// CB-prefix bit ops on registers: 8T; on (HL): 15T; on (IX+d): 23T
+	// CB-prefix ops on registers: 8T; on (HL): 15T (BIT 12T); on (IX+d):
+	// 23T (BIT 20T)
 	case "SRL", "SLA", "SRA", "SLL", "RR", "RL", "RRC", "RLC",
 		"BIT", "SET", "RES":
+		bit := 0
+		if mnem == "BIT" {
+			bit = 3
+		}
 		if strings.Contains(rest, "(IX") || strings.Contains(rest, "(IY") {
-			return 23, 0
+			return 23 - bit, 0
 		}
 		if strings.Contains(rest, "(HL)") {
-			return 15, 0
+			return 15 - bit, 0
 		}
 		return 8, 0
 
@@ -79,7 +93,14 @@ func z80TStates(line string) (primary, secondary int) {
 		return 10, 0
 
 	case "JP":
-		// JP nn = 10T; JP cc,nn = 10T (always, Z80 doesn't short-circuit)
+		// JP nn = 10T; JP cc,nn = 10T (always, Z80 doesn't short-circuit);
+		// JP (HL) = 4T; JP (IX)/(IY) = 8T
+		switch rest {
+		case "(HL)":
+			return 4, 0
+		case "(IX)", "(IY)":
+			return 8, 0
+		}
 		return 10, 0
 	case "JR", "JRS":
 		// JR e = 12T; JR cc,e = 12T/7T
@@ -93,7 +114,10 @@ func z80TStates(line string) (primary, secondary int) {
 		return 13, 8 // 13T loop (B≠0), 8T exit (B=0)
 
 	case "CALL":
-		// CALL nn = 17T; CALL cc,nn = 17T/10T (we only emit unconditional CALLs)
+		// CALL nn = 17T; CALL cc,nn = 17T/10T
+		if cc, _, found := strings.Cut(rest, ","); found && isCC(strings.TrimSpace(cc)) {
+			return 17, 10
+		}
 		return 17, 0
 	case "RET":
 		if rest == "" {
@@ -117,8 +141,8 @@ func z80TStates(line string) (primary, secondary int) {
 		}
 		return 11, 0
 
-	case "LDIR", "LDDR", "CPIR", "CPDR":
-		// Variable; use per-iteration cost
+	case "LDIR", "LDDR", "CPIR", "CPDR", "INIR", "INDR", "OTIR", "OTDR":
+		// Variable: 21T per repeating iteration, 16T for the last
 		return 21, 16
 
 	case "DI", "EI":
@@ -146,6 +170,20 @@ func isR8(s string) bool {
 	return false
 }
 
+// isIdxHalf reports whether s names an undocumented 8-bit half of IX or IY.
+func isIdxHalf(s string) bool {
+	switch s {
+	case "IXH", "IXL", "IYH", "IYL":
+		return true
+	}
+	return false
+}
+
+// isIdxMem reports whether s is an (IX+d) / (IY+d) operand.
+func isIdxMem(s string) bool {
+	return isIndirect(s) && (strings.HasPrefix(indBase(s), "IX") || strings.HasPrefix(indBase(s), "IY"))
+}
+
 // isR16 reports whether s names a 16-bit register pair.
 func isR16(s string) bool {
 	switch s {
@@ -169,7 +207,7 @@ func isImm(s string) bool {
 	// Symbol names used as address immediates: start with a letter or underscore,
 	// not enclosed in parens (those are indirect), not a known register.
 	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
-		return !isR8(s) && !isR16(s) && !isCC(s)
+		return !isR8(s) && !isR16(s) && !isCC(s) && !isIdxHalf(s)
 	}
 	return false
 }
@@ -187,6 +225,29 @@ func tsLD(ops string) (int, int) {
 	dst, src, _ := strings.Cut(ops, ",")
 	dst = strings.TrimSpace(dst)
 	src = strings.TrimSpace(src)
+
+	// LD A, I / LD A, R / LD I, A / LD R, A → 9T
+	if (dst == "A" && (src == "I" || src == "R")) || ((dst == "I" || dst == "R") && src == "A") {
+		return 9, 0
+	}
+
+	// LD r, IXH / LD IXL, r / LD IXH, IXL → 8T; LD IXH, n → 11T
+	if isIdxHalf(dst) || isIdxHalf(src) {
+		if isImm(src) {
+			return 11, 0
+		}
+		return 8, 0
+	}
+
+	// LD (IX+d), n → 19T
+	if isIdxMem(dst) && isImm(src) {
+		return 19, 0
+	}
+
+	// LD SP, IX / LD SP, IY → 10T
+	if dst == "SP" && (src == "IX" || src == "IY") {
+		return 10, 0
+	}
 
 	// LD r, (IX+d) / LD r, (IY+d) → 19T
 	if isR8(dst) && isIndirect(src) {
@@ -275,11 +336,11 @@ func tsADD(ops string) (int, int) {
 	if dst == "HL" {
 		return 11, 0
 	}
-	// ADD A, r or ADD A, n
-	if isImm(src) || src == "(HL)" {
-		return 7, 0
+	if dst == "IX" || dst == "IY" {
+		return 15, 0
 	}
-	return 4, 0
+	// ADD A, r or ADD A, n
+	return tsALU1(src)
 }
 
 // tsADCSBC handles ADC/SBC with A or HL as destination.
@@ -290,16 +351,18 @@ func tsADCSBC(ops string) (int, int) {
 	if dst == "HL" {
 		return 15, 0
 	}
-	if isImm(src) || src == "(HL)" {
-		return 7, 0
-	}
-	return 4, 0
+	return tsALU1(src)
 }
 
 // tsALU1 handles single-operand 8-bit ALU ops (SUB/AND/OR/XOR/CP).
 func tsALU1(ops string) (int, int) {
 	s := strings.TrimSpace(ops)
-	if isImm(s) || s == "(HL)" {
+	switch {
+	case isIdxMem(s):
+		return 19, 0
+	case isIdxHalf(s):
+		return 8, 0
+	case isImm(s) || s == "(HL)":
 		return 7, 0
 	}
 	return 4, 0
@@ -308,11 +371,17 @@ func tsALU1(ops string) (int, int) {
 // tsINCDEC handles INC/DEC operands.
 func tsINCDEC(ops string) (int, int) {
 	s := strings.TrimSpace(ops)
-	if isR16(s) {
+	switch {
+	case s == "IX" || s == "IY":
+		return 10, 0
+	case isR16(s):
 		return 6, 0
-	}
-	if s == "(HL)" {
+	case s == "(HL)":
 		return 11, 0
+	case isIdxMem(s):
+		return 23, 0
+	case isIdxHalf(s):
+		return 8, 0
 	}
 	return 4, 0 // r8
 }

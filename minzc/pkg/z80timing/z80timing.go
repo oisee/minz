@@ -12,11 +12,9 @@
 //
 // OUT (n), A is 11T (the textbook figure); the table and the emulator agree.
 //
-// Some entries are known to differ from the emulator (LD (HL),A, SBC A,n,
-// LD (IX+d),A, the ED forms of LD (nn),rr, RRD/RLD, CPIR/INIR/OTIR and their
-// decrementing forms, IM n). Code generation depends on this table, so they
-// are corrected in pkg/wcet (exact.go) for the cost report instead, where
-// TestExactTimingMatchesEmulator checks every opcode.
+// TestTableMatchesEmulator checks every opcode of every prefix (both arms of
+// conditional instructions, both iterations of block repeats) against the
+// FUSE-tested emulator.
 package z80timing
 
 // ── Data transfer ─────────────────────────────────────────────────────────────
@@ -46,6 +44,7 @@ const (
 	// Extended 16-bit  LD HL, (nn) / LD (nn), HL
 	LD_HL_nn_mem = 16
 	LD_nn_HL     = 16
+	LD_rr_nn_ED  = 20 // LD (nn), BC/DE/SP / LD BC/DE/SP, (nn)  (ED prefix)
 
 	// SP transfer  LD SP, HL
 	LD_SP_HL = 6
@@ -75,6 +74,7 @@ const (
 	SUB_r   = 4 // SUB r
 	SUB_n   = 7 // SUB n
 	SBC_A_r = 4 // SBC A, r
+	SBC_A_n = 7 // SBC A, n
 	AND_r   = 4 // AND r
 	AND_n   = 7 // AND n
 	OR_r    = 4 // OR r
