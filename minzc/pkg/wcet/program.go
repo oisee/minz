@@ -44,13 +44,50 @@ type Program struct {
 	timingBytes map[int]int
 	// nextExt selects Z80N decoding (ED-prefixed extensions).
 	nextExt bool
+	// Mode is "mz" for compiled output (Build) and "mza" for hand-written
+	// assembly (BuildAsm).
+	Mode string
+	// owned, in mza mode, is each function's code: the instructions
+	// reachable from its entry without entering another function's entry. A
+	// node may belong to several functions. nil in mz mode, where a node's
+	// Owner is its only function.
+	owned map[*Func]map[int]bool
+	// stackCheck enables the stack-discipline check (stack.go), on in mza
+	// mode.
+	stackCheck bool
+}
+
+// owns reports whether the instruction at pc belongs to f.
+func (p *Program) owns(f *Func, pc int) bool {
+	if p.owned != nil {
+		return p.owned[f][pc]
+	}
+	n := p.Nodes[pc]
+	return n != nil && n.Owner == f
+}
+
+// ownersOf lists the functions the instruction at pc belongs to.
+func (p *Program) ownersOf(pc int) []*Func {
+	if p.owned == nil {
+		if n := p.Nodes[pc]; n != nil && n.Owner != nil {
+			return []*Func{n.Owner}
+		}
+		return nil
+	}
+	var out []*Func
+	for _, f := range p.Funcs {
+		if p.owned[f][pc] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // Build decodes an assembled listing. source is the exact text given to the
 // assembler (its line numbers are the listing's), r the assembler result,
 // origin the address of the image's first byte, nextExt the Z80N switch.
 func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program, error) {
-	p := &Program{Origin: origin, Binary: r.Binary, Nodes: map[int]*Node{}, Symbols: r.Symbols, entries: map[int]*Func{}, labels: map[int]string{}, timingBytes: map[int]int{}, nextExt: nextExt}
+	p := &Program{Origin: origin, Binary: r.Binary, Nodes: map[int]*Node{}, Symbols: r.Symbols, entries: map[int]*Func{}, labels: map[int]string{}, timingBytes: map[int]int{}, nextExt: nextExt, Mode: "mz"}
 	owners := map[int]*Func{}
 	var owner *Func
 	runtime := false
@@ -100,28 +137,7 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 		if IsData(mnemonic) {
 			continue
 		}
-		in, err := Decode(line.Address, line.Bytes, mnemonic, nextExt)
-		if err != nil {
-			// Refused when reached, like any unmodelled encoding.
-			in = Instr{Kind: Unsupported, Target: -1, Next: line.Address + len(line.Bytes)}
-		} else if !supportedEncoding(line.Bytes) {
-			in.Kind = Unsupported
-		}
-		p.Nodes[line.Address] = &Node{PC: line.Address, Bytes: line.Bytes, Text: text, Instr: in, Owner: f}
-		opcodes := 1
-		if b := line.Bytes[0]; b == 0xcb || b == 0xed || b == 0xdd || b == 0xfd {
-			opcodes = 2
-		}
-		switch in.Kind {
-		case Jump, JumpCC, Call, CallCC:
-			opcodes = len(line.Bytes)
-		}
-		for k := 0; k < opcodes && k < len(line.Bytes); k++ {
-			p.timingBytes[line.Address+k] = line.Address
-		}
-		if (line.Bytes[0] == 0xdd || line.Bytes[0] == 0xfd) && len(line.Bytes) == 4 && line.Bytes[1] == 0xcb {
-			p.timingBytes[line.Address+3] = line.Address
-		}
+		p.addNode(line.Address, line.Bytes, text, mnemonic, f)
 	}
 	// A runtime label that labels no instruction (a table) is not a function.
 	for _, f := range pending {
@@ -145,8 +161,41 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 			}
 		}
 	}
-	names := make([]string, 0, len(r.Symbols))
-	for name := range r.Symbols {
+	p.indexLabels()
+	return p, nil
+}
+
+// addNode decodes one instruction of the listing.
+func (p *Program) addNode(addr int, bytes []byte, text, mnemonic string, owner *Func) {
+	in, err := Decode(addr, bytes, mnemonic, p.nextExt)
+	if err != nil {
+		// Refused when reached, like any unmodelled encoding.
+		in = Instr{Kind: Unsupported, Target: -1, Next: addr + len(bytes)}
+	} else if !supportedEncoding(bytes) {
+		in.Kind = Unsupported
+	}
+	p.Nodes[addr] = &Node{PC: addr, Bytes: bytes, Text: text, Instr: in, Owner: owner}
+	opcodes := 1
+	if b := bytes[0]; b == 0xcb || b == 0xed || b == 0xdd || b == 0xfd {
+		opcodes = 2
+	}
+	switch in.Kind {
+	case Jump, JumpCC, Call, CallCC:
+		opcodes = len(bytes)
+	}
+	for k := 0; k < opcodes && k < len(bytes); k++ {
+		p.timingBytes[addr+k] = addr
+	}
+	if (bytes[0] == 0xdd || bytes[0] == 0xfd) && len(bytes) == 4 && bytes[1] == 0xcb {
+		p.timingBytes[addr+3] = addr
+	}
+}
+
+// indexLabels names each address for messages by one of its symbols: a
+// scope-qualified local label first, then the shortest, then alphabetical.
+func (p *Program) indexLabels() {
+	names := make([]string, 0, len(p.Symbols))
+	for name := range p.Symbols {
 		names = append(names, name)
 	}
 	sort.Slice(names, func(i, j int) bool {
@@ -160,11 +209,10 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 		return a < b
 	})
 	for _, name := range names {
-		if _, ok := p.labels[r.Symbols[name]]; !ok {
-			p.labels[r.Symbols[name]] = name
+		if _, ok := p.labels[p.Symbols[name]]; !ok {
+			p.labels[p.Symbols[name]] = name
 		}
 	}
-	return p, nil
 }
 
 // Func returns the function with the given name.

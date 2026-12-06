@@ -65,6 +65,16 @@ final bytes say what runs.
    every rule, with emulator cross-checks; an emulator oracle that runs
    compiled Nanz and C functions with many inputs and fails on any measured
    call outside the bounds; the exhaustive helper and opcode timing tests.
+10. **Assembly sources.** `mza --emit-costs` applies the same analysis to
+   hand-written assembly. Functions are the labels marked `; @func`, the
+   targets of `CALL` and the program entry; a function owns the code
+   reachable from its entry without entering another entry. Because humans
+   use the stack in ways compiled code does not, every function's stack
+   discipline is checked (depth dataflow: balanced at every return and tail
+   call, no `LD SP`); a function that fails, and its callers, are unbounded.
+   With the depth known, a counter saved by `PUSH`/`POP` of its pair inside
+   the loop is proved too. The JSON gains `address`, `size`, `self_max`,
+   `worst_path`, `mode` and `assumptions` (additive, still version 1).
 
 ## Consequences
 
