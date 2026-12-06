@@ -2027,7 +2027,7 @@ func (l *lowerer) lowerWhileWithContinue(st *WhileStmt, continueStep Stmt) {
 	if l.tryUnrollLoop(st, fact) {
 		return
 	}
-	if !l.disableCountedLoops && l.tryCountedLoop(st, fact) {
+	if !l.disableCountedLoops && (l.tryCountedLoop(st, fact) || l.tryCountDownLoop(st, fact)) {
 		return
 	}
 	envBefore := cloneMap(l.env)
