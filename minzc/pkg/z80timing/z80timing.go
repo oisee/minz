@@ -32,12 +32,12 @@ const (
 	LD_rr_nn = 10
 
 	// Register-indirect  LD r, (HL) / LD (HL), r
-	LD_r_HL  = 7
-	LD_HL_r  = 7
-	LD_A_BC  = 7 // LD A, (BC)
-	LD_BC_A  = 7 // LD (BC), A
-	LD_A_DE  = 7 // LD A, (DE)
-	LD_DE_A  = 7 // LD (DE), A
+	LD_r_HL = 7
+	LD_HL_r = 7
+	LD_A_BC = 7 // LD A, (BC)
+	LD_BC_A = 7 // LD (BC), A
+	LD_A_DE = 7 // LD A, (DE)
+	LD_DE_A = 7 // LD (DE), A
 
 	// Extended (absolute address)  LD A, (nn) / LD (nn), A
 	LD_A_nn = 13
@@ -68,27 +68,27 @@ const (
 // ── 8-bit arithmetic & logic ──────────────────────────────────────────────────
 
 const (
-	ADD_A_r = 4  // ADD A, r
-	ADD_A_n = 7  // ADD A, n
-	ADC_A_r = 4  // ADC A, r
-	ADC_A_n = 7  // ADC A, n
-	SUB_r   = 4  // SUB r
-	SUB_n   = 7  // SUB n
-	SBC_A_r = 4  // SBC A, r
-	AND_r   = 4  // AND r
-	AND_n   = 7  // AND n
-	OR_r    = 4  // OR r
-	OR_n    = 7  // OR n
-	XOR_r   = 4  // XOR r
-	XOR_n   = 7  // XOR n
-	CP_r    = 4  // CP r
-	CP_n    = 7  // CP n
-	INC_r   = 4  // INC r
-	DEC_r   = 4  // DEC r
-	NEG     = 8  // NEG  (ED prefix)
-	CPL     = 4  // CPL  (complement accumulator)
-	SCF     = 4  // SCF  (set carry flag)
-	CCF     = 4  // CCF  (complement carry flag)
+	ADD_A_r = 4 // ADD A, r
+	ADD_A_n = 7 // ADD A, n
+	ADC_A_r = 4 // ADC A, r
+	ADC_A_n = 7 // ADC A, n
+	SUB_r   = 4 // SUB r
+	SUB_n   = 7 // SUB n
+	SBC_A_r = 4 // SBC A, r
+	AND_r   = 4 // AND r
+	AND_n   = 7 // AND n
+	OR_r    = 4 // OR r
+	OR_n    = 7 // OR n
+	XOR_r   = 4 // XOR r
+	XOR_n   = 7 // XOR n
+	CP_r    = 4 // CP r
+	CP_n    = 7 // CP n
+	INC_r   = 4 // INC r
+	DEC_r   = 4 // DEC r
+	NEG     = 8 // NEG  (ED prefix)
+	CPL     = 4 // CPL  (complement accumulator)
+	SCF     = 4 // SCF  (set carry flag)
+	CCF     = 4 // CCF  (complement carry flag)
 )
 
 // ── 16-bit arithmetic ─────────────────────────────────────────────────────────
@@ -184,5 +184,5 @@ const FlagMaterialise8 = 8
 // FlagCheck is the cost of testing whether A is zero/non-zero using AND A or CP 0.
 // AND A = 4T (sets flags, clears C).
 // CP 0 = 7T (sets flags, doesn't modify A).
-const FlagCheckAndA = AND_r  // 4T — preferred; sets Z/S/P, clears C and H
-const FlagCheckCPN  = CP_n   // 7T — when C flag must be preserved
+const FlagCheckAndA = AND_r // 4T — preferred; sets Z/S/P, clears C and H
+const FlagCheckCPN = CP_n   // 7T — when C flag must be preserved
