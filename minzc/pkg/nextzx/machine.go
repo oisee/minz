@@ -146,7 +146,9 @@ type Machine struct {
 	beep beeperState // port $FE EAR/MIC (sound.go)
 	im2  im2State    // hardware IM2 devices and interrupt status (im2.go)
 	ctc  ctcState    // CTC channels (ctc.go)
-	unm  *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
+
+	coreVer [2]byte     // NextRegs $01 and $0E (version.go)
+	unm     *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -197,6 +199,7 @@ func New() *Machine {
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	m.im2.lastAck = -1
 	m.ctc.reset()
+	m.coreVer = [2]byte{CoreVersion, CoreSubVersion}
 	return m
 }
 
@@ -638,7 +641,7 @@ func (m *Machine) in(a uint16) byte {
 		case 0x08: // bit 7 reads as "port $7FFD is not locked"
 			return m.Regs[0x08]&0x7F | (^m.p7ffd<<2)&0x80
 		}
-		if v, ok := versionRead(m.sel); ok { // machine ID and core version (version.go)
+		if v, ok := m.versionRead(m.sel); ok { // machine ID and core version (version.go)
 			return v
 		}
 		if m.sel == 0xC5 { // CTC interrupt enables (ctc.go)

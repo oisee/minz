@@ -21,4 +21,15 @@ func TestVersionRegisters(t *testing.T) {
 			t.Errorf("NextReg $%02X reads %02X, want %02X", c.r, v, c.want)
 		}
 	}
+	if err := m.SetCoreVersion("3.03.10"); err != nil {
+		t.Fatal(err)
+	}
+	if v1, ve := read(0x01), read(0x0E); v1 != 0x33 || ve != 10 {
+		t.Errorf("3.03.10 reads %02X %02X", v1, ve)
+	}
+	for _, bad := range []string{"3.2", "16.0.0", "3.02.256", "x"} {
+		if m.SetCoreVersion(bad) == nil {
+			t.Errorf("SetCoreVersion(%q) accepted", bad)
+		}
+	}
 }

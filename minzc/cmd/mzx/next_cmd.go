@@ -68,6 +68,8 @@ Loading (both modes):
                           decimal, or hex with $ or 0x)
   --rom FILE              16 KB ROM for slots 0-1 (default: none, reads $FF)
   --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
+  --core-version V        what NextRegs $01/$0E read, MAJOR.MINOR.SUB (default 3.02.03, the
+                          core the model follows); only the version check sees it
   --video NAME            video timing: vga50 (default, 128K geometry 228x311),
                           vga50-48k (224x312), pentagon (224x320), vga60 (228x264),
                           vga60-48k (224x264), hdmi50 (core 2.x HDMI, 216x312);
@@ -138,6 +140,7 @@ type nextConfig struct {
 	fs                        *flag.FlagSet
 	set                       map[string]bool // flags given explicitly
 	nex, runF, rom, video, sd string
+	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
 	sdWrite                   bool
 	sdRate                    float64
@@ -180,6 +183,7 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.IntVar(&c.speed, "speed", 0, "")
 	fs.Var(&c.peeks, "peek", "")
 	fs.StringVar(&c.video, "video", nextzx.DefaultTiming, "")
+	fs.StringVar(&c.coreVersion, "core-version", "", "")
 	fs.StringVar(&c.sd, "sd", "", "")
 	fs.BoolVar(&c.sdWrite, "sd-write", false, "")
 	fs.Float64Var(&c.sdRate, "sd-rate", 0, "")
@@ -271,6 +275,11 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 	}
 	if err := m.SetTiming(c.video); err != nil {
 		return fail(err)
+	}
+	if c.coreVersion != "" {
+		if err := m.SetCoreVersion(c.coreVersion); err != nil {
+			return fail(err)
+		}
 	}
 	if c.sd != "" {
 		if err := m.AttachSD(c.sd, c.sdWrite); err != nil {
