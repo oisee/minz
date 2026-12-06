@@ -417,6 +417,7 @@ import argparse
 import concurrent.futures
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 from assert_matrix import run_compiler, positive
 
@@ -505,7 +506,52 @@ def reduction_check(text, status, check):
     return check(text)
 
 
-def fuzz_one(seed, mz, timeout, output, reduce=True, mode="folded", signed=False, masked_loops=False, byte_shifts=False, target='z80'):
+def cost_check(mz, costcheck, path, timeout, target, random_calls, seed):
+    """Opt-in (--check-costs): compile with --emit-costs, then run the costcheck
+    helper. It re-derives the same product (byte-identical .a80 and JSON or it
+    fails), calls the asserted function with the assertion's arguments and
+    random_calls random argument sets, and measures every CALL to a function of
+    the report from its first instruction through its RET, interrupts off.
+    Returns (status, details): 'pass', 'cost bound violation' or 'cost check error'."""
+    a80, costs = path.with_suffix('.a80'), path.with_suffix('.costs.json')
+    cmd = [mz, str(path), '--asserts-force', 'z80', '-o', str(a80), '--emit-costs', str(costs)]
+    helper = [costcheck, '-a80', str(a80), '-costs', str(costs), '-random', str(random_calls), '-seed', str(seed)]
+    if target == 'z80n':
+        cmd[2:2] = ['-b', 'z80n']
+        cmd[cmd.index('--asserts-force') + 1] = 'z80n'
+        helper.append('-z80n')
+    try:
+        p = subprocess.run(cmd, env=dict(os.environ, SOURCE_DATE_EPOCH='0'), stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, errors='replace', timeout=timeout)
+        if p.returncode != 0:
+            return 'cost check error', {'error': 'mz --emit-costs: ' + p.stdout.strip()[-500:]}
+        p = subprocess.run(helper + [str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, errors='replace', timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 'cost check error', {'error': f'timeout after {timeout:g}s'}
+    try:
+        r = json.loads(p.stdout)
+    except ValueError:
+        return 'cost check error', {'error': f'costcheck exit {p.returncode}: {p.stderr.strip()[-500:]}'}
+    funcs = r.get('functions') or []
+    details = {'calls': r.get('calls', 0), 'irregular': r.get('irregular', 0), 'skipped': len(r.get('skipped') or []),
+               'functions': len(funcs),
+               'bounded': sum(f['status'] == 'bounded' for f in funcs),
+               'called': sum(f['calls'] > 0 for f in funcs),
+               'called_bounded': sum(f['calls'] > 0 and f['status'] == 'bounded' for f in funcs),
+               'reasons': [f['reason'] for f in funcs if f.get('reason')],
+               'ratios': [round(f['max'] / f['observed'][1], 3) for f in funcs
+                          if f['status'] == 'bounded' and f['calls'] > 0 and f['observed'][1] > 0],
+               'violations': r.get('violations') or []}
+    if r.get('error') or p.returncode not in (0, 1):
+        return 'cost check error', dict(details, error=r.get('error') or f'costcheck exit {p.returncode}')
+    if details['violations']:
+        v = details['violations'][0]
+        return 'cost bound violation', dict(details, error=f"{v['func']}: measured {v['t']} T outside [{v['min']}, {v['max']}] in {v['call']}")
+    return 'pass', details
+
+
+def fuzz_one(seed, mz, timeout, output, reduce=True, mode="folded", signed=False, masked_loops=False, byte_shifts=False, target='z80', costcheck=None, cost_calls=8):
     src, args = generated(seed, signed, masked_loops, byte_shifts)
     try:
         program = with_assert(src, args, mode)
@@ -530,7 +576,14 @@ def fuzz_one(seed, mz, timeout, output, reduce=True, mode="folded", signed=False
             (output / f'seed-{seed}.original.nanz').write_text(program)
         elif status in ('compiler error', 'assembly failure'):
             (output / f'seed-{seed}.error.nanz').write_text(program)
-        return {'seed': seed, 'status': status, 'error': result['error'], 'mir2': mir, 'z80': z80}
+        out = {'seed': seed, 'status': status, 'error': result['error'], 'mir2': mir, 'z80': z80}
+        if costcheck and status == 'pass':
+            path.write_text(program)
+            cstatus, out['costs'] = cost_check(mz, costcheck, path, timeout, target, cost_calls, seed)
+            if cstatus != 'pass':
+                out['status'], out['error'] = cstatus, out['costs']['error']
+                (output / f'seed-{seed}.costs.nanz').write_text(program)
+        return out
 
 
 def main():
@@ -548,6 +601,11 @@ def main():
                    help='folded: assert a constant-foldable wrapper; direct-call: execute f with assertion arguments')
     p.add_argument('--target', choices=('z80', 'ez80', 'z80n'), default='z80',
                    help='z80 (default), ez80: run the native side with -b ez80 on ez80emu, registers poisoned (ADR 0054), or z80n: with -b z80n on the Z80N emulator (ADR 0056); statuses keep the Z80 names')
+    p.add_argument('--check-costs', action='store_true',
+                   help='also compile passing seeds with --emit-costs and check every measured call of a bounded function against its [min, max] (needs the costcheck helper)')
+    p.add_argument('--costcheck', help='costcheck helper binary (go build ./cmd/costcheck); default: costcheck next to --mz')
+    p.add_argument('--cost-seeds', type=positive, help='with --check-costs: check only the first N seeds of the window (default: all)')
+    p.add_argument('--cost-calls', type=int, default=8, help="with --check-costs: random argument sets per seed besides the assertion's own (default 8)")
     corpus = p.add_mutually_exclusive_group()
     corpus.add_argument('--masked-loops', action='store_true', help='opt in to masked byte predicates inside while loops; preserves default and signed seeds')
     corpus.add_argument('--signed', action='store_true', help='opt in to signed variables, negative literals and comparisons; preserves default seeds')
@@ -557,10 +615,30 @@ def main():
         p.error('--timeout must be positive')
     a.output.mkdir(parents=True, exist_ok=True)
     mz = str(Path(a.mz).resolve())
+    costcheck = None
+    if a.check_costs:
+        if a.target == 'ez80':
+            p.error('--check-costs: -b ez80 has no cost report')
+        if a.cost_calls < 0:
+            p.error('--cost-calls must not be negative')
+        costcheck = str(Path(a.costcheck or Path(mz).with_name('costcheck')).resolve())
+        if not os.access(costcheck, os.X_OK):
+            p.error(f'--check-costs: no costcheck helper at {costcheck} (go build -o ... ./cmd/costcheck)')
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.j) as pool:
-        results = list(pool.map(lambda seed: fuzz_one(seed, mz, a.timeout, a.output, not a.no_reduce, a.mode, a.signed, a.masked_loops, a.byte_shifts, a.target), range(a.seed, a.seed+a.count)))
+        results = list(pool.map(lambda seed: fuzz_one(seed, mz, a.timeout, a.output, not a.no_reduce, a.mode, a.signed, a.masked_loops, a.byte_shifts, a.target, costcheck if a.cost_seeds is None or seed < a.seed + a.cost_seeds else None, a.cost_calls), range(a.seed, a.seed+a.count)))
     (a.output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
-    for status in ['pass', 'MIR2 != oracle', 'Z80 != MIR2', 'assembly failure', 'compiler error', 'oracle error']:
+    statuses = ['pass', 'MIR2 != oracle', 'Z80 != MIR2', 'assembly failure', 'compiler error', 'oracle error']
+    if costcheck:
+        statuses += ['cost bound violation', 'cost check error']
+        checked = [r['costs'] for r in results if 'costs' in r and 'functions' in r['costs']]
+        ratios = sorted(x for c in checked for x in c['ratios'])
+        print(f"cost check: {len(checked)} programs, {sum(c['calls'] for c in checked)} calls measured, "
+              f"{sum(len(c['violations']) for c in checked)} outside bounds; functions bounded "
+              f"{sum(c['bounded'] for c in checked)}/{sum(c['functions'] for c in checked)}, called and bounded "
+              f"{sum(c['called_bounded'] for c in checked)}/{sum(c['called'] for c in checked)}; "
+              f"irregular frames {sum(c['irregular'] for c in checked)}, skipped calls {sum(c['skipped'] for c in checked)}"
+              + (f"; max/observed-max median {ratios[len(ratios)//2]}, worst {ratios[-1]}" if ratios else ''))
+    for status in statuses:
         print(f'{status}: {sum(r["status"] == status for r in results)}')
     for r in results:
         if r['status'] != 'pass':
@@ -568,7 +646,7 @@ def main():
     passes = sum(r['status'] == 'pass' for r in results)
     floor_failed = passes * 100 < len(results) * 95
     print(f'Passing seeds: {passes}/{len(results)}; minimum 95%; mode: {a.mode}' + (f'; target: {a.target}' if a.target != 'z80' else ''))
-    blocking = {'Z80 != MIR2', 'assembly failure', 'compiler error'}
+    blocking = {'Z80 != MIR2', 'assembly failure', 'compiler error', 'cost bound violation', 'cost check error'}
     return int(floor_failed or any(r['status'] != 'pass' if a.fail_on == 'all' else r['status'] in blocking
                    for r in results))
 

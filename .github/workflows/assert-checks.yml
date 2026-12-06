@@ -48,6 +48,7 @@ jobs:
           name: judge-compilers
           path: |
             ${{ runner.temp }}/judge-bin/*-mz
+            ${{ runner.temp }}/judge-bin/*-costcheck
             ${{ runner.temp }}/judge-bin/base.tar.gz
           retention-days: 7
 
