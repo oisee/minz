@@ -121,6 +121,7 @@ type Machine struct {
 	lineIntDone bool // the line interrupt fired in this frame
 	lineIntFrom int  // frame time from which the line interrupt may fire (again)
 	intPending  bool // an interrupt pulse is active
+	afterEI     bool // the previous instruction was EI: no interrupt before the next one
 	intEnd      int  // CPU T-state at which the pulse ends
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
@@ -442,6 +443,9 @@ func (m *Machine) step() {
 		return
 	}
 	c := m.CPU
+	// EI enables interrupts only after the instruction that follows it
+	// (Zilog UM0080 "EI"), so EI : RET returns before a pending interrupt.
+	m.afterEI = !c.Halted && m.read(c.PC()) == 0xFB
 	if !c.Halted && m.fs != nil && m.slot[0] == ROMPage && m.read(c.PC()) == 0xCF {
 		m.esxCall() // RST $08 with a file system attached
 		return

@@ -764,3 +764,37 @@ func TestInterruptResponseTime(t *testing.T) {
 		}
 	}
 }
+
+// TestEIDelaysInterruptByOneInstruction: EI enables interrupts after the
+// instruction that follows it, so EI : RET with an interrupt already pending
+// returns first and the handler sees the caller's address on the stack.
+func TestEIDelaysInterruptByOneInstruction(t *testing.T) {
+	m := New()
+	m.Load(0x8000, []byte{0xFB, 0xC9}) // EI : RET
+	m.Load(0x8100, []byte{0x18, 0xFE}) // JR $
+	c := m.CPU
+	c.SetPC(0x8000)
+	c.SetSP(0xBFF0)
+	m.Poke(0xBFF0, 0x00)
+	m.Poke(0xBFF1, 0x81)
+	c.IM, c.IFF1, c.IFF2 = 1, 0, 0
+	m.raiseInt(c.Tstates / m.frameSpd)
+
+	m.takeInterrupt()
+	m.step() // EI
+	m.takeInterrupt()
+	if c.PC() != 0x8001 || c.IFF1 == 0 {
+		t.Fatalf("after EI: PC %04X IFF1 %d, want 8001 with interrupts enabled and none taken", c.PC(), c.IFF1)
+	}
+	m.step() // RET
+	if c.PC() != 0x8100 {
+		t.Fatalf("after RET: PC %04X, want 8100", c.PC())
+	}
+	m.takeInterrupt()
+	if c.PC() != 0x0038 || c.IFF1 != 0 {
+		t.Fatalf("interrupt not taken after the instruction following EI: PC %04X", c.PC())
+	}
+	if lo, hi := m.read(c.SP()), m.read(c.SP()+1); lo != 0x00 || hi != 0x81 {
+		t.Fatalf("stacked return %02X%02X, want 8100", hi, lo)
+	}
+}
