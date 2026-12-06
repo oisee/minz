@@ -43,10 +43,14 @@
 //     tilemap loading screens, V1.3 screens and copper block, and the file
 //     handle option (nex.go);
 //   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
-//     continuous and burst modes with the prescaler, bus hold timing.
+//     continuous and burst modes with the prescaler, bus hold timing;
+//   - the CTC (ctc.go): the core's four channels on ports $183B-$1B3B,
+//     timer and counter modes on the 28 MHz clock, chaining, ZC/TO
+//     interrupts (devices 3-6) with the $C5 enables;
+//   - the machine ID and core version registers (version.go).
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
-// CTC and UART (and so their interrupts), interrupting the DMA ($CC-$CE),
+// the UART (and so its interrupts), interrupting the DMA ($CC-$CE),
 // the NMI and stackless NMI, ULA+, LoRes and Timex modes,
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
@@ -141,6 +145,7 @@ type Machine struct {
 	dma  dmaState    // zxnDMA (dma.go)
 	beep beeperState // port $FE EAR/MIC (sound.go)
 	im2  im2State    // hardware IM2 devices and interrupt status (im2.go)
+	ctc  ctcState    // CTC channels (ctc.go)
 	unm  *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
 }
 
@@ -191,6 +196,7 @@ func New() *Machine {
 	m.CPU.Reset()
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	m.im2.lastAck = -1
+	m.ctc.reset()
 	return m
 }
 
@@ -388,6 +394,8 @@ func (m *Machine) SetNextReg(r, v byte) {
 		m.im2Mode(v)
 	case r == 0x20:
 		m.im2Unq(v)
+	case r == 0xC5:
+		m.ctcIntEn(v)
 	case r >= 0xC8 && r <= 0xCA:
 		m.im2ClearStatus(r, v)
 	case r == 0x07:
@@ -633,6 +641,9 @@ func (m *Machine) in(a uint16) byte {
 		if v, ok := versionRead(m.sel); ok { // machine ID and core version (version.go)
 			return v
 		}
+		if m.sel == 0xC5 { // CTC interrupt enables (ctc.go)
+			return m.ctcIntEnRead()
+		}
 		if v, ok := m.im2Read(m.sel); ok { // interrupt control and status (im2.go)
 			return v
 		}
@@ -643,6 +654,8 @@ func (m *Machine) in(a uint16) byte {
 		return m.spriteStatus()
 	case isDMAPort(a):
 		return m.dmaRead(a)
+	case a&0xF8FF == 0x183B: // CTC (ctc.go)
+		return m.ctcRead(ctcChannel(a))
 	case a&0x00FF == 0xFE:
 		// The key matrix: address bits 8-15 select half-rows (active low),
 		// bits 0-4 are the keys (0 = pressed). Bits 5-7 read as 1: EAR input
@@ -682,6 +695,8 @@ func (m *Machine) out(a uint16, v byte) {
 		m.spritePatWrite(v)
 	case isDMAPort(a):
 		m.dmaWrite(a, v)
+	case a&0xF8FF == 0x183B: // CTC (ctc.go)
+		m.ctcWrite(ctcChannel(a), v)
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
 		m.beeperWrite(v) // bits 4 (EAR) and 3 (MIC): sound.go

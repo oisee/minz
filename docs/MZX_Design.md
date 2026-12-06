@@ -291,8 +291,11 @@ ULANext (NextReg `$43` bit 0, format `$42`); sound is TurboSound (3 AY) plus the
 the core's `audio_mixer.vhd`). Interrupts: the frame and line interrupts as pulses, or in
 hardware IM2 mode (NextReg `$C0` bit 0) as held, vectored requests on the core's device
 daisy chain (line > CTC > ULA, cleared by RETI), with the status registers `$C8`-`$CA` and
-`$20`. The identification registers read as core 3.02.03 on an issue 5 board (`$00` = `$0A`,
-`$01` = `$32`, `$0E` = `$03`, `$0F` = `$03`; `pkg/nextzx/version.go`). Not modelled include CTC and UART (and their interrupts), ULA+, LoRes, Timex modes,
+`$20`. The CTC has the core's four channels (ports `$183B`-`$1B3B`; `$1C3B`-`$1F3B` read 0):
+timer and counter modes on the 28 MHz clock (prescaler 16/256, time constant, soft reset,
+trigger edge and wait, channel n-1 clocking channel n), ZC/TO as interrupt devices 3-6 with
+the `$C5` enables, read-back of the down counter (`pkg/nextzx/ctc.go`). The identification registers read as core 3.02.03 on an issue 5 board (`$00` = `$0A`,
+`$01` = `$32`, `$0E` = `$03`, `$0F` = `$03`; `pkg/nextzx/version.go`). Not modelled include the UART (and its interrupts), ULA+, LoRes, Timex modes,
 contention and the EAR input. `mzx --model next --help`
 lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
@@ -305,7 +308,7 @@ snapshot dump and the unmodelled-access trace:
 | `--profile-fbcrc ula\|render` | `ula` (default): CRC of the 6912 bytes of ULA bitmap + attributes of bank 5, or bank 7 when port `$7FFD` bit 3 selects the shadow screen. `render`: CRC of the rendered 320x256 RGBA frame |
 | `--snap N` | After frame N (counted from 0), dump RAM, NextRegs and CPU registers to a directory |
 | `--snap-dir DIR` | Snapshot directory (default `snap_N`) |
-| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), nonzero CTC/UART/DMA interrupt enables, and whether hardware IM2, ULANext and the beeper were used: a quick first look at why a program written for the real machine misbehaves |
+| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), nonzero UART/DMA interrupt enables, whether hardware IM2, ULANext and the beeper were used, and the CTC channels' ZC/TO counts: a quick first look at why a program written for the real machine misbehaves |
 
 Profile line (all T-states are CPU T-states at the frame's speed):
 

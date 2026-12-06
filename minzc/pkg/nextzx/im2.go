@@ -35,10 +35,11 @@ package nextzx
 // a NextReg $20 write, cleared by writing 1 to its bit in $C8-$CA; the read
 // value is the status OR the pending request, in both modes.
 //
-// Modelled sources: the ULA frame interrupt and the line interrupt (the
-// only ones the model generates), and NextReg $20 writes for the line, ULA
-// and CTC 0-3 bits (int_unq: an interrupt regardless of the enables).
-// Not modelled: CTC timers and UART interrupts, the expansion bus /INT,
+// Modelled sources: the ULA frame interrupt, the line interrupt, CTC
+// channels 0-3, and NextReg $20 writes for the line, ULA and CTC 0-3 bits
+// (int_unq: an interrupt regardless of the enables).
+// The CTC (ctc.go) is the source of devices 3-6 (its ZC/TO).
+// Not modelled: UART interrupts, the expansion bus /INT,
 // interrupting the DMA ($CC-$CE: here no interrupt is taken while the DMA
 // holds the bus, as before), the stackless NMI ($C0 bit 3) and the NMI.
 // UNVERIFIED: the acknowledge is taken at an instruction boundary like the
@@ -57,9 +58,11 @@ const (
 )
 
 type im2State struct {
-	dev     [im2Devices]byte
-	status  uint16 // int_status per device
-	lastAck int    // device of the last hardware IM2 acknowledge (-1: none yet)
+	dev      [im2Devices]byte
+	status   uint16 // int_status per device
+	lastAck  int    // device of the last hardware IM2 acknowledge (-1: none yet)
+	pulses   int    // interrupt pulses raised (profiler)
+	pulseDev int    // device of the last pulse
 }
 
 // hwIM2 reports NextReg $C0 bit 0: hardware IM2 mode.
@@ -71,15 +74,23 @@ func (m *Machine) hwIM2() bool { return m.Regs[0xC0]&1 != 0 }
 func (m *Machine) intSource(dev, t int) {
 	m.im2.status |= 1 << dev
 	if !m.hwIM2() {
-		m.raiseInt(t)
+		m.pulseFrom(dev, t)
 		return
 	}
 	if m.im2.dev[dev] == im2Idle {
 		m.im2.dev[dev] = im2Request
 	}
 	if dev == im2ULA && m.CPU.IM != 2 { // the EXCEPTION device: o_pulse_en
-		m.raiseInt(t)
+		m.pulseFrom(dev, t)
 	}
+}
+
+// pulseFrom raises the interrupt pulse for device dev and records the
+// source for the profiler.
+func (m *Machine) pulseFrom(dev, t int) {
+	m.im2.pulses++
+	m.im2.pulseDev = dev
+	m.raiseInt(t)
 }
 
 // im2Waiting reports whether a hardware IM2 request could be acknowledged

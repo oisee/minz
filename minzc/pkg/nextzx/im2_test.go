@@ -240,23 +240,25 @@ func TestTrackUnmodelled(t *testing.T) {
 	m.TrackUnmodelled(true)
 	m.SetNextReg(0x05, 0x10) // peripheral 1: not modelled
 	m.SetNextReg(0x14, 0x00) // global transparency: modelled
-	m.SetNextReg(0xC5, 0x01) // CTC 0 interrupt enable
+	m.SetNextReg(0xC5, 0x01) // CTC 0 interrupt enable: modelled
+	m.SetNextReg(0xC6, 0x01) // UART interrupt enable: not modelled
 	m.SetNextReg(0xC0, 0x01)
-	m.out(0x183B, 0x85) // CTC channel 0
+	m.out(0x183B, 0x85) // CTC channel 0: modelled
+	m.out(0x143B, 0x01) // UART 0: not modelled
 	m.out(0x00FE, 0x10) // beeper: modelled
 	m.in(0xFADF)        // Kempston mouse buttons
 	var b strings.Builder
 	m.WriteUnmodelled(&b)
 	out := b.String()
 	for _, want := range []string{
-		"hw-im2 true", "beeper edges 1", "CTC $C5 1",
-		"nextreg $05: 1 writes", "port $183B: 1 writes", "port $FADF: 0 writes, 1 reads",
+		"hw-im2 true", "beeper edges 1", "UART $C6 1", "ctc: ZC/TO counts 0 0 0 0, control words 80 00 00 00",
+		"nextreg $05: 1 writes", "port $143B: 1 writes", "port $FADF: 0 writes, 1 reads",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-	for _, bad := range []string{"nextreg $14", "port $00FE"} {
+	for _, bad := range []string{"nextreg $14", "port $00FE", "port $183B", "nextreg $C5", "CTC $C5"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("modelled access %q listed:\n%s", bad, out)
 		}
