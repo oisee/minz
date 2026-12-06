@@ -35,6 +35,10 @@ type Report struct {
 	Target    string     `json:"target"`
 	Model     string     `json:"model"`
 	Functions []FuncCost `json:"functions"`
+	// Mode is "mz" (compiled by mz) or "mza" (hand-written assembly).
+	Mode string `json:"mode"`
+	// Assumptions lists what the bounds take for granted.
+	Assumptions []string `json:"assumptions"`
 }
 
 // FuncCost is the bound of one function: T-states from its first
@@ -48,6 +52,17 @@ type FuncCost struct {
 	Reasons []string   `json:"reasons"`
 	Callees []string   `json:"callees"`
 	Loops   []LoopCost `json:"loops"`
+	// Address is the entry address in the analysed image.
+	Address int `json:"address"`
+	// Size is the number of bytes of the instructions reachable from the
+	// entry without entering another function (code shared by several
+	// functions counts in each).
+	Size int `json:"size"`
+	// SelfMax is the part of Max spent in the function's own instructions
+	// (CALL instructions included) on the worst path; WorstPath lists the
+	// calls and loops of that path. Both only for bounded functions.
+	SelfMax   *int64     `json:"self_max,omitempty"`
+	WorstPath []PathStep `json:"worst_path,omitempty"`
 }
 
 // LoopCost describes one natural loop of a function.
@@ -96,7 +111,13 @@ const (
 	inf int64 = math.MaxInt64
 )
 
-type cost struct{ min, max int64 }
+// cost is a [min, max] range of T-states. path records the calls and loops
+// on a path that realises max (the worst path of the report); it never takes
+// part in a bound.
+type cost struct {
+	min, max int64
+	path     *trail
+}
 
 func sat(a, b int64) int64 {
 	if a == inf || b == inf {
@@ -109,7 +130,7 @@ func sat(a, b int64) int64 {
 }
 
 func (a cost) add(b cost) cost {
-	c := cost{sat(a.min, b.min), sat(a.max, b.max)}
+	c := cost{min: sat(a.min, b.min), max: sat(a.max, b.max), path: concat(a.path, b.path)}
 	if c.max == limit {
 		c.max = inf
 	}
@@ -117,7 +138,11 @@ func (a cost) add(b cost) cost {
 }
 
 func (a cost) join(b cost) cost {
-	return cost{min(a.min, b.min), max(a.max, b.max)}
+	c := cost{min: min(a.min, b.min), max: max(a.max, b.max), path: a.path}
+	if b.max > a.max {
+		c.path = b.path
+	}
+	return c
 }
 
 func times(n int64, v int64) int64 {
@@ -152,6 +177,11 @@ type summary struct {
 	reasons []string
 	callees []string
 	loops   []LoopCost
+	size    int
+	// broken is set when the function, or a function it calls, breaks stack
+	// discipline: no call of it is known to return to its caller, so it has
+	// no bound either way.
+	broken bool
 }
 
 type analyzer struct {
@@ -161,6 +191,9 @@ type analyzer struct {
 	inSCC   map[*Func]map[*Func]bool
 	patched map[*Func][]string
 	stores  map[int]bool // every address an absolute store writes
+	// depth is, per function that passed the stack check, the stack depth
+	// in bytes before each instruction, relative to the entry.
+	depth map[*Func]map[int]int
 }
 
 // patchedRange reports whether an absolute store writes into [addr, addr+n).
@@ -176,7 +209,7 @@ func (a *analyzer) patchedRange(addr, n int) bool {
 // Analyze bounds every function of the program. target names the backend
 // for the report ("z80" or "z80n").
 func Analyze(p *Program, facts Facts, target string) *Report {
-	a := &analyzer{p: p, facts: facts, done: map[*Func]*summary{}, inSCC: map[*Func]map[*Func]bool{}, patched: map[*Func][]string{}, stores: map[int]bool{}}
+	a := &analyzer{p: p, facts: facts, done: map[*Func]*summary{}, inSCC: map[*Func]map[*Func]bool{}, patched: map[*Func][]string{}, stores: map[int]bool{}, depth: map[*Func]map[int]int{}}
 	a.findPatches()
 	for _, scc := range a.sccs() {
 		set := map[*Func]bool{}
@@ -196,14 +229,24 @@ func Analyze(p *Program, facts Facts, target string) *Report {
 				a.inSCC[f] = set
 			}
 		}
+		broken := false
 		for _, f := range scc {
 			a.done[f] = a.function(f)
+			broken = broken || a.done[f].broken
+		}
+		// Members of a recursive cycle call each other: one that breaks
+		// stack discipline breaks all of them.
+		if broken {
+			for _, f := range scc {
+				a.done[f].broken = true
+				a.done[f].c = cost{min: 0, max: inf}
+			}
 		}
 	}
-	r := &Report{Version: 1, Target: target, Model: "cpu-uncontended", Functions: []FuncCost{}}
+	r := &Report{Version: 1, Target: target, Model: "cpu-uncontended", Functions: []FuncCost{}, Mode: p.Mode, Assumptions: assumptions(p)}
 	for _, f := range p.Funcs {
 		s := a.done[f]
-		fc := FuncCost{Name: f.Name, Min: s.c.min, Reasons: s.reasons, Callees: s.callees, Loops: s.loops, Status: "unbounded"}
+		fc := FuncCost{Name: f.Name, Min: s.c.min, Reasons: s.reasons, Callees: s.callees, Loops: s.loops, Status: "unbounded", Address: f.Entry, Size: s.size}
 		if fc.Reasons == nil {
 			fc.Reasons = []string{}
 		}
@@ -217,6 +260,12 @@ func Analyze(p *Program, facts Facts, target string) *Report {
 			m := s.c.max
 			fc.Max = &m
 			fc.Status = "bounded"
+			steps, callees := s.c.path.steps()
+			self := m - callees
+			fc.SelfMax = &self
+			if len(steps) > 0 {
+				fc.WorstPath = steps
+			}
 		}
 		r.Functions = append(r.Functions, fc)
 	}
@@ -249,15 +298,13 @@ func (a *analyzer) findPatches() {
 			if !ok {
 				continue
 			}
-			victim := a.p.Nodes[pc]
-			if victim.Owner == nil {
-				continue
-			}
 			by := "code outside functions"
 			if n.Owner != nil {
 				by = n.Owner.Name
 			}
-			a.patched[victim.Owner] = append(a.patched[victim.Owner], fmt.Sprintf("opcode patched: %s stores into the instruction at %s", by, a.p.label(pc)))
+			for _, victim := range a.p.ownersOf(pc) {
+				a.patched[victim] = append(a.patched[victim], fmt.Sprintf("opcode patched: %s stores into the instruction at %s", by, a.p.label(pc)))
+			}
 		}
 	}
 }
@@ -267,23 +314,23 @@ func (a *analyzer) raw(f *Func, n *Node) []edge {
 	in := n.Instr
 	at := a.p.label(n.PC)
 	dest := func(to int, c cost) edge {
-		if m := a.p.Nodes[to]; m != nil && m.Owner == f {
+		if a.p.owns(f, to) {
 			return edge{to: to, c: c, callee: -1}
 		}
 		if g := a.p.entries[to]; g != nil {
 			return edge{to: exitPC, c: c, callee: to}
 		}
 		if m := a.p.Nodes[to]; m != nil && m.Owner != nil {
-			return edge{to: exitPC, c: cost{c.min, inf}, callee: -1, reason: fmt.Sprintf("jump into the body of %s at %s", m.Owner.Name, a.p.label(to))}
+			return edge{to: exitPC, c: cost{min: c.min, max: inf}, callee: -1, reason: fmt.Sprintf("jump into the body of %s at %s", m.Owner.Name, a.p.label(to))}
 		}
-		return edge{to: exitPC, c: cost{c.min, inf}, callee: -1, reason: fmt.Sprintf("control leaves the function at %s to $%04X", at, to)}
+		return edge{to: exitPC, c: cost{min: c.min, max: inf}, callee: -1, reason: fmt.Sprintf("control leaves the function at %s to $%04X", at, to)}
 	}
-	t, nt := cost{int64(in.Taken), int64(in.Taken)}, cost{int64(in.NotTaken), int64(in.NotTaken)}
+	t, nt := cost{min: int64(in.Taken), max: int64(in.Taken)}, cost{min: int64(in.NotTaken), max: int64(in.NotTaken)}
 	call := func(c cost) edge {
-		if m := a.p.Nodes[in.Next]; m != nil && m.Owner == f {
+		if a.p.owns(f, in.Next) {
 			return edge{to: in.Next, c: c, callee: in.Target}
 		}
-		return edge{to: exitPC, c: cost{c.min, inf}, callee: -1, reason: fmt.Sprintf("call at %s is the last instruction of the function", at)}
+		return edge{to: exitPC, c: cost{min: c.min, max: inf}, callee: -1, reason: fmt.Sprintf("call at %s is the last instruction of the function", at)}
 	}
 	switch in.Kind {
 	case Seq:
@@ -301,23 +348,23 @@ func (a *analyzer) raw(f *Func, n *Node) []edge {
 	case CallCC:
 		return []edge{call(t), dest(in.Next, nt)}
 	case Restart:
-		return []edge{{to: in.Next, c: cost{t.min, inf}, callee: -1, reason: fmt.Sprintf("RST $%02X at %s: restart target not modelled", in.Target, at)}}
+		return []edge{{to: in.Next, c: cost{min: t.min, max: inf}, callee: -1, reason: fmt.Sprintf("RST $%02X at %s: restart target not modelled", in.Target, at)}}
 	case JumpIndirect:
-		return []edge{{to: exitPC, c: cost{t.min, inf}, callee: -1, reason: fmt.Sprintf("indirect jump at %s", at)}}
+		return []edge{{to: exitPC, c: cost{min: t.min, max: inf}, callee: -1, reason: fmt.Sprintf("indirect jump at %s", at)}}
 	case Halt:
-		return []edge{{to: exitPC, c: cost{t.min, inf}, callee: -1, reason: fmt.Sprintf("HALT at %s", at)}}
+		return []edge{{to: exitPC, c: cost{min: t.min, max: inf}, callee: -1, reason: fmt.Sprintf("HALT at %s", at)}}
 	case BlockRepeat:
 		mnemonic := n.Text
 		if i := indexSpace(mnemonic); i >= 0 {
 			mnemonic = mnemonic[:i]
 		}
-		e := dest(in.Next, cost{nt.min, inf})
+		e := dest(in.Next, cost{min: nt.min, max: inf})
 		if e.reason == "" {
 			e.reason = fmt.Sprintf("%s at %s: repeat count not proved", mnemonic, at)
 		}
 		return []edge{e}
 	}
-	return []edge{{to: exitPC, c: cost{0, inf}, callee: -1, reason: fmt.Sprintf("unsupported instruction encoding at %s", at)}}
+	return []edge{{to: exitPC, c: cost{min: 0, max: inf}, callee: -1, reason: fmt.Sprintf("unsupported instruction encoding at %s", at)}}
 }
 
 func indexSpace(s string) int {
@@ -341,7 +388,7 @@ func (a *analyzer) reach(f *Func) []int {
 			continue
 		}
 		n := a.p.Nodes[pc]
-		if n == nil || n.Owner != f {
+		if n == nil || !a.p.owns(f, pc) {
 			continue
 		}
 		seen[pc] = true
@@ -439,8 +486,8 @@ func (a *analyzer) function(f *Func) (s *summary) {
 	s = &summary{}
 	// A patched opcode or branch can change any path: no bound either way.
 	defer func() {
-		if len(a.patched[f]) > 0 {
-			s.c = cost{0, inf}
+		if len(a.patched[f]) > 0 || s.broken {
+			s.c = cost{min: 0, max: inf}
 		}
 	}()
 	for _, r := range a.patched[f] {
@@ -460,21 +507,37 @@ func (a *analyzer) function(f *Func) (s *summary) {
 	}
 	if f.Alias != nil {
 		c, name, reason := a.callee(f, f.Entry)
+		c.path = callTrail(name, true, c.max)
 		s.c, s.callees = c, []string{name}
+		s.broken = a.brokenCallee(f.Entry)
 		if reason != "" {
 			s.reasons = addReason(s.reasons, reason)
 		}
 		return s
 	}
 	if h, ok := MatchHelper(a.p.Binary, a.p.Origin, f.Entry); ok && !a.patchedRange(f.Entry, len(h.Body)) && len(s.reasons) == 0 {
-		s.c = cost{int64(h.Min), int64(h.Max)}
+		s.c = cost{min: int64(h.Min), max: int64(h.Max)}
 		return s
 	}
 	nodes := a.reach(f)
+	for _, pc := range nodes {
+		s.size += len(a.p.Nodes[pc].Bytes)
+	}
 	if len(nodes) == 0 {
-		s.c = cost{0, inf}
+		s.c = cost{min: 0, max: inf}
 		s.reasons = addReason(s.reasons, "no code at the entry")
 		return s
+	}
+	if a.p.stackCheck {
+		depth, reasons := a.stackDepths(f, nodes)
+		for _, r := range reasons {
+			s.reasons = addReason(s.reasons, r)
+		}
+		if len(reasons) > 0 {
+			s.broken = true
+		} else {
+			a.depth[f] = depth
+		}
 	}
 	// Edges with callee costs folded in; pruning marks are applied later.
 	edges := map[int][]edge{}
@@ -490,6 +553,10 @@ func (a *analyzer) function(f *Func) (s *summary) {
 				if reason != "" {
 					s.reasons = addReason(s.reasons, reason)
 				}
+				if a.brokenCallee(e.callee) {
+					s.broken = true
+				}
+				c.path = callTrail(name, e.to == exitPC, c.max)
 				e.c = e.c.add(c)
 			}
 			edges[pc] = append(edges[pc], e)
@@ -503,7 +570,7 @@ func (a *analyzer) function(f *Func) (s *summary) {
 	g := newGraph(f.Entry, nodes, edges)
 	if !g.reducible() {
 		s.reasons = addReason(s.reasons, fmt.Sprintf("irreducible control flow in %s", f.Name))
-		s.c = cost{g.shortest(), inf}
+		s.c = cost{min: g.shortest(), max: inf}
 		return s
 	}
 	loops := g.loops()
@@ -519,7 +586,7 @@ func (a *analyzer) function(f *Func) (s *summary) {
 	c, ok := paths[exitPC]
 	if !ok {
 		s.reasons = addReason(s.reasons, "no path returns")
-		c = cost{0, inf}
+		c = cost{min: 0, max: inf}
 	} else if c.min == inf { // every path was pruned from the minimum: keep a trivial one
 		c.min = 0
 	}
@@ -531,6 +598,17 @@ func (a *analyzer) function(f *Func) (s *summary) {
 	return s
 }
 
+// brokenCallee reports whether the function entered at addr breaks stack
+// discipline, itself or through its callees.
+func (a *analyzer) brokenCallee(addr int) bool {
+	g := a.p.entries[addr]
+	if g == nil {
+		return false
+	}
+	s := a.done[g]
+	return s != nil && s.broken
+}
+
 // callee returns the cost of entering the function at addr.
 func (a *analyzer) callee(f *Func, addr int) (cost, string, string) {
 	if h, ok := MatchHelper(a.p.Binary, a.p.Origin, addr); ok && !a.patchedRange(addr, len(h.Body)) {
@@ -538,26 +616,26 @@ func (a *analyzer) callee(f *Func, addr int) (cost, string, string) {
 		if g := a.p.entries[addr]; g != nil {
 			name = g.Name
 		}
-		return cost{int64(h.Min), int64(h.Max)}, name, ""
+		return cost{min: int64(h.Min), max: int64(h.Max)}, name, ""
 	}
 	g := a.p.entries[addr]
 	if g == nil {
-		return cost{0, inf}, fmt.Sprintf("$%04X", addr), fmt.Sprintf("call to $%04X: not a function of the image", addr)
+		return cost{min: 0, max: inf}, fmt.Sprintf("$%04X", addr), fmt.Sprintf("call to $%04X: not a function of the image", addr)
 	}
 	if set := a.inSCC[f]; set != nil && set[g] {
-		return cost{0, inf}, g.Name, ""
+		return cost{min: 0, max: inf}, g.Name, ""
 	}
 	s := a.done[g]
 	if s == nil { // cannot happen: callees are done first
-		return cost{0, inf}, g.Name, fmt.Sprintf("call %s: not analysed", g.Name)
+		return cost{min: 0, max: inf}, g.Name, fmt.Sprintf("call %s: not analysed", g.Name)
 	}
 	if len(s.reasons) == 0 && s.c.max != inf {
 		return s.c, g.Name, ""
 	}
 	if g.Runtime {
-		return cost{s.c.min, inf}, g.Name, fmt.Sprintf("helper %s: no bound", g.Name)
+		return cost{min: s.c.min, max: inf}, g.Name, fmt.Sprintf("helper %s: no bound", g.Name)
 	}
-	return cost{s.c.min, inf}, g.Name, fmt.Sprintf("call %s: no bound", g.Name)
+	return cost{min: s.c.min, max: inf}, g.Name, fmt.Sprintf("call %s: no bound", g.Name)
 }
 
 // pruneGuards drops, from the minimum only, the skipping arm of the entry
@@ -578,13 +656,13 @@ func (a *analyzer) pruneGuards(f *Func, edges map[int][]edge, byHead map[int]*lo
 		pc := h
 		for steps := 0; steps < 64; steps++ {
 			n := a.p.Nodes[pc]
-			if n == nil || n.Owner != f || n.Instr.Kind != Seq {
+			if n == nil || !a.p.owns(f, pc) || n.Instr.Kind != Seq {
 				break
 			}
 			pc = n.Instr.Next
 		}
 		n := a.p.Nodes[pc]
-		if n == nil || n.Owner != f || n.Instr.Kind != JumpCC && n.Instr.Kind != RetCC || n.Bytes[0] == 0x10 || len(edges[pc]) != 2 || l.members[pc] {
+		if n == nil || !a.p.owns(f, pc) || n.Instr.Kind != JumpCC && n.Instr.Kind != RetCC || n.Bytes[0] == 0x10 || len(edges[pc]) != 2 || l.members[pc] {
 			continue
 		}
 		es := edges[pc]
@@ -689,11 +767,15 @@ func (a *analyzer) summarize(f *Func, g *graph, l *loop, byHead map[int]*loop, s
 		case !repeats:
 			c = p
 		case !proved:
-			c = cost{p.min, inf}
+			c = cost{min: p.min, max: inf}
 		default:
 			c.max = sat(times(back, iter.max), p.max)
 			if c.max == limit {
 				c.max = inf
+			}
+			c.path = p.path
+			if back > 0 {
+				c.path = loopTrail(label, back, iter.max, iter.path, p.path)
 			}
 			c.min = p.min
 			if exact {

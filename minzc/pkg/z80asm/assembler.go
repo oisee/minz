@@ -298,6 +298,20 @@ type Result struct {
 	Warnings   []string
 	EZ80       bool     // assembled (at least partly) for the eZ80: addresses are 24-bit
 	Display    []string // DISPLAY output of the final pass, one entry per directive
+	// Notes lists, in source order, every line that defines a label or
+	// carries a comment (after INCLUDE and local-label expansion). Tools that
+	// read directives written as comments (mza --emit-costs reads "; @func")
+	// use it; assembly ignores it.
+	Notes []SourceNote
+}
+
+// SourceNote is one labelled or commented source line.
+type SourceNote struct {
+	Line    int
+	Label   string // as a symbol key (scope-qualified, case-normalised); "" for none or EQU
+	Comment string
+	// Body is set when the line also has an instruction or directive.
+	Body bool
 }
 
 // ListingLine represents a line in the assembly listing
@@ -307,6 +321,9 @@ type ListingLine struct {
 	LineNumber int
 	SourceLine string
 	Label      string
+	// Directive is the line's directive (DB, DS, INCBIN, ...) when the bytes
+	// are data rather than an instruction; "" for instructions.
+	Directive string
 }
 
 // AssembledInstruction represents a fully assembled instruction
@@ -629,8 +646,19 @@ func (a *Assembler) AssembleString(source string) (*Result, error) {
 			LineNumber: inst.Line.Number,
 			SourceLine: formatSourceLine(inst.Line),
 			Label:      inst.Line.Label,
+			Directive:  inst.Line.Directive,
 		}
 		result.Listing = append(result.Listing, listing)
+	}
+	for _, line := range a.lines {
+		if line.Label == "" && line.Comment == "" {
+			continue
+		}
+		note := SourceNote{Line: line.Number, Comment: line.Comment, Body: line.Mnemonic != "" || line.Directive != ""}
+		if line.Label != "" && line.Directive != "EQU" {
+			note.Label = a.symbolKey(line.Label)
+		}
+		result.Notes = append(result.Notes, note)
 	}
 
 	return result, nil

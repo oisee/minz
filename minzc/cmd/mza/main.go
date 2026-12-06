@@ -22,6 +22,8 @@ var (
 	verbose       bool
 	optSize       bool
 	optSpeed      bool
+	emitCosts     string
+	costListing   string
 )
 
 var rootCmd = &cobra.Command{
@@ -90,7 +92,10 @@ EXAMPLES:
   mza -l program.lst program.a80      # Generate listing
   mza -s symbols.sym program.a80      # Generate symbol table
   mza -v program.a80                  # Verbose output
-  mza program.asm                     # .asm extension also accepted`,
+  mza program.asm                     # .asm extension also accepted
+  mza prog.a80 -o prog.bin --emit-costs prog.costs.json
+                                      # T-state bounds per function
+                                      # (mark entries with "; @func")`,
 	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		inputFile := args[0]
@@ -229,6 +234,16 @@ EXAMPLES:
 			}
 		}
 
+		if emitCosts != "" {
+			if err := writeCosts(result, target, emitCosts, costListing); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+		} else if costListing != "" {
+			fmt.Fprintf(os.Stderr, "Error: --cost-listing needs --emit-costs\n")
+			os.Exit(1)
+		}
+
 		// Generate symbol file if requested
 		if symbolFile != "" {
 			if err := generateSymbolFile(symbolFile, result); err != nil {
@@ -272,6 +287,10 @@ func init() {
 	// Optimization options (affect JRS pseudo-instruction)
 	rootCmd.Flags().BoolVar(&optSize, "Osize", false, "optimize for code size: JRS→JR where in range (2B), JP when not (3B)")
 	rootCmd.Flags().BoolVar(&optSpeed, "Ospeed", false, "optimize for speed: JRS→JP always (3B, 10T, no range limit)")
+
+	// Cost report
+	rootCmd.Flags().StringVar(&emitCosts, "emit-costs", "", "write per-function T-state bounds as JSON (docs/Cost_Report.md); entries: '; @func' labels, CALL targets, program entry")
+	rootCmd.Flags().StringVar(&costListing, "cost-listing", "", "with --emit-costs: write a listing with a '; cost' line before each function")
 
 	// General options
 	rootCmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
