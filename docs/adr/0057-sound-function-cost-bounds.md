@@ -40,7 +40,10 @@ final bytes say what runs.
    from proofs: HIR `StaticLoop` facts mapped to emitted labels as the scorer
    maps them, the body of a top-tested loop whose test moved to the latch
    (rotation, or a DJNZ at the latch), and `TermDJNZ` loops entered with a
-   constant counter. No proof means no maximum. Never a default count.
+   constant counter; and, from the image alone, counter loops (DJNZ or
+   `DEC r`/`JR NZ` latches, counter written nowhere else in the loop, every
+   entry loading the same constant; see the cost report document). No proof
+   means no maximum. Never a default count.
 5. **Max and min.** Max is the longest path with each loop as
    `back-edges x longest iteration + longest exit path`. Min is the shortest
    path; a proved loop whose only exit is its controlling test contributes

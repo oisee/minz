@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"math/rand"
 	"regexp"
 	"strconv"
@@ -80,6 +81,64 @@ unsigned char twice(unsigned char x){return clampc(x,5,50)+sum8();}
 unsigned char grid2(void){unsigned char s=0;unsigned char i,j;for(i=0;i<3;i++)for(j=0;j<8;j++)s+=grid[j]^i;return s;}
 `
 
+// costOracleArith uses the inline divide and multiply loops, whose trip
+// counts the report proves from the image (counter loops).
+const costOracleArith = `fun d8(a: u8, b: u8) -> u8 { return a / b }
+fun m8(a: u8, b: u8) -> u8 { return a % b }
+fun sd8(a: i8, b: i8) -> i8 { return a / b }
+fun sm8(a: i8, b: i8) -> i8 { return a % b }
+fun d16(a: u16, b: u16) -> u16 { return a / b }
+fun m16(a: u16, b: u16) -> u16 { return a % b }
+fun sd16(a: i16, b: i16) -> i16 { return a / b }
+fun sm16(a: i16, b: i16) -> i16 { return a % b }
+fun mul16(a: u16, b: u16) -> u16 { return a * b }
+fun smul16(a: i16, b: i16) -> i16 { return a * b }
+fun mulw(a: u16, b: u8) -> u16 { return a * (b as u16) }
+fun mulbb(a: u8, b: u8) -> u16 { return (a as u16) * (b as u16) }
+fun cdiv(a: u8) -> u8 { return a / 7 + a % 10 }
+fun mix(a: u16, b: u8) -> u16 {
+  var s: u16 = 0
+  for i in 0..4 { s = s + a / (u16(b) + 1) }
+  return s % 1000 + a * 3
+}
+fun step3(x: u16) -> u16 { return x + 3 }
+fun pick(x: u16, y: u16) -> u16 {
+  if x < y { return y - x }
+  return x / 3
+}
+fun callloop(a: u16) -> u16 {
+  var s: u16 = 0
+  var i: u8 = 0
+  while i < 3 {
+    s = s + step3(a)
+    i = i + 1
+  }
+  return s
+}
+fun callloop2(a: u16, b: u16) -> u16 {
+  var s: u16 = 0
+  var i: u16 = 0
+  while i < 5 {
+    s = s + pick(a, b + i)
+    i = i + 1
+  }
+  return s
+}
+fun main() { }
+`
+
+const costOracleArithC = `unsigned char d8(unsigned char a,unsigned char b){return a/b;}
+unsigned char m8(unsigned char a,unsigned char b){return a%b;}
+signed char sd8(signed char a,signed char b){return a/b;}
+unsigned int d16(unsigned int a,unsigned int b){return a/b;}
+unsigned int m16(unsigned int a,unsigned int b){return a%b;}
+int sd16(int a,int b){return a/b;}
+int sm16(int a,int b){return a%b;}
+unsigned int mul16(unsigned int a,unsigned int b){return a*b;}
+int smul16(int a,int b){return a*b;}
+unsigned int mulw(unsigned int a,unsigned char b){return a*b;}
+`
+
 // costOracleCase lists the functions that must come out bounded: each is
 // loop-free or has loops with proved trip counts. strl must be unbounded.
 type costOracleCase struct {
@@ -91,6 +150,8 @@ type costOracleCase struct {
 var costOracleCases = []costOracleCase{
 	{"nanz", costOracleSource, []string{"sum8", "sum16", "clamp", "abs_diff", "count_eq", "any_step", "nested", "mulsum", "caller", "deep"}},
 	{"c", costOracleC, []string{"sum8", "wsum", "clampc", "maxof", "twice", "grid2"}},
+	{"nanz", costOracleArith, []string{"d8", "m8", "sd8", "sm8", "d16", "m16", "sd16", "sm16", "mul16", "smul16", "mulw", "mulbb", "cdiv", "mix", "callloop", "callloop2"}},
+	{"c", costOracleArithC, []string{"d8", "m8", "sd8", "d16", "m16", "sd16", "sm16", "mul16", "smul16", "mulw"}},
 }
 
 var costHeaderParam = regexp.MustCompile(`(\w+): [^=,)]+ = (A|B|C|D|E|H|L|BC|DE|HL|IX|IY)\b`)
@@ -101,9 +162,9 @@ var costHeaderParam = regexp.MustCompile(`(\w+): [^=,)]+ = (A|B|C|D|E|H|L|BC|DE|
 // to its RET, and requires min <= measured <= max for every bounded function
 // (min <= measured for unbounded ones).
 func TestCostReportEmulatorOracle(t *testing.T) {
-	for _, tc := range costOracleCases {
+	for i, tc := range costOracleCases {
 		for _, mode := range []string{"default", "size"} {
-			t.Run(tc.lang+"/"+mode, func(t *testing.T) { runCostOracle(t, tc, mode) })
+			t.Run(fmt.Sprintf("%s%d/%s", tc.lang, i, mode), func(t *testing.T) { runCostOracle(t, tc, mode) })
 		}
 	}
 }
@@ -137,8 +198,7 @@ func runCostOracle(t *testing.T, tc costOracleCase, mode string) {
 			t.Fatalf("%s: want bounded, got %+v\n%s", name, f, s.Assembly)
 		}
 	}
-	strl, _ := report.Function("strl")
-	if strl.Bounded() || len(strl.Reasons) == 0 || !strings.Contains(strl.Reasons[0], "trip count not proved") {
+	if strl, ok := report.Function("strl"); ok && (strl.Bounded() || len(strl.Reasons) == 0 || !strings.Contains(strl.Reasons[0], "trip count not proved")) {
 		t.Fatalf("strl: want unbounded loop, got %+v", strl)
 	}
 	global := func(name string) int {
@@ -148,7 +208,7 @@ func runCostOracle(t *testing.T, tc costOracleCase, mode string) {
 		return assembled.Symbols["v_"+name]
 	}
 	bufAt, gridAt := global("buf"), global("grid")
-	if bufAt == 0 || gridAt == 0 {
+	if (bufAt == 0 || gridAt == 0) && strings.Contains(tc.source, "buf") {
 		t.Fatal("globals not found")
 	}
 	params := map[string][][2]string{}
@@ -179,13 +239,13 @@ func runCostOracle(t *testing.T, tc costOracleCase, mode string) {
 			z := emulator.NewRemogattoZ80()
 			mem := z.Memory()
 			copy(mem[0x8000:], assembled.Binary)
-			for i := 0; i < 16; i++ {
+			for i := 0; i < 16 && bufAt != 0; i++ {
 				mem[bufAt+i] = byte(rng.Intn(8))
 				if run%3 == 0 {
 					mem[bufAt+i] = byte(rng.Intn(256))
 				}
 			}
-			for i := 0; i < 8; i++ {
+			for i := 0; i < 8 && gridAt != 0; i++ {
 				mem[gridAt+i] = byte(rng.Intn(256))
 			}
 			n := rng.Intn(24)
@@ -201,11 +261,20 @@ func runCostOracle(t *testing.T, tc costOracleCase, mode string) {
 			z.SetRegisters(r)
 			for _, p := range params[f.Name] {
 				v := rng.Intn(256)
-				switch run % 4 {
+				wide := len(p[1]) == 2
+				switch run % 5 {
 				case 0:
-					v = []int{0, 1, 3, 7, 10, 20, 200, 255}[rng.Intn(8)]
+					v = []int{0, 1, 3, 7, 10, 20, 0x7f, 0x80, 200, 255}[rng.Intn(10)]
 				case 1:
 					v = rng.Intn(32)
+				case 2:
+					if wide { // operand edges of the 16-bit divide and multiply
+						v = []int{0, 1, 255, 256, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff}[rng.Intn(9)]
+					}
+				case 3:
+					if wide {
+						v = rng.Intn(65536)
+					}
 				}
 				if p[0] == "p" {
 					v = 0xa000

@@ -13,11 +13,17 @@ type LoopOrigin struct {
 // StaticLoop describes a source loop for the refusing final-code cost model.
 // Trips == -1 means unknown. This is diagnostic metadata, not permission to
 // transform a loop. Missing/deleted labels make scoring unsupported.
+// With CallProof, CallTrips is the trip count proved for a loop whose only
+// obstacle to Trips was direct calls of capture-free functions (which cannot
+// write the induction variable); only the cost report (mz --emit-costs)
+// reads it, so lowering and the variant search are unchanged.
 type StaticLoop struct {
 	ID        int
 	Condition string
 	Trips     int64
 	Counted   bool
+	CallProof bool
+	CallTrips int64
 }
 
 type Func struct {

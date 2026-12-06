@@ -274,8 +274,11 @@ f:
 	if got := measure(t, p, at(t, p, "f"), nil); int64(got) != want {
 		t.Fatalf("emulator %d, model %d", got, want)
 	}
+	// The image alone proves both counters (counter loops).
+	r, _ = analyze(t, asm, nil, nil)
+	expect(t, get(t, r, "f"), want, want, "")
 	// One proof missing: the function is unbounded, naming that loop.
-	r, _ = analyze(t, asm, map[string]LoopBound{".o": {Trips: 3, Counted: true}}, nil)
+	r, _ = analyze(t, strings.Replace(asm, "LD B, 4", "LD B, (HL)", 1), map[string]LoopBound{".o": {Trips: 3, Counted: true}}, nil)
 	expect(t, get(t, r, "f"), get(t, r, "f").Min, -1, "loop at .i: trip count not proved")
 }
 
@@ -498,8 +501,17 @@ __mul8:
 	for _, c := range []byte{0, 1, 0x80, 0xff, 0x5a} {
 		within(t, get(t, r, "f"), measure(t, p, at(t, p, "f"), func(z *emulator.RemogattoZ80) { setReg8(t, z, "C", c) }))
 	}
-	// A changed body is no longer the checked helper.
-	r, _ = analyze(t, strings.Replace(asm, "LD D, 8", "LD D, 9", 1), nil, nil)
+	// A changed body is no longer the checked helper; it is analysed like
+	// any code: a constant counter is still a proof (counter loops), a
+	// counter from a register is not.
+	r, p = analyze(t, strings.Replace(asm, "LD D, 8", "LD D, 9", 1), nil, nil)
+	if f := get(t, r, "__mul8"); !f.Bounded() || f.Loops[0].Trips == nil || *f.Loops[0].Trips != [2]int64{9, 9} {
+		t.Fatalf("changed helper: %+v", f)
+	}
+	for _, c := range []byte{0, 1, 0x80, 0xff, 0x5a} {
+		within(t, get(t, r, "f"), measure(t, p, at(t, p, "f"), func(z *emulator.RemogattoZ80) { setReg8(t, z, "C", c) }))
+	}
+	r, _ = analyze(t, strings.Replace(asm, "LD D, 8", "LD D, A", 1), nil, nil)
 	expect(t, get(t, r, "f"), get(t, r, "f").Min, -1, "helper __mul8: no bound")
 }
 

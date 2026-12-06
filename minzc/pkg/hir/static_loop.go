@@ -112,7 +112,7 @@ func (l *lowerer) staticLoopFact(st *WhileStmt) mir2.StaticLoop {
 	if b, ok := countedValue(cmp.R).(*VarRefExpr); ok && muts[b.Name] {
 		return fact
 	}
-	safe := true
+	safe, calls := true, false
 	walkGraceBlocks(body, "", func(_ string, b *Block) {
 		for _, s := range b.Body {
 			switch s.(type) {
@@ -123,15 +123,67 @@ func (l *lowerer) staticLoopFact(st *WhileStmt) mir2.StaticLoop {
 				safe = false
 			}
 			visitStmtExprs(s, func(e Expr) {
-				switch e.(type) {
-				case *CallExpr, *CallIndirectExpr, *LetInExpr, *GenNextExpr, *GenMakeExpr:
+				switch e := e.(type) {
+				case *CallExpr:
+					if l.plainCall(e) {
+						calls = true
+					} else {
+						safe = false
+					}
+				case *CallIndirectExpr, *LetInExpr, *GenNextExpr, *GenMakeExpr:
 					safe = false
 				}
 			})
 		}
 	})
-	if safe {
+	switch {
+	case safe && !calls:
 		fact.Trips = hi - lo
+	case safe:
+		// Calls stay refused for Trips, which drives lowering and the
+		// variant search; the cost report alone reads CallTrips.
+		fact.CallProof, fact.CallTrips = true, hi-lo
 	}
 	return fact
+}
+
+// plainCall reports whether call is a direct call of a top-level function
+// that cannot write the caller's locals: the callee is a function of the
+// module with no captures, the name is not a local or an alias, the call is
+// not a chain method, and no argument names a function (a callback could
+// write its captures). Such a callee cannot change an induction variable
+// that is neither address-taken nor a cell.
+func (l *lowerer) plainCall(call *CallExpr) bool {
+	if call.Method || l.hirFuncs == nil {
+		return false
+	}
+	if _, local := l.env[call.Fn]; local {
+		return false
+	}
+	if _, alias := l.fnAliases[call.Fn]; alias {
+		return false
+	}
+	fn := l.hirFuncs[call.Fn]
+	if fn == nil || len(fn.Captures) > 0 {
+		return false
+	}
+	for _, arg := range call.Args {
+		ok := true
+		walkExpr(arg, func(x Expr) {
+			switch x := x.(type) {
+			case *VarRefExpr:
+				if l.resolveFunc(x) != "" || l.hirFuncs[x.Name] != nil {
+					ok = false
+				}
+			case *AddrOfExpr:
+				if l.resolveFunc(x) != "" {
+					ok = false
+				}
+			}
+		})
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
