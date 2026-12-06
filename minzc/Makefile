@@ -66,6 +66,7 @@ vir-oracle:
 mzx:
 	@echo $$(($(MZX_BUILD_NUM) + 1)) > $(MZX_BUILD_FILE)
 	go build -ldflags "$(MZX_LDFLAGS)" -o mzx ./cmd/mzx
+	go build -tags mzx_headless -ldflags "$(MZX_LDFLAGS)" -o mzx-headless ./cmd/mzx
 
 # Install to system (may require sudo)
 .PHONY: install
@@ -84,7 +85,7 @@ install: all
 .PHONY: install-user
 install-user: all
 	@mkdir -p ~/.local/bin
-	@for f in mz mza mze mzv mzn mzr mzrun mztap mzd mzx mzlsp; do [ -f $$f ] && cp -f $$f ~/.local/bin/ && (codesign -s - ~/.local/bin/$$f 2>/dev/null || true); done
+	@for f in mz mza mze mzv mzn mzr mzrun mztap mzd mzx mzx-headless mzlsp; do [ -f $$f ] && cp -f $$f ~/.local/bin/ && (codesign -s - ~/.local/bin/$$f 2>/dev/null || true); done
 	@echo "MinZ tools installed to ~/.local/bin/"
 
 install-user-but: all-but
@@ -96,7 +97,7 @@ install-user-but: all-but
 # Clean build artifacts
 .PHONY: clean
 clean:
-	rm -f mz mza mze mzv mzn mzr mzrun mztap mzd mzx mzlsp
+	rm -f mz mza mze mzv mzn mzr mzrun mztap mzd mzx mzlsp mzx-headless
 
 # Run basic smoke test
 .PHONY: test
@@ -152,6 +153,7 @@ help:
 	@echo "  mztap - TAP file loader (load .tap via DZRP)"
 	@echo "  mzd   - Z80 disassembler"
 	@echo "  mzx   - ZX Spectrum emulator (T-state accurate)"
+	@echo "          (also builds mzx-headless: no window library; use it in scripts and CI)"
 	@echo ""
 	@echo "Targets:"
 	@echo "  all           - Build all tools"
