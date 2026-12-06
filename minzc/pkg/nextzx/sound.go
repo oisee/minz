@@ -71,12 +71,17 @@ type beeperState struct {
 	edges  []beepEdge // changes in this frame (and after its end, see beeperMix)
 	x, y   float64    // high-pass filter input and output of the last sample
 	spkOff bool       // NextReg $08 bit 4 written 0 (internal speaker disabled)
+	port   byte       // last value written to port $FE
 	n      uint64     // level changes so far (BeeperEdges)
 }
 
 // beeperWrite handles a port $FE write.
 func (m *Machine) beeperWrite(v byte) {
 	b := &m.beep
+	if m.unm != nil && (v^b.port)&0x18 != 0 {
+		m.unm.beepBits++ // bits 3-4 changed, whether or not the mix hears it
+	}
+	b.port = v
 	lv := 0.0
 	if m.Regs[0x06]&0x40 == 0 || b.spkOff { // exc_i = 0
 		if v&0x10 != 0 {

@@ -1,6 +1,9 @@
 package nextzx
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // im2Program: vector table at I = $A0 with $C0 = $61 (vector bits 7-5 =
 // 011): the line interrupt (device 0) reads $A060 -> $8100, the ULA (device
@@ -227,5 +230,35 @@ func TestReg22PulseBit(t *testing.T) {
 	m.CPU.Tstates += 100
 	if v, _ := m.im2Read(0x22); v&0x80 != 0 {
 		t.Fatalf("$22 after the pulse: %02X", v)
+	}
+}
+
+// TrackUnmodelled counts NextRegs and ports the model ignores and reports
+// the feature use; modelled accesses are not listed.
+func TestTrackUnmodelled(t *testing.T) {
+	m := New()
+	m.TrackUnmodelled(true)
+	m.SetNextReg(0x05, 0x10) // peripheral 1: not modelled
+	m.SetNextReg(0x14, 0x00) // global transparency: modelled
+	m.SetNextReg(0xC5, 0x01) // CTC 0 interrupt enable
+	m.SetNextReg(0xC0, 0x01)
+	m.out(0x183B, 0x85) // CTC channel 0
+	m.out(0x00FE, 0x10) // beeper: modelled
+	m.in(0xFADF)        // Kempston mouse buttons
+	var b strings.Builder
+	m.WriteUnmodelled(&b)
+	out := b.String()
+	for _, want := range []string{
+		"hw-im2 true", "beeper edges 1", "CTC $C5 1",
+		"nextreg $05: 1 writes", "port $183B: 1 writes", "port $FADF: 0 writes, 1 reads",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"nextreg $14", "port $00FE"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("modelled access %q listed:\n%s", bad, out)
+		}
 	}
 }

@@ -141,6 +141,7 @@ type Machine struct {
 	dma  dmaState    // zxnDMA (dma.go)
 	beep beeperState // port $FE EAR/MIC (sound.go)
 	im2  im2State    // hardware IM2 devices and interrupt status (im2.go)
+	unm  *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -323,6 +324,9 @@ func (m *Machine) write(a uint16, v byte) {
 func (m *Machine) SetNextReg(r, v byte) {
 	if m.NextReg != nil {
 		m.NextReg(r, v, m.frames, m.CPU.Tstates)
+	}
+	if m.unm != nil {
+		m.unm.nextRegWrite(m, r, v)
 	}
 	switch {
 	case r >= 0x50 && r <= 0x57:
@@ -601,6 +605,12 @@ func (m *Machine) in(a uint16) byte {
 	case a == 0x243B:
 		return m.sel
 	case a == 0x253B:
+		if m.unm != nil && !modelledNextReg[m.sel] {
+			if m.unm.nrW[m.sel]+m.unm.nrR[m.sel] == 0 {
+				m.unm.firstNR[m.sel] = m.frames
+			}
+			m.unm.nrR[m.sel]++
+		}
 		switch m.sel {
 		case 0x1E, 0x1F: // active video line (copper line count)
 			l := m.cuLine(m.rasterNow())
@@ -632,6 +642,9 @@ func (m *Machine) in(a uint16) byte {
 		return m.keys.Read(byte(a>>8)) | 0xE0
 	case a&0xC002 == 0xC000: // $FFFD: register of the selected AY
 		return m.AY[m.ayCur].ReadRegister(m.ayRegs[m.ayCur])
+	}
+	if m.unm != nil {
+		m.unm.port(m, a, false)
 	}
 	return 0xFF
 }
@@ -681,5 +694,9 @@ func (m *Machine) out(a uint16, v byte) {
 		m.ayRegs[m.ayCur] = v & 0x0F
 	case a&0xC002 == 0x8000: // $BFFD
 		m.AY[m.ayCur].WriteRegister(m.ayRegs[m.ayCur], v)
+	default:
+		if m.unm != nil {
+			m.unm.port(m, a, true)
+		}
 	}
 }

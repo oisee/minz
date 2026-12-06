@@ -43,8 +43,8 @@ const nextUsage = `mzx --model next: ZX Spectrum Next subset, headless or in a w
 Window or headless:
   The run is headless when any of --frames, --screenshot, --dump-frames, --every,
   --from, --wav, --psg, --until-halt, --profile, --profile-tag-port, --profile-fbcrc,
-  --snap, --snap-dir, --peek, --stats or --headless is given; otherwise the graphical
-  mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
+  --snap, --snap-dir, --peek, --stats, --trace-unmodelled or --headless is given;
+  otherwise the graphical mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
   --headless              run headless (50 frames unless --frames says otherwise)
   --window                open the window even with --frames N, which then quits after
                           N frames (counted from the last restart); any other headless
@@ -85,6 +85,9 @@ Headless outputs:
   --wav FILE.wav          write the mixed TurboSound and beeper output (44.1 kHz stereo)
   --psg PREFIX            write PREFIX_chipN.psg for each AY that was written
   --stats                 print frame count, CPU speed, Layer 2 state, last PC
+  --trace-unmodelled      after the run, list the NextRegs and ports the program used that
+                          the model ignores (writes, reads, first frame), nonzero CTC/UART/DMA
+                          interrupt enables, and whether hw IM2, ULANext and the beeper were used
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
@@ -139,7 +142,7 @@ type nextConfig struct {
 	speed                     int
 	frames, every, from, snap int
 	shot, dump, wav, psg      string
-	stats, untilHalt          bool
+	stats, untilHalt, unmod   bool
 	profile, tagPort, fbcrc   string
 	snapDir                   string
 	window, headless, noAudio bool
@@ -149,7 +152,7 @@ type nextConfig struct {
 // nextHeadlessFlags are the flags that ask for a headless run: their output
 // or check only exists there. --frames is among them unless --window is given.
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
-	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "headless"}
+	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -171,6 +174,7 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.psg, "psg", "", "")
 	fs.BoolVar(&c.stats, "stats", false, "")
 	fs.BoolVar(&c.untilHalt, "until-halt", false, "")
+	fs.BoolVar(&c.unmod, "trace-unmodelled", false, "")
 	fs.IntVar(&c.speed, "speed", 0, "")
 	fs.Var(&c.peeks, "peek", "")
 	fs.StringVar(&c.video, "video", nextzx.DefaultTiming, "")
@@ -365,6 +369,9 @@ func runNextHeadless(c *nextConfig) {
 		log.Fatal(err)
 	}
 	defer m.Close()
+	if c.unmod {
+		m.TrackUnmodelled(true)
+	}
 	split := func(s string) (string, int) {
 		f, n, err := splitNextArg(s, 10)
 		if err != nil {
@@ -504,6 +511,7 @@ func runNextHeadless(c *nextConfig) {
 		fmt.Printf("frames %d speed x%d layer2 %v mode %d bank %d PC %04X halted %v\n", m.Frames(), m.Speed(),
 			m.Layer2Enabled(), m.Layer2Mode(), m.Regs[0x12], m.CPU.PC(), m.CPU.Halted)
 	}
+	m.WriteUnmodelled(os.Stdout)
 }
 
 func savePNG(path string, rgba []byte) {

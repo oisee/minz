@@ -294,8 +294,8 @@ daisy chain (line > CTC > ULA, cleared by RETI), with the status registers `$C8`
 `$20`. Not modelled include CTC and UART (and their interrupts), ULA+, LoRes, Timex modes,
 contention and the EAR input. `mzx --model next --help`
 lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
-`--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile and the
-snapshot dump:
+`--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
+snapshot dump and the unmodelled-access trace:
 
 | Flag | Description |
 |------|-------------|
@@ -304,6 +304,7 @@ snapshot dump:
 | `--profile-fbcrc ula\|render` | `ula` (default): CRC of the 6912 bytes of ULA bitmap + attributes of bank 5, or bank 7 when port `$7FFD` bit 3 selects the shadow screen. `render`: CRC of the rendered 320x256 RGBA frame |
 | `--snap N` | After frame N (counted from 0), dump RAM, NextRegs and CPU registers to a directory |
 | `--snap-dir DIR` | Snapshot directory (default `snap_N`) |
+| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), nonzero CTC/UART/DMA interrupt enables, and whether hardware IM2, ULANext and the beeper were used: a quick first look at why a program written for the real machine misbehaves |
 
 Profile line (all T-states are CPU T-states at the frame's speed):
 
