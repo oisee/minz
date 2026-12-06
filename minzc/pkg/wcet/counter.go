@@ -66,13 +66,19 @@ func (a *analyzer) counterLoop(f *Func, g *graph, l *loop) (counterProof, bool) 
 	if reg == 0 {
 		return none, false
 	}
-	for pc := range l.members {
-		if controls[pc] || decs[pc] {
-			continue
-		}
-		w, ok := a.writes(a.p.Nodes[pc])
-		if !ok || w&reg != 0 {
+	if depth := a.depth[f]; depth != nil {
+		if !a.counterPreserved(g, l, reg, controls, decs, depth) {
 			return none, false
+		}
+	} else {
+		for pc := range l.members {
+			if controls[pc] || decs[pc] {
+				continue
+			}
+			w, ok := a.writes(a.p.Nodes[pc])
+			if !ok || w&reg != 0 {
+				return none, false
+			}
 		}
 	}
 	trips := int64(-1)
@@ -208,7 +214,7 @@ func (a *analyzer) enteringConstant(f *Func, g *graph, l *loop, p int, reg z80ef
 			return 0, false
 		}
 		n := a.p.Nodes[pc]
-		if n == nil || n.Owner != f {
+		if n == nil || !a.p.owns(f, pc) {
 			return 0, false
 		}
 		if v, ok := a.constantLoad(n, reg); ok {
