@@ -206,6 +206,36 @@ func TestNextWindowControls(t *testing.T) {
 	}
 }
 
+// The host cursor moves the Kempston mouse one count per Next pixel inside
+// the window (fractions carried over, Y counting up), and the buttons and
+// wheel follow the input; leaving the window drops the reference point.
+func TestNextWindowMouse(t *testing.T) {
+	bin := writeNextLiveProgram(t)
+	live, err := newNextLive(parseNextArgs([]string{"--model", "next", "--run", bin + "@$8000"}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.close()
+	at := func(x, y float64) nextInput { return nextInput{mouseIn: true, mouseX: x, mouseY: y} }
+	live.tick(at(100, 100))
+	live.tick(at(110.5, 90))
+	if x, y := live.m.ReadPort(0xFBDF), live.m.ReadPort(0xFFDF); x != 10 || y != 10 {
+		t.Fatalf("after (+10.5, -10): x %d y %d, want 10, 10", x, y)
+	}
+	live.tick(at(111, 90)) // the half count left over completes one
+	if x := live.m.ReadPort(0xFBDF); x != 11 {
+		t.Fatalf("carried fraction: x %d, want 11", x)
+	}
+	live.tick(nextInput{mouseButtons: 1, mouseWheel: 1}) // outside the picture
+	if b := live.m.ReadPort(0xFADF); b != 0xFD {
+		t.Fatalf("left button, wheel up: %02X, want FD", b)
+	}
+	live.tick(at(0, 0)) // a new reference point: no jump
+	if x := live.m.ReadPort(0xFBDF); x != 11 {
+		t.Fatalf("re-entry moved the mouse: x %d", x)
+	}
+}
+
 // The audio queue never holds more than its capacity: the oldest samples go.
 func TestPCMRingBounded(t *testing.T) {
 	q := newPCMRing(16)
@@ -239,6 +269,7 @@ func TestNextWindowSelection(t *testing.T) {
 		{[]string{"--run", "a@1", "--headless"}, true, false, false},
 		{[]string{"--run", "a@1", "--every", "2"}, true, false, false},
 		{[]string{"--run", "a@1", "--stats"}, true, false, false},
+		{[]string{"--run", "a@1", "--mouse-click", "3"}, true, false, false},
 		{[]string{"--run", "a@1", "--window", "--frames", "5"}, true, true, false},
 		{[]string{"--run", "a@1", "--window", "--wav", "x.wav"}, true, false, true},
 		{[]string{"--run", "a@1", "--window", "--headless"}, true, false, true},

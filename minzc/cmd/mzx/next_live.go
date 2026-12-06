@@ -28,6 +28,15 @@ type nextInput struct {
 	restart bool // rebuild the machine from the command line (pressed this tick)
 	turbo   bool // held: run nextTurboFrames frames, without audio
 	quit    bool
+
+	// The host mouse: cursor position in Next pixels (320x256 window
+	// coordinates) when mouseIn, buttons (bit 0 left, 1 right, 2 middle),
+	// wheel steps this tick.
+	mouseIn      bool
+	mouseX       float64
+	mouseY       float64
+	mouseButtons byte
+	mouseWheel   int
 }
 
 // nextLive is a machine run tick by tick, with its audio queued for a player.
@@ -40,6 +49,12 @@ type nextLive struct {
 	audio     *pcmRing                // nil: no audio
 	pcm       []byte                  // reused conversion buffer
 	onFrame   func(m *nextzx.Machine) // called after every frame (tests)
+
+	mouseHave bool    // mouseX/Y hold the last position inside the window
+	mouseX    float64 // last cursor position, Next pixels
+	mouseY    float64
+	mouseFX   float64 // movement not yet given to the machine (fractions of a count)
+	mouseFY   float64
 }
 
 func newNextLive(c *nextConfig, audio bool) (*nextLive, error) {
@@ -105,6 +120,7 @@ func (l *nextLive) tick(in nextInput) (bool, error) {
 	if in.pause {
 		l.paused = !l.paused
 	}
+	l.feedMouse(in)
 	l.turbo = in.turbo && !l.paused
 	switch {
 	case l.paused:
@@ -119,6 +135,32 @@ func (l *nextLive) tick(in nextInput) (bool, error) {
 		l.frame(true)
 	}
 	return !l.done(), nil
+}
+
+// feedMouse gives the machine the host mouse: one Kempston count per Next
+// pixel the cursor moved inside the window, the buttons and the wheel
+// (scrolling up turns it by -1 per step, the PS/2 sign: UNVERIFIED).
+func (l *nextLive) feedMouse(in nextInput) {
+	m := l.m
+	m.MouseButtons(in.mouseButtons)
+	if in.mouseWheel != 0 {
+		m.MouseWheel(-in.mouseWheel)
+	}
+	if !in.mouseIn {
+		l.mouseHave = false
+		return
+	}
+	if l.mouseHave {
+		l.mouseFX += in.mouseX - l.mouseX
+		l.mouseFY += in.mouseY - l.mouseY
+		dx, dy := int(l.mouseFX), int(l.mouseFY)
+		l.mouseFX -= float64(dx)
+		l.mouseFY -= float64(dy)
+		if dx != 0 || dy != 0 {
+			m.MouseMove(dx, dy)
+		}
+	}
+	l.mouseHave, l.mouseX, l.mouseY = true, in.mouseX, in.mouseY
 }
 
 // title is the window title: frame number, CPU speed, state.

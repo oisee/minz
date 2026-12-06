@@ -44,7 +44,8 @@ package nextzx
 // pulse with IFF1 set. Both go through intSource (im2.go), which records the
 // interrupt status ($C8-$CA) and, in hardware IM2 mode ($C0 bit 0), raises
 // a held, vectored request on the device daisy chain instead of the pulse.
-// Not modelled: CTC and UART interrupts.
+// CTC events (ctc.go) are processed here too, at the T-state of their
+// 28 MHz tick. Not modelled: UART interrupts.
 
 type copperState struct {
 	mem       [2048]byte
@@ -226,7 +227,7 @@ func (m *Machine) catchUp(now int) {
 	c := &m.cop
 	for {
 		const none = 1 << 62
-		rowT, sprT, copT, rstT, intT := none, none, none, none, none
+		rowT, sprT, copT, rstT, intT, ctcT := none, none, none, none, none, none
 		if m.rowNext < ScreenH {
 			rowT = m.rowT(m.rowNext)
 		}
@@ -248,7 +249,10 @@ func (m *Machine) catchUp(now int) {
 				intT = t
 			}
 		}
-		first := min(rowT, sprT, copT, rstT, intT)
+		if m.ctc.next < ctcNone {
+			ctcT = m.ctc.next >> 3
+		}
+		first := min(rowT, sprT, copT, rstT, intT, ctcT)
 		if first > now {
 			return
 		}
@@ -263,6 +267,8 @@ func (m *Machine) catchUp(now int) {
 			m.lineIntDone = true
 			m.lineIntFrom = intT + 1
 			m.intSource(im2Line, intT)
+		case ctcT:
+			m.ctcRun(m.ctc.next)
 		case sprT:
 			m.spriteRow(m.sprNext, m.sprBuf[m.sprNext&1][:])
 			m.sprNext++
@@ -277,6 +283,7 @@ func (m *Machine) catchUp(now int) {
 func (m *Machine) finishFrame() {
 	m.dma.reqT -= m.frameT // the frame loop rebases CPU time after this
 	m.catchUp(m.frameBaseT() - 1)
+	m.ctcRebase(m.frameT / m.frameSpd * 8)
 	for m.rowNext < ScreenH {
 		if m.sprNext <= m.rowNext {
 			m.spriteRow(m.rowNext, m.sprBuf[m.rowNext&1][:])
