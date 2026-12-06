@@ -163,6 +163,13 @@ func New() *Machine {
 	m.Regs[0x4B] = transparent
 	m.Regs[0x4C] = 0x0F
 	m.Regs[0xC4] = 0x81 // INT EN 0 soft reset: ULA interrupt enabled
+	// Port decoding enables $82-$89: all 1 after reset (zxnext.vhd
+	// nr_82..nr_89 initial values; $85/$89 bit 7 is the reset type, 1).
+	// The model decodes every port regardless; this is the read-back.
+	for r := 0x82; r <= 0x89; r++ {
+		m.Regs[r] = 0xFF
+	}
+	m.Regs[0x85], m.Regs[0x89] = 0x8F, 0x8F
 	m.Regs[0x6E] = 0x6C
 	m.Regs[0x6F] = 0x0C
 	m.clip = [4][4]byte{{0, 255, 0, 191}, {0, 255, 0, 191}, {0, 255, 0, 191}, {0, 159, 0, 255}}
@@ -622,6 +629,9 @@ func (m *Machine) in(a uint16) byte {
 			return m.Regs[0x07]&3<<4 | m.Regs[0x07]&3
 		case 0x08: // bit 7 reads as "port $7FFD is not locked"
 			return m.Regs[0x08]&0x7F | (^m.p7ffd<<2)&0x80
+		}
+		if v, ok := versionRead(m.sel); ok { // machine ID and core version (version.go)
+			return v
 		}
 		if v, ok := m.im2Read(m.sel); ok { // interrupt control and status (im2.go)
 			return v

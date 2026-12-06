@@ -291,7 +291,8 @@ ULANext (NextReg `$43` bit 0, format `$42`); sound is TurboSound (3 AY) plus the
 the core's `audio_mixer.vhd`). Interrupts: the frame and line interrupts as pulses, or in
 hardware IM2 mode (NextReg `$C0` bit 0) as held, vectored requests on the core's device
 daisy chain (line > CTC > ULA, cleared by RETI), with the status registers `$C8`-`$CA` and
-`$20`. Not modelled include CTC and UART (and their interrupts), ULA+, LoRes, Timex modes,
+`$20`. The identification registers read as core 3.02.03 on an issue 5 board (`$00` = `$0A`,
+`$01` = `$32`, `$0E` = `$03`, `$0F` = `$03`; `pkg/nextzx/version.go`). Not modelled include CTC and UART (and their interrupts), ULA+, LoRes, Timex modes,
 contention and the EAR input. `mzx --model next --help`
 lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
