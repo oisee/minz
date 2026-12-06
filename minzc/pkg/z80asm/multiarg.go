@@ -196,5 +196,13 @@ func expandMultiArg(line *Line) []*Line {
 		result = append(result, line)
 	}
 
+	// The label and the comment of the source line stay on the first
+	// instruction it expands to.
+	if len(result) > 0 && result[0] != line {
+		result[0].Label = line.Label
+		if result[0].Comment == "" {
+			result[0].Comment = line.Comment
+		}
+	}
 	return result
 }
