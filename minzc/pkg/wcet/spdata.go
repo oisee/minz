@@ -569,7 +569,12 @@ func (c *spChecker) step(pc int, s spState, rec *recorder, ra *retAcc) []spEdge 
 		return []spEdge{{to, st}}
 	}
 	switch in.Kind {
-	case Seq, Halt, BlockRepeat:
+	case Halt:
+		if s.iff.v == iffOff {
+			return nil // waits for ever (NMI is not modelled)
+		}
+		return next(in.Next, out)
+	case Seq, BlockRepeat:
 		return next(in.Next, out)
 	case Jump:
 		return next(in.Target, out)

@@ -596,6 +596,23 @@ main:
 			gaveUp: "indirect-jump",
 		},
 		{
+			name: "DI / HALT stops the path",
+			asm: `
+main:
+    DI
+    HALT
+`,
+		},
+		{
+			name: "HALT with interrupts enabled continues",
+			asm: `
+main:
+    EI
+    HALT
+`,
+			gaveUp: "leaves-code",
+		},
+		{
 			name: "INC SP inside the window",
 			asm: `
 main:
@@ -672,5 +689,19 @@ second:
 	}
 	if !strings.Contains(string(first), fmt.Sprintf(`"version":%d`, SPReportVersion)) {
 		t.Fatal(string(first))
+	}
+}
+
+// TestSPDataCostCorpus runs the check over the hand-written routines of the
+// cost-report tests: the oracle routines keep a stack, the refused set has
+// one SP-as-data routine (interrupt state unknown) and one computed jump.
+func TestSPDataCostCorpus(t *testing.T) {
+	r := checkSP(t, oracleAsm)
+	if len(r.Findings) != 0 || len(r.Summary.GaveUp) != 0 || r.Summary.Windows != 0 {
+		t.Fatalf("oracle routines: %s %+v", spKinds(r), r.Summary.GaveUp)
+	}
+	u := checkSP(t, unboundedAsm)
+	if got := spKinds(u); got != "interrupt-in-window/warning" || u.Findings[0].Entries[0] != "sp_data" || spGaveUp(u) != "indirect-jump" {
+		t.Fatalf("refused routines: %s, gave up %s", got, spGaveUp(u))
 	}
 }
