@@ -528,3 +528,55 @@ func TestLayer2WriteMapping(t *testing.T) {
 		t.Fatal("write went to Layer 2 with mapping off")
 	}
 }
+
+// TestLineInterruptRearm: a handler that moves the line value ($23) further
+// down gets another line interrupt in the same frame, as the core compares
+// the line counter with $23 continuously (zxula_timing.vhd); a value whose
+// line has already passed does not fire until the next frame.
+func TestLineInterruptRearm(t *testing.T) {
+	m := New()
+	m.SetNextReg(0x50, 20) // RAM in slot 0 for the IM 1 handler
+	m.Load(0x0038, []byte{
+		0xF5,             // PUSH AF
+		0x3A, 0x00, 0x90, // LD A,($9000)
+		0xC6, 64, // ADD A,64
+		0x32, 0x00, 0x90, // LD ($9000),A
+		0xED, 0x92, 0x23, // NEXTREG $23,A
+		0xF1, 0xFB, 0xC9, // POP AF; EI; RET
+	})
+	m.Load(0x8000, []byte{0xED, 0x56, 0xFB, 0x18, 0xFE}) // IM 1; EI; JR $
+	m.Load(0x9000, []byte{10})
+	m.CPU.SetPC(0x8000)
+	m.CPU.SetSP(0xBFF0)
+	m.SetNextReg(0x22, 0x06) // line interrupt on, ULA interrupt off
+	m.SetNextReg(0x23, 10)
+	var hits []int
+	m.Trace = func(pc uint16) {
+		if pc == 0x38 {
+			hits = append(hits, m.CPU.Tstates)
+		}
+	}
+	m.RunFrame()
+	// Lines 10, 74, 138 and 202; then the 8-bit sum wraps to 266 & 255 = 10,
+	// a line already passed, so nothing more fires in this frame.
+	if len(hits) != 4 {
+		t.Fatalf("got %d line interrupts at %v, want 4", len(hits), hits)
+	}
+	first := 14368 + 9*228 + 121
+	check := func(frame int) {
+		t.Helper()
+		for i, h := range hits {
+			want := first + i*64*228
+			if h < want || h > want+12+13 {
+				t.Fatalf("frame %d: interrupt %d at %d, want near %d (all: %v)", frame, i, h, want, hits)
+			}
+		}
+	}
+	check(0)
+	hits = nil
+	m.RunFrame() // $23 = 10 again: the same four lines
+	if len(hits) != 4 {
+		t.Fatalf("next frame: %v, want 4 interrupts", hits)
+	}
+	check(1)
+}

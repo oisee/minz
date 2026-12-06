@@ -462,7 +462,10 @@ func (im *variantImage) score(f *mir2.Func) (int64, bool) {
 				}
 			}
 		}
-		if len(exits) != 1 {
+		// Early exits (a return or break inside the loop) are priced as
+		// the path to them plus every repeat: an upper bound, like the
+		// rest of this worst-path model.
+		if len(exits) == 0 {
 			return 0, false
 		}
 		for _, other := range loops {
@@ -581,7 +584,7 @@ func (im *variantImage) score(f *mir2.Func) (int64, bool) {
 			}
 			l.exits[to] = sum
 		}
-		return len(l.exits) == 1
+		return len(l.exits) >= 1
 	}
 	// Every conditional not acting as a fixed loop controller needs a path
 	// difference proof; an unknown loop always needs the proof.
