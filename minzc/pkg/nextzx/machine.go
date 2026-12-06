@@ -31,6 +31,7 @@
 //     blend source), stencil mode, global transparency $14, fallback colour
 //     $4A, all eight palettes ($40-$44);
 //   - TurboSound Next (three AY chips through port $FFFD);
+//   - the Spectrum key matrix on port $FE reads (SetKey; bits 5-7 read 1);
 //   - esxDOS file calls through RST $08 against a host directory
 //     (esxdos.go), with a modelled transfer rate;
 //   - .nex loading as the official loader does it, with Layer 2 / ULA /
@@ -39,7 +40,8 @@
 //   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
 //     continuous and burst modes with the prescaler, bus hold timing.
 //
-// Not modelled: ULA contention, hardware IM2 and the interrupt
+// Not modelled: the beeper and EAR/MIC (port $FE bits 3-4 on write, bit 6
+// on read), ULA contention, hardware IM2 and the interrupt
 // status registers, CTC and UART, ULANext, ULA+, LoRes and Timex modes,
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
@@ -101,7 +103,12 @@ type Machine struct {
 	audioL    []float64
 	audioR    []float64
 	keepAudio bool
-	Trace     func(pc uint16) // optional per-instruction hook
+	frameL    []float64 // the last frame's mixed audio (FrameAudio)
+	frameR    []float64
+	chipL     []float64 // one chip's samples while mixing
+	chipR     []float64
+	keys      *spectrum.Keyboard // port $FE key matrix (SetKey)
+	Trace     func(pc uint16)    // optional per-instruction hook
 	NextReg   func(reg, v byte, frame uint64, t int)
 
 	timing   VideoTiming
@@ -163,6 +170,7 @@ func New() *Machine {
 	for i := range m.AY {
 		m.AY[i] = spectrum.NewAYChip(false, AYClock, SampleRate)
 	}
+	m.keys = spectrum.NewKeyboard()
 	m.CPU = z80.NewZ80(&mem{m}, &ports{m})
 	m.CPU.Reset()
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
@@ -177,6 +185,21 @@ func defaultColour(i byte) uint16 {
 	}
 	return uint16(i)<<1 | b0
 }
+
+// SetKey presses (down) or releases key bit (0-4) of half-row row (0-7) of
+// the Spectrum key matrix read through port $FE; row 0 is selected by
+// address bit 8 (CAPS SHIFT, Z, X, C, V), row 7 by bit 15 (SPACE, SYMBOL
+// SHIFT, M, N, B).
+func (m *Machine) SetKey(row, bit int, down bool) {
+	if down {
+		m.keys.KeyPress(row, bit)
+	} else {
+		m.keys.KeyRelease(row, bit)
+	}
+}
+
+// ReleaseKeys releases every key.
+func (m *Machine) ReleaseKeys() { m.keys.Reset() }
 
 // LoadROM installs a 16 KB ROM image for slots 0-1 when they hold page 255.
 func (m *Machine) LoadROM(data []byte) { copy(m.rom[:], data) }
@@ -577,6 +600,13 @@ func (m *Machine) in(a uint16) byte {
 		return m.spriteStatus()
 	case isDMAPort(a):
 		return m.dmaRead(a)
+	case a&0x00FF == 0xFE:
+		// The key matrix: address bits 8-15 select half-rows (active low),
+		// bits 0-4 are the keys (0 = pressed). Bits 5-7 read as 1: EAR input
+		// is not modelled (UNVERIFIED: the level an unconnected EAR reads on
+		// a Next), so with no key down the port reads $FF as before the
+		// matrix existed. Only the low byte $FE is decoded, as for writes.
+		return m.keys.Read(byte(a>>8)) | 0xE0
 	case a&0xC002 == 0xC000: // $FFFD: register of the selected AY
 		return m.AY[m.ayCur].ReadRegister(m.ayRegs[m.ayCur])
 	}
