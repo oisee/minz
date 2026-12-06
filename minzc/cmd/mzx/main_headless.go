@@ -4,6 +4,9 @@
 // Supports: --screenshot, --dump-frames, --dump-keyframes, --save-snapshot,
 // --frames, --load, --set, --run, --console-to-port, --console-io
 //
+// TODO: --profile (per-frame profile) exists for --model next only
+// (next_cmd.go); this path's frame loop (pkg/spectrum) does not share it.
+//
 //go:build mzx_headless
 
 package main

@@ -282,6 +282,53 @@ T=100000            # Trigger at T-state count
 DI:HALT             # Trigger on dead CPU (DI + HALT)
 ```
 
+### ZX Spectrum Next (`--model next`, headless)
+
+`--model next` runs the headless Next subset in `pkg/nextzx`; `mzx --model next --help`
+lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
+`--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile and the
+snapshot dump:
+
+| Flag | Description |
+|------|-------------|
+| `--profile FILE.jsonl` | One JSON line per frame (schema below); max/mean of each column on stderr at the end |
+| `--profile-tag-port N` | Tag port, default `$CF` (not decoded by the model). `N <= $FF` matches the low address byte, larger `N` all 16 bits |
+| `--profile-fbcrc ula\|render` | `ula` (default): CRC of the 6912 bytes of ULA bitmap + attributes of bank 5, or bank 7 when port `$7FFD` bit 3 selects the shadow screen. `render`: CRC of the rendered 320x256 RGBA frame |
+| `--snap N` | After frame N (counted from 0), dump RAM, NextRegs and CPU registers to a directory |
+| `--snap-dir DIR` | Snapshot directory (default `snap_N`) |
+
+Profile line (all T-states are CPU T-states at the frame's speed):
+
+```json
+{"frame":3,"t_total":70908,"t_isr":48,"t_halt":70844,"t_main":16,"int_lost":0,"int_late":2,"fbcrc":"74ce8394","tags":{"7":16}}
+```
+
+| Key | Meaning |
+|-----|---------|
+| `frame` | Frame number, from 0 |
+| `t_total` | Frame length; always `t_isr + t_halt + t_main` (an instruction crossing the frame end is split, the remainder goes to the next frame) |
+| `t_isr` | From the interrupt acknowledge to the end of the RET/RETI/RETN (or taken RET cc) that pops the return address the acknowledge pushed. SP is recorded at each acknowledge, so nested handlers are counted once; a handler that leaves without such a return stays open |
+| `t_halt` | HALT repetitions outside handlers (the first execution of the HALT counts as main time) |
+| `t_main` | The rest |
+| `int_lost` | Interrupt pulses not taken: IFF1 = 0 for the whole pulse, or replaced by a new pulse first |
+| `int_late` | T from the frame start to the acknowledge of the frame (ULA) interrupt; `-1` when it was not taken in this frame |
+| `fbcrc` | CRC-32 (IEEE) of the shown screen at the frame end, 8 hex digits (see `--profile-fbcrc`) |
+| `tags` | Main T per tag, present once the program has written to the tag port. The byte written selects the tag for the main-loop instructions that start after it (tag 0 before the first write); handler and halt time are not split by tag |
+
+Snapshot directory (`--snap N`):
+
+| File | Contents |
+|------|----------|
+| `ram.bin` | 224 x 8 KB RAM pages (1835008 bytes), page p at offset p*8192 |
+| `nextregs.bin` | 256 bytes: the last value written to each Next register |
+| `state.json` | `format` (`"mzx-next-snap/1"`), `frames` (frames run: N+1), `cpu` (`af bc de hl af_ bc_ de_ hl_ ix iy sp pc i r iff1 iff2 im halted tstates`), `mmu` (8 pages), `port_7ffd`, `port_123b`, `border`; decimal numbers |
+
+ROM, palettes, copper, sprites and sound state are not dumped. `nextzx.ReadSnapshot` and
+`Machine.RestoreSnapshot` read a directory back.
+
+TODO: the 48K/128K/Pentagon headless path (`pkg/spectrum`) has its own frame loop with
+contention and a separate code profiler; `--profile` is not wired there yet.
+
 ---
 
 ## Initialization Order

@@ -35,9 +35,11 @@
 //     (esxdos.go), with a modelled transfer rate;
 //   - .nex loading as the official loader does it, with Layer 2 / ULA /
 //     tilemap loading screens, V1.3 screens and copper block, and the file
-//     handle option (nex.go).
+//     handle option (nex.go);
+//   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
+//     continuous and burst modes with the prescaler, bus hold timing.
 //
-// Not modelled: zxnDMA, ULA contention, hardware IM2 and the interrupt
+// Not modelled: ULA contention, hardware IM2 and the interrupt
 // status registers, CTC and UART, ULANext, ULA+, LoRes and Timex modes,
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
@@ -110,16 +112,20 @@ type Machine struct {
 	clip     [4][4]byte // x1, x2, y1, y2 of Layer 2, sprites, ULA, tilemap
 	clipIdx  [4]int
 	fs       *fileSys
+	prof     *Profiler
 
 	sprNext     int             // next window row whose sprite line is prepared
 	sprBuf      [2][ScreenW]pix // prepared sprite lines (row y in sprBuf[y&1])
 	rowL2       [ScreenW]pix
 	rowTile     [ScreenW]pix
 	lineIntDone bool // the line interrupt fired in this frame
+	lineIntFrom int  // frame time from which the line interrupt may fire (again)
 	intPending  bool // an interrupt pulse is active
 	intEnd      int  // CPU T-state at which the pulse ends
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
+
+	dma dmaState // zxnDMA (dma.go)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -331,6 +337,9 @@ func (m *Machine) SetNextReg(r, v byte) {
 		m.Regs[0x22] = m.Regs[0x22]&^6 | v&2 | (^v&1)<<2
 	case r == 0x22:
 		m.Regs[0xC4] = m.Regs[0xC4]&^3 | v&2 | (^v>>2)&1
+		m.lineIntRearm()
+	case r == 0x23:
+		m.lineIntRearm()
 	case r == 0x07:
 		v &= 3
 	case r == 0x69:
@@ -389,6 +398,10 @@ func (m *Machine) Palette(p int, i byte) uint16 { return m.palette[p][i] }
 // end with the video rendered row by row as the raster reaches each row and
 // the copper running alongside (raster.go), then the frame's sound.
 func (m *Machine) RunFrame() {
+	if m.prof != nil {
+		m.runFrameProfiled()
+		return
+	}
 	c := m.CPU
 	m.beginFrame()
 	for c.Tstates < m.frameT {
@@ -425,6 +438,9 @@ func (m *Machine) RunUntilHalt(maxFrames int) (int, bool) {
 }
 
 func (m *Machine) step() {
+	if m.dmaStep() { // the DMA holds the bus (dma.go)
+		return
+	}
 	c := m.CPU
 	if !c.Halted && m.fs != nil && m.slot[0] == ROMPage && m.read(c.PC()) == 0xCF {
 		m.esxCall() // RST $08 with a file system attached
@@ -555,6 +571,8 @@ func (m *Machine) in(a uint16) byte {
 		return m.l2Port
 	case a == 0x303B:
 		return m.spriteStatus()
+	case isDMAPort(a):
+		return m.dmaRead(a)
 	case a&0xC002 == 0xC000: // $FFFD: register of the selected AY
 		return m.AY[m.ayCur].ReadRegister(m.ayRegs[m.ayCur])
 	}
@@ -562,6 +580,9 @@ func (m *Machine) in(a uint16) byte {
 }
 
 func (m *Machine) out(a uint16, v byte) {
+	if m.prof != nil && m.prof.tagMatch(a) {
+		m.prof.setTag(v) // the port is not decoded otherwise
+	}
 	switch {
 	case a == 0x243B:
 		m.sel = v
@@ -579,6 +600,8 @@ func (m *Machine) out(a uint16, v byte) {
 		m.spriteAttrWrite(v)
 	case a&0xFF == 0x5B:
 		m.spritePatWrite(v)
+	case isDMAPort(a):
+		m.dmaWrite(a, v)
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
 	case a&0x8003 == 0x0001 && a&0xF000 != 0x1000 && a&0xF7 != 0xF1:
