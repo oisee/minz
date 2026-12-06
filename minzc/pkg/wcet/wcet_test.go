@@ -165,7 +165,7 @@ h:
 	expect(t, get(t, r, "h"), 4+10+10, 4+10+4+10, "")
 	for _, a := range []byte{0, 1, 255} {
 		for _, name := range []string{"f", "g", "h"} {
-			within(t, get(t, r, name), measure(t, p, at(t, p, name), func(z *emulator.RemogattoZ80) { z.SetRegister8("A", a) }))
+			within(t, get(t, r, name), measure(t, p, at(t, p, name), func(z *emulator.RemogattoZ80) { setReg8(t, z, "A", a) }))
 		}
 	}
 }
@@ -317,7 +317,7 @@ two:
 	}
 	for _, a := range []byte{0, 1} {
 		for _, name := range []string{"fa", "cz", "tail", "two"} {
-			within(t, get(t, r, name), measure(t, p, at(t, p, name), func(z *emulator.RemogattoZ80) { z.SetRegister8("A", a) }))
+			within(t, get(t, r, name), measure(t, p, at(t, p, name), func(z *emulator.RemogattoZ80) { setReg8(t, z, "A", a) }))
 		}
 	}
 }
@@ -496,7 +496,7 @@ __mul8:
 	expect(t, get(t, r, "__mul8"), 343, 463, "")
 	expect(t, get(t, r, "f"), 4+17+343+10, 4+17+463+10, "")
 	for _, c := range []byte{0, 1, 0x80, 0xff, 0x5a} {
-		within(t, get(t, r, "f"), measure(t, p, at(t, p, "f"), func(z *emulator.RemogattoZ80) { z.SetRegister8("C", c) }))
+		within(t, get(t, r, "f"), measure(t, p, at(t, p, "f"), func(z *emulator.RemogattoZ80) { setReg8(t, z, "C", c) }))
 	}
 	// A changed body is no longer the checked helper.
 	r, _ = analyze(t, strings.Replace(asm, "LD D, 8", "LD D, 9", 1), nil, nil)
@@ -589,5 +589,13 @@ func TestAnnotate(t *testing.T) {
 	want := "; fun f() ; clobbers: A\n; cost: 17..17 T\nf:\n    LD A, 1\n    RET\n; fun g()\n; cost: 4..? T (HALT at g)\ng:\n    HALT\n"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// setReg8 sets an 8-bit register and fails the test on an unknown name.
+func setReg8(t *testing.T, z *emulator.RemogattoZ80, name string, v byte) {
+	t.Helper()
+	if err := z.SetRegister8(name, v); err != nil {
+		t.Fatal(err)
 	}
 }
