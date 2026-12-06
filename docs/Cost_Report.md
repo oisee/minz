@@ -204,6 +204,10 @@ mza prog.a80 -o prog.bin --emit-costs prog.costs.json
 mza prog.a80 -o prog.bin --emit-costs prog.costs.json --cost-listing prog.cost.lst
 ```
 
+For SP used as a data pointer while interrupts may be accepted, see the
+[SP-as-data check](SP_Data_Check.md) (`mza --check-sp-data`), which reuses
+this decoder and entry discovery.
+
 The source is never changed. `--cost-listing` writes the assembly listing
 (address, bytes, source) with a `; cost NAME: MIN..MAX T` line before each
 function's first instruction. `-t next` selects the Z80N timings; eZ80

@@ -68,8 +68,9 @@ func BuildAsm(r *z80asm.Result, nextExt bool) (*Program, []string, error) {
 
 	var warnings []string
 	type entry struct {
-		pc   int
-		name string
+		pc     int
+		name   string
+		marked bool
 	}
 	var found []entry
 	for i, note := range r.Notes {
@@ -101,7 +102,7 @@ func BuildAsm(r *z80asm.Result, nextExt bool) (*Program, []string, error) {
 			warnings = append(warnings, fmt.Sprintf("line %d: %s marks %s, which labels no instruction", note.Line, FuncDirective, label))
 			continue
 		}
-		found = append(found, entry{pc, label})
+		found = append(found, entry{pc, label, true})
 	}
 	addrs := make([]int, 0, len(p.Nodes))
 	for pc := range p.Nodes {
@@ -111,17 +112,18 @@ func BuildAsm(r *z80asm.Result, nextExt bool) (*Program, []string, error) {
 	for _, pc := range addrs {
 		n := p.Nodes[pc]
 		if (n.Instr.Kind == Call || n.Instr.Kind == CallCC) && n.Instr.Target >= 0 && p.Nodes[n.Instr.Target] != nil {
-			found = append(found, entry{n.Instr.Target, entryName(labelsAt[n.Instr.Target], n.Instr.Target)})
+			found = append(found, entry{n.Instr.Target, entryName(labelsAt[n.Instr.Target], n.Instr.Target), false})
 		}
 	}
 	if p.Nodes[r.EntryPoint] != nil {
-		found = append(found, entry{r.EntryPoint, entryName(labelsAt[r.EntryPoint], r.EntryPoint)})
+		found = append(found, entry{r.EntryPoint, entryName(labelsAt[r.EntryPoint], r.EntryPoint), false})
 	}
 	for _, e := range found {
-		if p.entries[e.pc] != nil {
+		if g := p.entries[e.pc]; g != nil {
+			g.Marked = g.Marked || e.marked
 			continue
 		}
-		f := &Func{Name: e.name, Entry: e.pc}
+		f := &Func{Name: e.name, Entry: e.pc, Marked: e.marked}
 		p.entries[e.pc] = f
 		p.Funcs = append(p.Funcs, f)
 	}
