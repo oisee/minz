@@ -119,6 +119,8 @@
     "TestContractStrategyLiteralRHSNativeSource",
     "TestContractStrategyPinnedNativeSource",
     "TestCopyAndPackedNativeWrapCAndNanz",
+    "TestCostReportEmulatorOracle",
+    "TestCostReportRefusesEZ80",
     "TestCountedLoopBitLoopProfitabilityVMZ80",
     "TestCountedLoopC89AndRangeShape",
     "TestCountedLoopConstantProfitabilityVMZ80",
