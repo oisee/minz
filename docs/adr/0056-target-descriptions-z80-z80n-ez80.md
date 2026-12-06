@@ -372,8 +372,11 @@ attribute mirror registers, the $123B Layer 2 mapping, stencil mode, 60 Hz
 timings. In `pkg/z80n` the LDIX group now sets flags like LDI and PIXELDN
 wraps at line 255 as the core does; encodings and T-states were confirmed
 unchanged, so compiler output does not change. What the sources leave open
-is still marked `UNVERIFIED:` in the package sources. zxnDMA and contention
-are not modelled.
+is still marked `UNVERIFIED:` in the package sources. Contention is not
+modelled. The zxnDMA was added on 2026-12-04 (`pkg/nextzx/dma.go`): ports
+$6B and $0B, memory and I/O transfers, continuous and burst modes with the
+prescaler, and the bus hold timing of the core's state machine (6N+5 CPU
+clocks for a continuous N-byte copy with the reset timing).
 
 ## Stage D status (2026-12-03): measured block profiles, opt-in
 

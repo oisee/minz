@@ -162,12 +162,23 @@ func (m *Machine) copperExec(now int) {
 	}
 }
 
+// lineIntRearm handles a write to $22 or $23: the core compares the line
+// counter with the line value continuously (zxula_timing.vhd, hc_ula = 255
+// and cvc = int_line_num), so a new value fires again in the same frame if
+// its line is still ahead, and never for a line already passed.
+func (m *Machine) lineIntRearm() {
+	if now := m.CPU.Tstates / m.frameSpd; now > m.lineIntFrom {
+		m.lineIntFrom = now
+	}
+}
+
 // beginFrame resets the raster at the frame start and raises the frame
 // interrupt.
 func (m *Machine) beginFrame() {
 	m.rowNext, m.sprNext = 0, 0
 	m.cop.restarted = false
 	m.lineIntDone = false
+	m.lineIntFrom = 0
 	if m.Regs[0x22]&4 == 0 {
 		m.raiseInt(0)
 	}
@@ -187,6 +198,9 @@ func (m *Machine) takeInterrupt() {
 	c := m.CPU
 	if c.Tstates >= m.intEnd {
 		m.intPending = false
+		return
+	}
+	if m.dmaBusy() { // no interrupt while the DMA holds the bus
 		return
 	}
 	if c.IFF1 != 0 {
@@ -221,8 +235,8 @@ func (m *Machine) catchUp(now int) {
 				rstT = t + m.frameBaseT()
 			}
 		}
-		if m.Regs[0x22]&2 != 0 && !m.lineIntDone {
-			if t := m.lineIntT(int(m.Regs[0x22]&1)<<8 | int(m.Regs[0x23])); t >= 0 {
+		if m.Regs[0x22]&2 != 0 {
+			if t := m.lineIntT(int(m.Regs[0x22]&1)<<8 | int(m.Regs[0x23])); t >= m.lineIntFrom {
 				intT = t
 			}
 		}
@@ -239,6 +253,7 @@ func (m *Machine) catchUp(now int) {
 			m.copperExec(copT)
 		case intT:
 			m.lineIntDone = true
+			m.lineIntFrom = intT + 1
 			m.raiseInt(intT)
 		case sprT:
 			m.spriteRow(m.sprNext, m.sprBuf[m.sprNext&1][:])
@@ -252,6 +267,7 @@ func (m *Machine) catchUp(now int) {
 
 // finishFrame processes the raster to the end of the frame.
 func (m *Machine) finishFrame() {
+	m.dma.reqT -= m.frameT // the frame loop rebases CPU time after this
 	m.catchUp(m.frameBaseT() - 1)
 	for m.rowNext < ScreenH {
 		if m.sprNext <= m.rowNext {
