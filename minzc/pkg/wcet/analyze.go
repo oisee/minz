@@ -631,15 +631,18 @@ func reaches(edges map[int][]edge, from, to, avoid int) bool {
 // summarize reduces loop l to costs from its header to each exit.
 func (a *analyzer) summarize(f *Func, g *graph, l *loop, byHead map[int]*loop, s *summary) {
 	b, proved := a.facts.Loops[l.head]
+	counter, counted := a.counterLoop(f, g, l)
 	var overshoot func(pc int, e edge) bool
-	if proved && !b.Counted && b.Trips >= 0 {
+	if proved && !counted && !b.Counted && b.Trips >= 0 {
 		overshoot = func(pc int, e edge) bool { return a.overshoot(g, l, pc, e) }
 	}
 	paths := g.walk(l.head, l.head, l.members, byHead, overshoot)
 	iter, repeats := paths[backPC]
 	delete(paths, backPC)
 	// Exit edges leaving the loop from any member, inner loops included.
-	exitsEdges := 0
+	// otherExits counts the exits that are not the fall-through of a
+	// counter loop's latch.
+	exitsEdges, otherExits := 0, 0
 	for pc := range l.members {
 		for _, e := range g.edges[pc] {
 			if e.to >= 0 && l.members[e.to] {
@@ -649,6 +652,9 @@ func (a *analyzer) summarize(f *Func, g *graph, l *loop, byHead map[int]*loop, s
 				continue
 			}
 			exitsEdges++
+			if !counted || !counter.controls[pc] {
+				otherExits++
+			}
 		}
 	}
 	label := a.p.label(l.head)
@@ -662,10 +668,20 @@ func (a *analyzer) summarize(f *Func, g *graph, l *loop, byHead map[int]*loop, s
 			proved = false
 		}
 	}
+	exact := proved && exitsEdges == 1
+	if counted {
+		// Both are proofs of the same loop: the smaller count bounds it. The
+		// minimum stays sound with it, since the true count of an exact
+		// counter loop cannot exceed any valid upper bound.
+		if !proved || counter.trips-1 < back {
+			back = counter.trips - 1
+		}
+		proved = true
+		exact = otherExits == 0
+	}
 	if !proved {
 		s.reasons = addReason(s.reasons, fmt.Sprintf("loop at %s: trip count not proved", label))
 	}
-	exact := proved && exitsEdges == 1
 	l.exits = map[int]cost{}
 	for to, p := range paths {
 		var c cost
@@ -702,14 +718,18 @@ func (a *analyzer) summarize(f *Func, g *graph, l *loop, byHead map[int]*loop, s
 		l.report.Iter = [2]*int64{&zero, &zero}
 	}
 	if proved {
-		lo := b.Trips
+		hi := b.Trips
+		if counted {
+			hi = back + 1
+		}
+		lo := hi
 		if !exact {
 			lo = 0
-			if b.Counted {
+			if counted || b.Counted {
 				lo = 1
 			}
 		}
-		l.report.Trips = &[2]int64{lo, b.Trips}
+		l.report.Trips = &[2]int64{lo, hi}
 	}
 }
 
