@@ -158,6 +158,16 @@ of the last reply byte, T-states:
 TAKE costs 18–22 T per round trip (3–4 %): one `LD A,n; OUT (n),A` on the
 reply path. The estimate before measuring was ~12 T.
 
+**MP4 library** (`stdlib/meduza/chan.nanz`: `md_send` rendezvous, `md_post`
+depth-1, `md_recv`, `md_try_recv`, `md_close`, `md_exit`, `md_sleep_init`;
+ports through `OUT (C),r`/`IN r,(C)` with B = 0, blocks with OTIR/INIR). The
+same ping-pong written in Nanz with it: round trip min 1355 / avg 1411 / max
+1455 T polling, 1857 / 1859 / 1861 T sleeping in HALT, i.e. 2.5–2.9× the
+hand-written assembly (call overhead and a status read per poll; not yet
+optimised). The ADR 0053 binding is `research/autosiril-native/transports/
+meduza.nanz` (frame `[count][bytes]`, count 0 = progress(0), EOF = CLOSE);
+tested with chunks of 5, 0 and 200 bytes.
+
 ## Remote channels (proposal, not for implementation before MP6)
 
 Alice's idea: a network link is one more transport, so processes on
