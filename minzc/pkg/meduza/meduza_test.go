@@ -509,7 +509,7 @@ d1:
 	if s[0x9000] != StClosed || s[0x9001] != StClosed|StDelivered {
 		t.Fatalf("sender status %02X then %02X", s[0x9000], s[0x9001])
 	}
-	if r[0x9000] != StRxReady|StClosed || r[0x9005] != StClosed {
+	if r[0x9000] != StRxReady|StClosed|StUnread || r[0x9005] != StClosed {
 		t.Fatalf("receiver status %02X then %02X", r[0x9000], r[0x9005])
 	}
 	if got := r[0x9001:0x9005]; !bytes.Equal(got, []byte{0x11, 0x22, 0x33, 0x44}) {
