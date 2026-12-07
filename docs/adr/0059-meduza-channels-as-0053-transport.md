@@ -46,20 +46,36 @@ of borrowed pointers open.
 
    STATUS: bit 0 RX_READY, 1 TX_FREE, 2 CLOSED, 3 DELIVERED (sender: the slot
    is empty), 4 BAR_WAIT, 5 MORE (receiver: the element was read in part,
-   at least one byte read and at least one left), 7 ERR.
+   at least one byte read and at least one left), 6 UNREAD (receiver: the
+   element has bytes not read yet), 7 ERR.
    CMD: 1 COMMIT, 2 CLOSE, 3 WAIT (reserved), 4 ABORT (drop the selected
    object's staged bytes, rewind the receiver's partial read of the element
    so it is read again from its first byte, clear its ERR), 5 TAKE,
-   6 ARRIVE.
+   6 ARRIVE, 7 LEN (see §4).
 
    **ERR is per object**: a CPU's protocol error is kept for the object
    SELECT named when it happened (a channel, a barrier, the signal) and
    STATUS reports the error of the selected object only. It is cleared
    when the next operation on that object starts (the first DATA write of
-   an element or a signal, the first DATA read of an element, an ARRIVE) or
-   by ABORT, so an error left by an earlier operation never shows on later,
-   unrelated ones. COMMIT, TAKE and CLOSE end an operation and do not clear
-   it. Both ends of a channel on one CPU share its ERR.
+   an element or a signal, the first DATA read or LEN of an element, an
+   ARRIVE) or by ABORT, so an error left by an earlier operation never
+   shows on later, unrelated ones. COMMIT, TAKE and CLOSE end an operation
+   and do not clear it. Both ends of a channel on one CPU share its ERR.
+   A protocol error is only ever raised by the CPU's own DATA/CMD access,
+   so it needs no wake-up event (link loss will be a channel state with its
+   own event, not ERR). **Serialisation rules** that make this sound:
+   - One operation at a time per object and CPU, from its start until its
+     result is read from STATUS. An ISR or NMI handler that uses the same
+     object can start a new operation and so clear the foreground's ERR,
+     append to its staging or move its read; handlers that use another
+     object save and restore SELECT. A loopback channel (both ends on one
+     CPU) is one object for this rule: sending and receiving on it must not
+     overlap.
+   - The device sees element boundaries, not instruction boundaries: a
+     block INIR started before RX_READY can fail on the empty channel and
+     then read a newly committed element, whose first read clears the
+     error. Wait for RX_READY and transfer exactly the element (the library
+     does).
 
 3. **The object is chosen by SELECT, not by A8–A15**, because OTIR/INIR put
    the falling B on the high address byte.
@@ -73,12 +89,20 @@ of borrowed pointers open.
    an error. `AutoTake` (release on the last byte read) is a per-channel
    optimisation flag; the library (which TAKEs, and rewinds on a length
    mismatch) does not support AutoTake channels.
-   - **Element length.** There is no length read-back. On a channel of
-     variable width the receiver knows the length from the protocol (a
-     fixed width, or a length prefix as in the ADR 0053 binding), or reads
-     byte by byte while STATUS shows MORE. A read past the element sets
-     ERR; MORE after the expected bytes means the element is longer. A
-     length read-back port stays an open question.
+   - **Element length: CMD LEN.** On the receiver's channel, LEN arms a
+     one-shot query for that (CPU, channel): the next DATA read on that
+     channel returns the number of unread bytes instead of a byte, without
+     moving the read, changing MORE or triggering AutoTake; 256 reads as 0,
+     and UNREAD tells it apart from an exhausted element (0 without
+     UNREAD). The query survives SELECT changes (a handler on another
+     channel neither steals nor cancels it), is cleared by TAKE, ABORT and
+     Start, and LEN with no element for this CPU is an error that leaves no
+     query behind. LEN at the start of a receive starts it (clears ERR once);
+     a LEN in the middle keeps the receive's ERR. Read the length with a
+     single IN, then set B and run INIR: an INIR started with LEN armed
+     would store the length as the first byte. A length prefix in the
+     protocol (as in the ADR 0053 binding) remains a good wire format but
+     does not replace checking the committed extent.
    - A channel may have a fixed **width**: a COMMIT of any other size is an
      error, the staged bytes are dropped and the receiver sees no event.
    - An element holds at most 256 bytes (a signal 2). A byte past the limit
@@ -133,9 +157,15 @@ of borrowed pointers open.
    a sleep that something may end (INT, NMI, host); when nothing can, the
    machine reports a deadlock. The deadlock check counts scheduled NMIs.
    Starting (or restarting) a CPU resets it and its state in the device:
-   SELECT, MASK, errors, staged bytes, latched edges (also those raised
-   while it slept) and scheduled NMIs. Channel and barrier state (slots,
-   CLOSE, arrivals) is shared and stays; live levels show it at once.
+   SELECT, MASK, errors, staged bytes, LEN queries, latched edges (also
+   those raised while it slept) and scheduled NMIs. It also abandons what
+   the restarted program had half done in shared objects: its arrival in a
+   barrier's current generation is withdrawn (it will arrive again) and its
+   partial read of an element it receives is rewound (it will read it
+   again from the first byte; replay is possible, exactly-once application
+   effects are not promised). Published effects stay: committed elements,
+   CLOSE (Start does not reopen a channel), signals already sent and
+   completed generations, even ones a lagging member has not seen yet.
 
 9. **NMI only from the host/debugger and the MMU ownership trap** (MP6).
    CPU→CPU notification is IM 2 (signal, channels). The NMI is latched on
@@ -143,6 +173,11 @@ of borrowed pointers open.
    before INT; IFF2 keeps IFF1 so RETN restores it. The MMU trap suppresses
    the forbidden write, latches address/CPU/cause, then raises the NMI; it
    does not roll back the instruction. A watchdog NMI is not planned now.
+   An NMI between a wait's EI and HALT whose handler ends with RETN
+   re-enables interrupts before the HALT, so a pending INT is taken there;
+   an IM 1 handler that returns with interrupts off into that HALT would
+   sleep for good. The library's handler therefore returns past a HALT it
+   interrupted, and the wait loop rechecks STATUS (tested by a sweep).
 
 10. **Ownership of shared pages is checked by the MMU** (owner register per
     page, sending a descriptor transfers it). Local pointers never cross CPUs
@@ -206,11 +241,13 @@ reply path. The estimate before measuring was ~12 T.
 **MP4 library** (`stdlib/meduza/chan.nanz`: `md_send` rendezvous, `md_post`
 depth-1, `md_recv`, `md_try_recv`, `md_close`, `md_exit`, `md_sleep_init`;
 ports through `OUT (C),r`/`IN r,(C)` with B = 0, blocks with OTIR/INIR). The
-same ping-pong written in Nanz with it: round trip min 1401 / avg 1457 / max
-1501 T polling, 1919 / 1919 / 1919 T sleeping in HALT, i.e. 2.5–2.9× the
+same ping-pong written in Nanz with it: round trip min 1429 / avg 1497 / max
+1529 T polling, 2129 / 2129 / 2129 T sleeping in HALT, i.e. 2.7–3.3× the
 hand-written assembly (call overhead and a status read per poll; not yet
-optimised). (Before the error contract below: 1355 / 1411 / 1455 and
-1857 / 1859 / 1861 T. The first wait of a call no longer adds ERR to the
+optimised). The NMI-safe IM 1 handler costs about 85 T per wake (two wakes
+per round trip) and the RX check before TAKE about 40 T. (With #418's
+library: 1401 / 1457 / 1501 and 1919 T. Before the error contract below:
+1355 / 1411 / 1455 and 1857 / 1859 / 1861 T. The first wait of a call no longer adds ERR to the
 bits it waits for, about −6 T; a receive reads STATUS once more before
 TAKE to detect a length mismatch, about +65 T per round trip.)
 
@@ -225,7 +262,12 @@ element; ERR is tested after the call's own COMMIT. A call that returns
 `MD_REJECTED` issues ABORT itself, so the next one starts clean. A receive
 whose length does not match the element (shorter or longer) returns
 `MD_REJECTED` and does not take it: the read is rewound and the element
-stays in the channel. The ADR 0053 binding is `stdlib/meduza/stream0053.nanz`
+stays in the channel; `md_discard(ch)` drops it (ABORT, then TAKE only if
+an element is there; `MD_EMPTY`, or `MD_EOF` once closed, otherwise) and
+`md_len(ch)` reads its unread length (1–256, 0 for none). A length of 0 is
+refused with `MD_REJECTED` before any port access (the block transfers
+read 0 as 256). `md_take` with no element returns `MD_EMPTY`/`MD_EOF` and
+issues no TAKE. The ADR 0053 binding is `stdlib/meduza/stream0053.nanz`
 (frame `[count][bytes]`, count 0 = progress(0), EOF = CLOSE);
 tested with chunks of 5, 0 and 200 bytes.
 
@@ -278,8 +320,6 @@ contract stay: the last one is needed for remote peers on a PC.
 - Port conflicts with Scorpion, Next, Kempston.
 - Link loss as a per-channel state (ERR is per object since 2026-12-07;
   link loss is not a protocol error of the CPU and needs its own bit).
-- A length read-back for elements of variable width (today: protocol or
-  MORE, see §4).
 - Descriptor format (8 bytes draft in the handoff) and its relation to
   ADR 0051 region handles.
 - CPU-side start of other CPUs (today only the host's `Machine.Start`).
