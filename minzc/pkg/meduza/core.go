@@ -31,6 +31,8 @@ type Core interface {
 	SetINT(level bool, vector byte)
 	// PulseNMI latches a falling edge on /NMI.
 	PulseNMI()
+	// ISA is the instruction set the core executes.
+	ISA() ISA
 	// Step runs one resumable quantum: today one instruction, one interrupt
 	// acknowledge or one HALT cycle. It is not promised to stay one
 	// instruction.
@@ -68,8 +70,22 @@ type Bus interface {
 	Begin(k StepKind, pc uint16, op byte)
 }
 
+// ISA is a core's instruction set: the plain Z80, or the Z80N of the ZX
+// Spectrum Next (the Z80 plus ~30 ED-prefixed instructions, pkg/z80n).
+// Meduza allows nothing wider (no eZ80).
+type ISA byte
+
+const (
+	ISAZ80  ISA = iota // plain Z80: undefined ED xx are 8 T no-ops
+	ISAZ80N            // Z80N: not implemented yet (ADR 0059 plan)
+)
+
+func (i ISA) String() string { return [...]string{"Z80", "Z80N"}[i] }
+
 // CoreOptions configure a core.
 type CoreOptions struct {
+	// ISA selects the instruction set (default Z80).
+	ISA ISA
 	// NoEIDelay is fault injection for tests: interrupts are accepted right
 	// after EI, as a model without the EI delay would do.
 	NoEIDelay bool
@@ -94,6 +110,11 @@ type remogattoCore struct {
 
 // NewRemogattoCore returns a core on bus after reset with PC = 0.
 func NewRemogattoCore(bus Bus, opt CoreOptions) Core {
+	if opt.ISA != ISAZ80 {
+		// Planned: z80n.Lookup / z80n.Exec before DoOpcode, as pkg/nextzx
+		// step does (machine.go, the z80n.Lookup and z80n.Exec calls).
+		panic(fmt.Sprintf("meduza: %v core not implemented yet", opt.ISA))
+	}
 	r := &remogattoCore{bus: bus, opt: opt, k: max(opt.TicksPerT, 1)}
 	r.z = z80.NewZ80(&rmem{r}, &rports{r})
 	r.z.Reset()
@@ -110,6 +131,7 @@ func (r *remogattoCore) Reset(entry uint16) {
 
 func (r *remogattoCore) Time() int   { return r.z.Tstates*r.k + r.extra }
 func (r *remogattoCore) Stall(t int) { r.extra += t }
+func (r *remogattoCore) ISA() ISA    { return r.opt.ISA }
 func (r *remogattoCore) PulseNMI()   { r.nmi = true }
 func (r *remogattoCore) SetINT(level bool, vector byte) {
 	r.intLvl, r.intVec = level, vector
@@ -146,6 +168,12 @@ func (r *remogattoCore) Step() (k StepKind, err error) {
 	r.bus.Begin(StepInstr, pc, op)
 	defer func() {
 		if p := recover(); p != nil {
+			if op == 0xED && p == "invalid opcode" {
+				// An undefined ED xx is an 8 T no-op on the Z80 (R += 2);
+				// remogatto has already charged the two fetches and moved
+				// PC past both bytes before giving up.
+				return
+			}
 			err = fmt.Errorf("pc=%04X: %v", pc, p)
 		}
 	}()

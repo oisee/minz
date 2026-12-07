@@ -122,6 +122,12 @@ of borrowed pointers open.
     `Step`). `Time` is in ticks of the machine's master clock, a unit shared
     by every kind of core (a Z80 counts T-states, an eZ80 bus cycles; each
     converts); with a Z80 at the master clock a tick is a T-state. The
+    core also reports its instruction set, `ISA()`: **Z80 or Z80N per CPU,
+    nothing wider** (Alice, 2026-12-07, relayed; ADR 0056 describes the
+    Z80/Z80N/eZ80 targets, Meduza uses only the first two). CPU 0 in
+    compatibility mode is always a plain Z80 (the compat test checks that a
+    Z80N opcode runs as the Z80's 8 T no-op); whether it may switch to Z80N
+    after ENABLE is open. The
     adapter owns interrupt acceptance, the EI delay, HALT and
     acknowledge timing; devices own PENDING. Up to and including MP6 the core
     is instruction-stepped (remogatto), with arbiter wait states injected via
@@ -193,7 +199,10 @@ different machines talk through the same channel ports. Sketch in
 
 ## Plan
 
-MP4 Nanz channel library → MP5 stackless tasks → MP6 shared memory, handles,
+MP4 Nanz channel library → **Z80N cores** (small step: the
+option exists, `ISA: Z80N` is refused until the adapter runs `z80n.Lookup`
+/ `z80n.Exec` before the Z80 step as `pkg/nextzx` does, machine.go around
+lines 527–531; tests for a Z80N worker next to a Z80 CPU 0) → MP5 stackless tasks → MP6 shared memory, handles,
 DMA, MMU ownership trap → **MP-NET remote channels** (emulator link between
 two machines, failure states; handling link loss in programs needs MP7
 timers) → MP7 select/timers → MP8 placement → MP9 FPGA (when the board

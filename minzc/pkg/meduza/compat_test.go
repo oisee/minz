@@ -47,6 +47,10 @@ rd:
   out (MD_CMD),a
   ld a,CTL_EXIT
   out (MD_CTL),a     ; ignored: not enabled
+  ld de,$1234
+  ld hl,0
+  db $ED,$94         ; Z80N PIXELAD; on a plain Z80 an 8 T no-op
+  ld ($900A),hl
   ei
   ld b,50
 spin:
@@ -77,6 +81,12 @@ spin:
 		if v := c.RAM[0x9000+i]; v != 0xFF {
 			t.Fatalf("port $%02X read %02X before enable, want $FF", 0xE1+2*i, v)
 		}
+	}
+	if c.Core.ISA() != ISAZ80 {
+		t.Fatalf("CPU 0 is %v, want a plain Z80", c.Core.ISA())
+	}
+	if c.RAM[0x900A] != 0 || c.RAM[0x900B] != 0 {
+		t.Fatalf("ED 94 changed HL to %02X%02X: CPU 0 ran a Z80N instruction", c.RAM[0x900B], c.RAM[0x900A])
 	}
 	if c.RAM[0x9008] != 0 || c.RAM[0x9009] != 0 {
 		t.Fatalf("after enable: ID %02X, MASK %02X (want 0, 0: writes before enable ignored)", c.RAM[0x9008], c.RAM[0x9009])
@@ -115,5 +125,28 @@ spin:
 	m.CPUs[1].Load(0x8000, assemble(t, exit))
 	if err := m.NMI(1); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCompatCPU0MustBeZ80(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("a Z80N CPU 0 in compatibility mode was accepted")
+		}
+	}()
+	NewWith(2, Options{Compat: true, ISA: []ISA{ISAZ80N}})
+}
+
+// TestUndefinedED: on a plain Z80 an undefined ED xx (here Z80N PIXELAD,
+// ED 94) is an 8 T no-op, not a fault.
+func TestUndefinedED(t *testing.T) {
+	m := New(1)
+	m.TraceInstr = true
+	load(t, m, "  db $ED,$94\n  nop\n"+exit)
+	if stop := m.Run(1000); stop != AllDone {
+		t.Fatalf("stopped: %v %v", stop, m.Errors)
+	}
+	if m.Trace[0].PC != 0x8000 || m.Trace[1].PC != 0x8002 || m.Trace[1].T-m.Trace[0].T != 8 {
+		t.Fatalf("trace %v %v", m.Trace[0], m.Trace[1])
 	}
 }

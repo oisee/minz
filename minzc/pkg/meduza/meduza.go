@@ -140,6 +140,10 @@ type Options struct {
 	// ports read $FF and no Meduza event or NMI is delivered until CPU 0
 	// writes CtlEnable to PortCtl.
 	Compat bool
+	// ISA, when not nil, sets the instruction set per CPU (index = CPU;
+	// missing entries use Core.ISA). In compatibility mode CPU 0 must be a
+	// plain Z80.
+	ISA []ISA
 	// Perturb, when not nil, turns on the permutation mode.
 	Perturb *Perturb
 	// PortHighMask and PortHigh decode the high address byte of Meduza
@@ -171,7 +175,14 @@ func NewWith(n int, opt Options) *Machine {
 	for i := 0; i < n; i++ {
 		c := &CPU{ID: i, m: m, tx: make([][]byte, NumChannels)}
 		c.started = !opt.Compat || i == 0
-		c.Core = NewRemogattoCore(cpuBus{c}, opt.Core)
+		co := opt.Core
+		if i < len(opt.ISA) {
+			co.ISA = opt.ISA[i]
+		}
+		if opt.Compat && i == 0 && co.ISA != ISAZ80 {
+			panic("meduza: in compatibility mode CPU 0 is a plain Z80")
+		}
+		c.Core = NewRemogattoCore(cpuBus{c}, co)
 		m.CPUs = append(m.CPUs, c)
 	}
 	return m
