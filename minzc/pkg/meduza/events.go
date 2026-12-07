@@ -27,10 +27,21 @@ func intVector(src byte) byte {
 	return vectorBase + 2*b
 }
 
-// latch holds the stamps of the sets of one edge event not yet ACKed.
-type latch struct{ sets []int }
+// latch holds the stamps of the sets of one edge event not yet ACKed. It
+// is a function of time, not of the order in which CPUs are stepped: a set
+// that a lagging CPU makes with a stamp before an ACK already processed is
+// covered by that ACK, as it would be on hardware.
+type latch struct {
+	sets  []int
+	acked int // stamp of the latest ACK (sets stamped before it are cleared)
+}
 
-func (l *latch) set(t int) { l.sets = append(l.sets, t) }
+func (l *latch) set(t int) {
+	if t < l.acked {
+		return
+	}
+	l.sets = append(l.sets, t)
+}
 
 func (l *latch) visible(now int) bool {
 	for _, t := range l.sets {
@@ -44,6 +55,7 @@ func (l *latch) visible(now int) bool {
 // ack clears the sets stamped before now. A set stamped at now or later
 // survives: when a set and a clear meet, the set wins.
 func (l *latch) ack(now int) {
+	l.acked = max(l.acked, now)
 	k := l.sets[:0]
 	for _, t := range l.sets {
 		if t >= now {

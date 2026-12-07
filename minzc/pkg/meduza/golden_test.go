@@ -9,7 +9,7 @@ import (
 
 // Golden traces of the ping-pong (format: TraceBytes). A change here means
 // the observable timing of the model changed: say why in the commit.
-// Checked on: i7 (linux/amd64).
+// Checked on i7 and, with the same test binary, on i3 (both linux/amd64).
 var golden = map[string]string{
 	"take/poll": "c6d48c3037e9f624b67b63021e1e6e9177911d438b00299c7b8293c664b36c24",
 	"take/im1":  "e86797ed7d06b01a0f6cb8e788d4364549012f4976eeaa296f16ee55f1bff8b9",
