@@ -271,10 +271,16 @@ func (m *Machine) out(c *CPU, a uint16, v byte) {
 	}
 }
 
+// writeData stages a byte. A byte past the limit is an error; the first one
+// is kept as a mark that poisons the staged element, so the COMMIT that
+// follows drops it instead of publishing a truncated element.
 func (m *Machine) writeData(c *CPU, v byte, now int) {
 	if c.sel == SelSignal {
 		if len(c.sig) >= 2 {
 			m.fail(c, now, "signal element longer than 2 bytes")
+			if len(c.sig) == 2 {
+				c.sig = append(c.sig, v)
+			}
 			return
 		}
 		c.sig = append(c.sig, v)
@@ -287,6 +293,9 @@ func (m *Machine) writeData(c *CPU, v byte, now int) {
 	}
 	if len(c.tx[c.sel]) >= MaxElem {
 		m.fail(c, now, "element on channel %d longer than %d bytes", c.sel, MaxElem)
+		if len(c.tx[c.sel]) == MaxElem {
+			c.tx[c.sel] = append(c.tx[c.sel], v)
+		}
 		return
 	}
 	c.tx[c.sel] = append(c.tx[c.sel], v)
@@ -339,6 +348,8 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 			m.fail(c, now, "COMMIT on channel %d while its slot is full", n)
 		case len(staged) == 0:
 			m.fail(c, now, "empty COMMIT on channel %d", n)
+		case len(staged) > MaxElem:
+			m.fail(c, now, "COMMIT of an over-long element on channel %d", n)
 		case ch.Width != 0 && len(staged) != ch.Width:
 			m.fail(c, now, "COMMIT of %d bytes on channel %d of width %d", len(staged), n, ch.Width)
 		default:

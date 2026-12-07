@@ -198,8 +198,12 @@ func (m *Machine) arrive(c *CPU, b *Barrier, now int) {
 func (m *Machine) signal(c *CPU, now int) {
 	staged := c.sig
 	c.sig = nil
-	if len(staged) == 0 {
+	switch {
+	case len(staged) == 0:
 		m.fail(c, now, "empty signal")
+		return
+	case len(staged) > 2:
+		m.fail(c, now, "over-long signal dropped")
 		return
 	}
 	mask := uint16(staged[0])

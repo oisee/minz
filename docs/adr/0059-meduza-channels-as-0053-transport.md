@@ -61,6 +61,9 @@ of borrowed pointers open.
    optimisation flag.
    - A channel may have a fixed **width**: a COMMIT of any other size is an
      error, the staged bytes are dropped and the receiver sees no event.
+   - An element holds at most 256 bytes (a signal 2). A byte past the limit
+     is an error and poisons the staged element: the COMMIT that follows
+     is an error too and publishes nothing.
    - **An empty COMMIT is an error.** This does not contradict ADR 0053:
      "an empty chunk is not EOF" is about a transport read result
      (progress(0)), not about an element on the wire. EOF is only an explicit
