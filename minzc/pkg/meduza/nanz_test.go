@@ -2,6 +2,7 @@ package meduza
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -128,20 +129,23 @@ func TestNanzPingPong(t *testing.T) {
 				}
 				return m, syms
 			}
-			m, syms := run(Options{})
-			ping, pong := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
-			if s := ping[syms[0]["status"]]; s != 0 {
-				t.Fatalf("ping status %d", s)
-			}
-			for i := 0; i < 64; i++ {
-				want := byte(i*37+11) + 1
-				if got := ping[syms[0]["replies"]+i]; got != want {
-					t.Fatalf("reply byte %d = %02X, want %02X", i, got, want)
+			check := func(m *Machine, syms []map[string]int, what string) {
+				ping, pong := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+				if s := ping[syms[0]["status"]]; s != 0 {
+					t.Fatalf("%s: ping status %d", what, s)
+				}
+				for i := 0; i < 64; i++ {
+					want := byte(i*37+11) + 1
+					if got := ping[syms[0]["replies"]+i]; got != want {
+						t.Fatalf("%s: reply byte %d = %02X, want %02X", what, i, got, want)
+					}
+				}
+				if n := pong[syms[1]["rounds"]]; n != 16 {
+					t.Fatalf("%s: pong answered %d rounds", what, n)
 				}
 			}
-			if n := pong[syms[1]["rounds"]]; n != 16 {
-				t.Fatalf("pong answered %d rounds", n)
-			}
+			m, syms := run(Options{})
+			check(m, syms, "default")
 			lo, avg, hi := rttStats(roundTrips(m))
 			t.Logf("%s: Nanz library round trip min %d / avg %d / max %d T; %d interrupts; end T %d",
 				name, lo, avg, hi, countOps(m, 0, OpInt)+countOps(m, 1, OpInt), m.CPUs[0].Time())
@@ -149,7 +153,8 @@ func TestNanzPingPong(t *testing.T) {
 				t.Fatalf("traces differ between runs")
 			}
 			for s := 1; s <= seeds(); s++ {
-				run(Options{Perturb: &Perturb{Seed: uint64(s), MaxDelay: 7}})
+				m, syms := run(Options{Perturb: &Perturb{Seed: uint64(s), MaxDelay: 7}})
+				check(m, syms, fmt.Sprintf("seed %d", s))
 			}
 		})
 	}
@@ -369,3 +374,78 @@ const (
 	MdRejected = 2
 	MdEmpty    = 3
 )
+
+// TestNanzPostTryStatusID: md_id, md_status (also of an unconnected
+// channel), md_post (depth 1: returns once committed) and md_try_recv
+// (MD_EMPTY while nothing is there, then the elements, then MD_EOF).
+func TestNanzPostTryStatusID(t *testing.T) {
+	sender := `import meduza.chan { * }
+global data: [u8; 4] = [0x11, 0x22, 0x33, 0x44]
+global res: [u8; 6]
+fun main() -> void {
+    res[0] = md_id()
+    res[1] = md_status(0)
+    res[2] = md_status(5)
+    res[3] = md_post(0, &data[0], 2)
+    res[4] = md_post(0, &data[2], 2)
+    md_close(0)
+    md_exit()
+}
+`
+	receiver := `import meduza.chan { * }
+global buf: [u8; 8]
+global res: [u8; 8]
+fun main() -> void {
+    res[0] = md_id()
+    res[1] = md_try_recv(1, &buf[0], 2)
+    var k: u8 = 2
+    while k < 5 {
+        var r: u8 = md_try_recv(0, &buf[(k - 2) * 2], 2)
+        while r == MD_EMPTY {
+            r = md_try_recv(0, &buf[(k - 2) * 2], 2)
+        }
+        res[k] = r
+        k = k + 1
+    }
+    md_exit()
+}
+`
+	m := New(2)
+	m.Connect(0, 0, 1)
+	m.Connect(1, 0, 1) // never used: md_try_recv finds it empty
+	syms := loadNanz(t, m, sender, receiver)
+	if stop := m.Run(5_000_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	s, r := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+	if got, want := s[syms[0]["res"]:syms[0]["res"]+5], []byte{0, StTxFree | StDelivered, 0, MdOK, MdOK}; !bytes.Equal(got, want) {
+		t.Fatalf("sender results % X, want % X (id, status, unconnected status, post, post)", got, want)
+	}
+	if got, want := r[syms[1]["res"]:syms[1]["res"]+5], []byte{1, MdEmpty, MdOK, MdOK, MdEOF}; !bytes.Equal(got, want) {
+		t.Fatalf("receiver results % X, want % X (id, empty, OK, OK, EOF)", got, want)
+	}
+	if got := r[syms[1]["buf"] : syms[1]["buf"]+4]; !bytes.Equal(got, []byte{0x11, 0x22, 0x33, 0x44}) {
+		t.Fatalf("data % X", got)
+	}
+	if len(m.Errors) != 0 {
+		t.Fatalf("errors %v", m.Errors)
+	}
+	// md_post does not wait for the TAKE: the first post returns before the
+	// receiver takes the element (the second one waits for that TAKE).
+	var takeT int64 = -1
+	for _, e := range m.Trace {
+		if e.CPU == 1 && e.Op == OpOut && e.Port == PortCmd && e.Val == CmdTake {
+			takeT = e.T
+			break
+		}
+	}
+	var commits []int64
+	for _, e := range m.Trace {
+		if e.CPU == 0 && e.Op == OpOut && e.Port == PortCmd && e.Val == CmdCommit {
+			commits = append(commits, e.T)
+		}
+	}
+	if len(commits) != 2 || commits[1] < takeT {
+		t.Fatalf("commits at %v, first TAKE at %d", commits, takeT)
+	}
+}

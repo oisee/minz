@@ -59,17 +59,17 @@ type CPU struct {
 	RAM  [0x10000]byte
 
 	m       *Machine
-	started bool     // running or able to run (false: asleep since reset)
-	exited  bool     // wrote CtlExit: will not run again
-	nmiAt   []int    // scheduled NMI times, ascending
-	pc      uint16   // PC of the step being executed (for the trace)
-	src     byte     // event bits presented on INT for this step
-	sel     byte     // SELECT register
-	mask    byte     // event mask (port $EB)
+	started bool      // running or able to run (false: asleep since reset)
+	exited  bool      // wrote CtlExit: will not run again
+	nmiAt   []int     // scheduled NMI times, ascending
+	pc      uint16    // PC of the step being executed (for the trace)
+	src     byte      // event bits presented on INT for this step
+	sel     byte      // SELECT register
+	mask    byte      // event mask (port $EB)
 	err     [256]bool // protocol error per object, indexed by SELECT (STATUS bit 7)
-	tx      [][]byte // staged, uncommitted element per channel this CPU sends on
-	sig     []byte   // staged signal mask (events.go)
-	latch   [8]latch // edge events (events.go)
+	tx      [][]byte  // staged, uncommitted element per channel this CPU sends on
+	sig     []byte    // staged signal mask (events.go)
+	latch   [8]latch  // edge events (events.go)
 }
 
 // Running reports whether the CPU has started and not exited.

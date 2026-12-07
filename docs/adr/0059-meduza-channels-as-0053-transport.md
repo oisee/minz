@@ -84,6 +84,10 @@ of borrowed pointers open.
    - An element holds at most 256 bytes (a signal 2). A byte past the limit
      is an error and poisons the staged element: the COMMIT that follows
      is an error too and publishes nothing.
+   - Only the sender stages (DATA write), COMMITs and CLOSEs; only the
+     receiver reads and TAKEs; anything else, and a COMMIT after CLOSE, is
+     an error with no effect on the channel. Both ends may be on one CPU
+     (a loopback).
    - **An empty COMMIT is an error.** This does not contradict ADR 0053:
      "an empty chunk is not EOF" is about a transport read result
      (progress(0)), not about an element on the wire. EOF is only an explicit

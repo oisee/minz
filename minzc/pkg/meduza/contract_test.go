@@ -1,6 +1,7 @@
 package meduza
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -207,5 +208,203 @@ func TestErrPerChannel(t *testing.T) {
 	}
 	if errorsContaining(m, "TAKE on channel 1") != 2 || len(m.Errors) != 2 {
 		t.Fatalf("errors %q", m.Errors)
+	}
+}
+
+// TestIM2Vectors: every event source has its own IM 2 handler, which
+// records its vector and masks its source. With RX, TX_FREE, CLOSED,
+// BARRIER and SIGNAL pending at once the handlers must run in priority
+// order (lowest bit first) with vectors $F0 + 2·bit; a wrong vector runs
+// the wrong handler.
+func TestIM2Vectors(t *testing.T) {
+	m := New(2)
+	m.Connect(0, 0, 1) // TX_FREE for CPU 0
+	m.Connect(1, 1, 0) // RX for CPU 0
+	m.Connect(2, 1, 0) // CLOSED for CPU 0
+	m.Barrier(0, 0)    // CPU 0 alone: its arrival completes a generation
+	const cur = 0x9100 // the mask the handlers update
+	load(t, m, `
+  di
+  ld sp,$FF00
+  ld a,$7F
+  ld i,a
+  im 2
+  ld b,0
+dl:
+  djnz dl           ; let CPU 1 commit, close and signal
+  ld a,SEL_BAR0
+  out (MD_SEL),a
+  ld a,CMD_ARRIVE
+  out (MD_CMD),a
+  ld hl,$9000
+  ld a,$37
+  ld ($9100),a
+  out (MD_MASK),a
+  ei
+wt:
+  ld a,($9100)
+  or a
+  jr nz,wt
+  di
+`+exit, `
+  ld a,1
+  out (MD_SEL),a
+  out (MD_DATA),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+  ld a,2
+  out (MD_SEL),a
+  ld a,CMD_CLOSE
+  out (MD_CMD),a
+  ld a,SEL_SIG
+  out (MD_SEL),a
+  ld a,1
+  out (MD_DATA),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+`+exit)
+	c := m.CPUs[0]
+	for b := 0; b < 6; b++ {
+		v := 0xF0 + 2*b
+		h := 0x6000 + 32*b
+		c.RAM[0x7F00+v], c.RAM[0x7F01+v] = byte(h), byte(h>>8)
+		c.Load(uint16(h), []byte{
+			0x3E, byte(v), // ld a,v
+			0x77,                       // ld (hl),a
+			0x23,                       // inc hl
+			0x3A, cur & 0xFF, cur >> 8, // ld a,(cur)
+			0xE6, ^byte(1 << b), // and ~bit
+			0x32, cur & 0xFF, cur >> 8, // ld (cur),a
+			0xD3, PortMask, // out (MD_MASK),a
+			0xFB,       // ei
+			0xED, 0x4D, // reti
+		})
+	}
+	if stop := m.Run(100_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	want := []byte{0xF0, 0xF2, 0xF4, 0xF8, 0xFA}
+	if got := c.RAM[0x9000:0x9005]; !bytes.Equal(got, want) || len(m.Errors) != 0 {
+		t.Fatalf("handlers ran for vectors % X, want % X; errors %v", got, want, m.Errors)
+	}
+}
+
+// TestSignalErrors: an empty signal is an error and signals nobody.
+func TestSignalErrors(t *testing.T) {
+	m := New(2)
+	load(t, m, `
+  ld a,SEL_SIG
+  out (MD_SEL),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+  in a,(MD_STAT)
+  ld ($9000),a
+`+exit, exit)
+	if stop := m.Run(10_000); stop != AllDone {
+		t.Fatalf("stopped: %v", stop)
+	}
+	for _, c := range m.CPUs {
+		if len(c.latch[5].sets) != 0 {
+			t.Fatalf("cpu%d got an empty signal", c.ID)
+		}
+	}
+	if m.CPUs[0].RAM[0x9000] != StErr || errorsContaining(m, "empty signal") != 1 || len(m.Errors) != 1 {
+		t.Fatalf("status %02X, errors %q", m.CPUs[0].RAM[0x9000], m.Errors)
+	}
+}
+
+// TestCommitAfterClose: COMMIT on a closed channel is an error and
+// publishes nothing.
+func TestCommitAfterClose(t *testing.T) {
+	m := New(2)
+	m.Connect(0, 0, 1)
+	load(t, m, `
+  xor a
+  out (MD_SEL),a
+  ld a,CMD_CLOSE
+  out (MD_CMD),a
+  ld a,$11
+  out (MD_DATA),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+  in a,(MD_STAT)
+  ld ($9000),a
+`+exit, exit)
+	if stop := m.Run(10_000); stop != AllDone {
+		t.Fatalf("stopped: %v", stop)
+	}
+	if ch := m.Channel(0); ch.Commits != 0 || ch.slot != nil {
+		t.Fatalf("%d commits after CLOSE", ch.Commits)
+	}
+	// closed: no TX_FREE; the slot is empty: DELIVERED
+	if s := m.CPUs[0].RAM[0x9000]; s != StErr|StClosed|StDelivered || errorsContaining(m, "COMMIT on closed channel 0") != 1 || len(m.Errors) != 1 {
+		t.Fatalf("status %02X, errors %q", s, m.Errors)
+	}
+}
+
+// TestReceiverCannotSend: DATA write, COMMIT and CLOSE by the receiving
+// end are errors with no effect on the channel.
+func TestReceiverCannotSend(t *testing.T) {
+	m := New(2)
+	m.Connect(0, 0, 1)
+	load(t, m, exit, `
+  xor a
+  out (MD_SEL),a
+  ld a,$11
+  out (MD_DATA),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+  ld a,CMD_CLOSE
+  out (MD_CMD),a
+  in a,(MD_STAT)
+  ld ($9000),a
+`+exit)
+	if stop := m.Run(10_000); stop != AllDone {
+		t.Fatalf("stopped: %v", stop)
+	}
+	if ch := m.Channel(0); ch.Commits != 0 || ch.slot != nil || ch.closed {
+		t.Fatalf("receiver changed the channel: %d commits, closed %v", ch.Commits, ch.closed)
+	}
+	if s := m.CPUs[1].RAM[0x9000]; s != StErr {
+		t.Fatalf("receiver status %02X, want ERR only", s)
+	}
+	for _, w := range []string{"DATA write on 00, not a channel this CPU sends on", "COMMIT on channel 0, not its sender", "CLOSE on channel 0, not its sender"} {
+		if errorsContaining(m, w) != 1 {
+			t.Fatalf("errors %q, want %q", m.Errors, w)
+		}
+	}
+	if len(m.Errors) != 3 {
+		t.Fatalf("errors %q", m.Errors)
+	}
+}
+
+// TestLoopback: both ends of a channel on one CPU work as a loopback.
+func TestLoopback(t *testing.T) {
+	m := New(1)
+	m.Connect(0, 0, 0)
+	load(t, m, `
+  xor a
+  out (MD_SEL),a
+  in a,(MD_STAT)
+  ld ($9000),a      ; empty: TX_FREE, DELIVERED
+  ld a,$5A
+  out (MD_DATA),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+  in a,(MD_STAT)
+  ld ($9001),a      ; full: RX only
+  in a,(MD_DATA)
+  ld ($9002),a
+  ld a,CMD_TAKE
+  out (MD_CMD),a
+  in a,(MD_STAT)
+  ld ($9003),a      ; empty again
+`+exit)
+	if stop := m.Run(10_000); stop != AllDone {
+		t.Fatalf("stopped: %v", stop)
+	}
+	want := []byte{StTxFree | StDelivered, StRxReady, 0x5A, StTxFree | StDelivered}
+	if got := m.CPUs[0].RAM[0x9000:0x9004]; !bytes.Equal(got, want) || len(m.Errors) != 0 {
+		t.Fatalf("loopback % X, want % X; errors %v", got, want, m.Errors)
 	}
 }

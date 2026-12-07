@@ -14,6 +14,7 @@ func TestCompatCPU0(t *testing.T) {
 	m := NewWith(n, Options{Compat: true})
 	m.TraceInstr = true
 	m.Connect(0, 1, 0)
+	m.Connect(1, 0, 1) // from CPU 0: its TX_FREE level is on once enabled
 	m.Barrier(0, 0, 1)
 	// CPU 0: read every Meduza port into $9000-$9007, try to use them, run
 	// with IM 1 and EI (mask written as $FF), then enable and read the ID.
@@ -64,6 +65,9 @@ spin:
   ld ($9009),a
 ` + exit
 	c := m.CPUs[0]
+	// MASK preset by the host so that only the compatibility mode keeps the
+	// live TX_FREE level off INT (the program's own MASK write is ignored)
+	c.mask = 0x07
 	c.RAM[0x38] = 0xC9
 	c.Load(0x8000, assemble(t, src))
 	c.Core.Reset(0x8000)
@@ -88,14 +92,19 @@ spin:
 	if c.RAM[0x900A] != 0 || c.RAM[0x900B] != 0 {
 		t.Fatalf("ED 94 changed HL to %02X%02X: CPU 0 ran a Z80N instruction", c.RAM[0x900B], c.RAM[0x900A])
 	}
-	if c.RAM[0x9008] != 0 || c.RAM[0x9009] != 0 {
-		t.Fatalf("after enable: ID %02X, MASK %02X (want 0, 0: writes before enable ignored)", c.RAM[0x9008], c.RAM[0x9009])
+	if c.RAM[0x9008] != 0 || c.RAM[0x9009] != 0x07 {
+		t.Fatalf("after enable: ID %02X, MASK %02X (want 0, 07: writes before enable ignored)", c.RAM[0x9008], c.RAM[0x9009])
 	}
 	if len(m.Errors) != 0 {
 		t.Fatalf("errors %v", m.Errors)
 	}
 	if countOps(m, 0, OpInt)+countOps(m, 0, OpNMI) != 0 {
 		t.Fatalf("an interrupt reached CPU 0")
+	}
+	// the test is not vacuous: CPU 0 had a live event source all along
+	// (TX_FREE of channel 1), hidden only by the compatibility mode
+	if m.events(c, c.Time())&EvTxFree == 0 {
+		t.Fatalf("no TX_FREE level after enable: the event source is missing")
 	}
 	for _, l := range c.latch {
 		if len(l.sets) != 0 {
