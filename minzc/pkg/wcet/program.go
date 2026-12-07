@@ -27,6 +27,8 @@ type Func struct {
 	// Alias is the function whose code this one's entry label names (an
 	// "f EQU g" alias); its cost is the alias target's.
 	Alias *Func
+	// Marked, in mza mode, is set for an entry marked "; @func".
+	Marked bool
 }
 
 // Program is the decoded final image.
