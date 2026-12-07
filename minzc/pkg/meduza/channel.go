@@ -2,62 +2,71 @@ package meduza
 
 import "fmt"
 
-// Port map (draft, docs/meduza/HANDOFF.md 3.1). Only the low address byte is
-// decoded and every port is odd: the Spectrum ULA answers any even port.
-// The high byte is ignored, so OTIR/INIR (which put the falling B on A8-A15)
-// keep the whole block on the channel chosen by SELECT.
+// Port map (draft, ADR 0059). Only the low address byte is decoded and every
+// port is odd: the Spectrum ULA answers any even port. The high byte is
+// ignored, so OTIR/INIR (which put the falling B on A8-A15) keep the whole
+// block on the object chosen by SELECT.
 const (
-	PortID     = 0xE1 // read: CPU ID
-	PortSelect = 0xE3 // read/write: channel number for DATA, STATUS, CMD
+	PortID     = 0xE1 // read: CPU ID ($FF: no Meduza, or not enabled yet)
+	PortCtl    = 0xE1 // write: CtlExit, CtlEnable
+	PortSelect = 0xE3 // read/write: channel ($00-$EF), barrier ($F0-$F7) or SelSignal
 	PortData   = 0xE5 // write: stage a byte; read: next byte of the received element
-	PortStatus = 0xE7 // read: status of the selected channel for this CPU
-	PortCmd    = 0xE9 // write: command on the selected channel
+	PortStatus = 0xE7 // read: status of the selected object for this CPU
+	PortCmd    = 0xE9 // write: command on the selected object; read: RX source channel
 	PortMask   = 0xEB // read/write: interrupt event mask
-	PortPend   = 0xED // read: pending events (unmasked); write: ACK (reserved)
+	PortPend   = 0xED // read: pending events (unmasked); write: ACK, 1 clears a latched edge
 	PortDMA    = 0xEF // reserved for MP6: reads $FF, writes ignored
 )
 
-// STATUS bits, and the event bits of MASK and PENDING.
+// Control values written to PortCtl.
 const (
-	StRxReady = 1 << 0 // the selected channel has a committed element for this CPU
-	StTxFree  = 1 << 1 // this CPU may commit an element on the selected channel
-	StClosed  = 1 << 2 // the sender closed the channel
-	StErr     = 1 << 7 // sticky protocol error of this CPU (cleared by CMD ABORT)
+	CtlExit   = 0x01 // this CPU has finished
+	CtlEnable = 0xA5 // CPU 0 in compatibility mode: make Meduza visible
+)
+
+// STATUS bits. Bits 0-2 are also event bits (MASK, PENDING).
+const (
+	StRxReady   = 1 << 0 // channel: a committed element for this CPU
+	StTxFree    = 1 << 1 // channel: this CPU may commit an element
+	StClosed    = 1 << 2 // channel: the sender closed it
+	StDelivered = 1 << 3 // channel, sender: the slot is empty (the last element was taken)
+	StBarWait   = 1 << 4 // barrier: this CPU arrived and the generation is not complete
+	StErr       = 1 << 7 // sticky protocol error of this CPU (cleared by CMD ABORT)
 )
 
 // CMD values.
 const (
-	CmdCommit = 1 // publish the staged bytes as one element
-	CmdClose  = 2 // sender: no more elements
-	CmdWait   = 3 // reserved (MP3); no effect
+	CmdCommit = 1 // channel, sender: publish the staged bytes as one element; signal: send
+	CmdClose  = 2 // channel, sender: no more elements
+	CmdWait   = 3 // reserved; no effect
 	CmdAbort  = 4 // drop the staged bytes and clear the error bit
+	CmdTake   = 5 // channel, receiver: release the element in the slot
+	CmdArrive = 6 // barrier: arrive in the current generation
 )
 
+// NumBarriers barriers follow SelBarrier.
 const (
-	NumChannels = 256
-	MaxElem     = 256 // bytes in one element
-	vectorBase  = 0xF0
+	NumChannels = 0xF0 // SELECT $00-$EF
+	SelBarrier  = 0xF0 // SELECT $F0-$F7: barriers 0-7
+	SelSignal   = 0xFF // SELECT $FF: signal (events.go)
+	MaxElem     = 256  // bytes in one element
 )
-
-// intVector is the IM 2 vector the device puts on the bus for the lowest
-// pending event bit b: $F0 + 2b (draft; the table entry is at I*256 + vector).
-func intVector(src byte) byte {
-	b := byte(0)
-	for src != 0 && src&1 == 0 {
-		src >>= 1
-		b++
-	}
-	return vectorBase + 2*b
-}
 
 // Channel is a single-producer single-consumer link with one element slot.
 //
 // The slot gives both disciplines with the same hardware: a rendezvous send
 // is COMMIT, then wait for TX_FREE (the receiver has taken the element); a
-// depth-1 buffered send is wait for TX_FREE, then COMMIT. The receiver
-// takes an element by reading all of its bytes from DATA.
+// depth-1 buffered send is wait for TX_FREE, then COMMIT. The receiver reads
+// the element's bytes from DATA and releases it with CMD TAKE; reading does
+// not release it, so a partial read keeps the sender waiting.
 type Channel struct {
 	From, To int
+	// Width, when not 0, is the element size: a COMMIT of any other number
+	// of bytes is an error and drops the staged bytes.
+	Width int
+	// AutoTake releases the element when its last byte is read, without
+	// CMD TAKE (an optimisation flag; TAKE is the default).
+	AutoTake bool
 
 	slot    []byte // the committed element (nil when empty)
 	rd      int    // bytes of slot already read
@@ -95,20 +104,16 @@ func (ch *Channel) rxReady(c *CPU, now int) bool {
 	return ch.To == c.ID && ch.slot != nil && ch.commitT <= now
 }
 
+func (ch *Channel) empty(now int) bool { return ch.slot == nil && ch.freeT <= now }
+
 func (ch *Channel) txFree(c *CPU, now int) bool {
-	return ch.From == c.ID && ch.slot == nil && ch.freeT <= now && !ch.closed
+	return ch.From == c.ID && ch.empty(now) && !ch.closed
 }
 
 func (ch *Channel) closedAt(now int) bool { return ch.closed && ch.closeT <= now }
 
-func (m *Machine) status(c *CPU, ch *Channel, now int) byte {
+func (ch *Channel) status(c *CPU, now int) byte {
 	var s byte
-	if c.err {
-		s |= StErr
-	}
-	if ch == nil {
-		return s
-	}
 	if ch.rxReady(c, now) {
 		s |= StRxReady
 	}
@@ -118,129 +123,233 @@ func (m *Machine) status(c *CPU, ch *Channel, now int) byte {
 	if ch.closedAt(now) && (ch.To == c.ID || ch.From == c.ID) {
 		s |= StClosed
 	}
+	if ch.From == c.ID && ch.empty(now) {
+		s |= StDelivered
+	}
 	return s
 }
 
-// events are the event bits of CPU c over all its channels at time now.
-func (m *Machine) events(c *CPU, now int) byte {
-	var e byte
-	for _, ch := range m.used {
-		if ch.rxReady(c, now) {
-			e |= StRxReady
-		}
-		if ch.txFree(c, now) {
-			e |= StTxFree
-		}
-		if ch.To == c.ID && ch.closedAt(now) {
-			e |= StClosed
-		}
-	}
-	return e
+func (ch *Channel) take(now int) {
+	ch.slot, ch.rd, ch.freeT = nil, 0, now
+	ch.Taken++
 }
-
-// intLine is CPU c's INT input: a level, held while a masked event holds.
-func (m *Machine) intLine(c *CPU, now int) byte { return m.events(c, now) & c.mask }
 
 func (m *Machine) fail(c *CPU, now int, format string, a ...any) {
 	c.err = true
 	m.Errors = append(m.Errors, fmt.Sprintf("t=%d cpu%d pc=%04X: ", now, c.ID, c.pc)+fmt.Sprintf(format, a...))
 }
 
+func isPort(p byte) bool { return p >= 0xE1 && p <= 0xEF && p&1 == 1 }
+
+// arbitrate is the router's wait in permutation mode.
+func (m *Machine) arbitrate(c *CPU) {
+	if m.rng != nil && m.maxD > 0 {
+		c.Core.Stall(m.rng.intn(m.maxD + 1))
+	}
+}
+
 func (m *Machine) in(c *CPU, a uint16) byte {
-	now := c.Time()
 	p := byte(a)
+	if !isPort(p) || !m.enabled {
+		return 0xFF
+	}
+	m.arbitrate(c)
+	now := c.Time()
 	v := byte(0xFF)
-	ch := m.ch[c.sel]
 	switch p {
 	case PortID:
 		v = byte(c.ID)
 	case PortSelect:
 		v = c.sel
 	case PortStatus:
-		v = m.status(c, ch, now)
+		v = m.status(c, now)
 	case PortMask:
 		v = c.mask
 	case PortPend:
 		v = m.events(c, now)
+	case PortCmd:
+		v = m.rxSource(c, now)
 	case PortData:
-		if ch == nil || !ch.rxReady(c, now) {
-			m.fail(c, now, "DATA read on channel %d with no element", c.sel)
-			break
-		}
-		v = ch.slot[ch.rd]
-		ch.rd++
-		if ch.rd == len(ch.slot) {
-			ch.slot, ch.rd, ch.freeT = nil, 0, now
-			ch.Taken++
-		}
-	default:
-		return 0xFF // not a Meduza port: not traced
+		v = m.readData(c, m.channel(c), now)
 	}
 	m.event(now, c, c.pc, OpIn, p, v)
 	return v
 }
 
+func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
+	if b := m.barrier(c); b != nil {
+		return b.seenGen(now)
+	}
+	if ch == nil || !ch.rxReady(c, now) {
+		m.fail(c, now, "DATA read on %02X with no element", c.sel)
+		return 0xFF
+	}
+	if ch.rd == len(ch.slot) {
+		m.fail(c, now, "DATA read past the element on channel %d", c.sel)
+		return 0xFF
+	}
+	v := ch.slot[ch.rd]
+	ch.rd++
+	if ch.AutoTake && ch.rd == len(ch.slot) {
+		ch.take(now)
+	}
+	return v
+}
+
+// channel is the channel SELECT names, or nil.
+func (m *Machine) channel(c *CPU) *Channel {
+	if int(c.sel) < NumChannels {
+		return m.ch[c.sel]
+	}
+	return nil
+}
+
+func (m *Machine) status(c *CPU, now int) byte {
+	var s byte
+	if c.err {
+		s |= StErr
+	}
+	if ch := m.channel(c); ch != nil {
+		s |= ch.status(c, now)
+	} else if b := m.barrier(c); b != nil {
+		s |= b.status(c, now)
+	}
+	return s
+}
+
+// rxSource is the lowest channel with an element for c, or $FF.
+func (m *Machine) rxSource(c *CPU, now int) byte {
+	for n, ch := range m.ch {
+		if ch != nil && ch.rxReady(c, now) {
+			return byte(n)
+		}
+	}
+	return 0xFF
+}
+
 func (m *Machine) out(c *CPU, a uint16, v byte) {
-	now := c.Time()
 	p := byte(a)
-	switch p {
-	case PortSelect, PortData, PortCmd, PortMask, PortPend, PortDMA, PortID, PortStatus:
-	default:
+	if !isPort(p) {
 		return
 	}
+	if !m.enabled {
+		if p == PortCtl && v == CtlEnable && c.ID == 0 {
+			m.enabled = true
+			m.event(c.Time(), c, c.pc, OpOut, p, v)
+		}
+		return
+	}
+	m.arbitrate(c)
+	now := c.Time()
 	m.event(now, c, c.pc, OpOut, p, v)
-	ch := m.ch[c.sel]
 	switch p {
+	case PortCtl:
+		if v == CtlExit {
+			c.exited = true
+			m.event(now, c, c.pc, OpDone, 0, 0)
+		}
 	case PortSelect:
 		c.sel = v
 	case PortMask:
 		c.mask = v
+	case PortPend:
+		m.ack(c, v, now)
 	case PortData:
-		if ch == nil || ch.From != c.ID {
-			m.fail(c, now, "DATA write on channel %d, not its sender", c.sel)
-			return
-		}
-		if len(c.tx[c.sel]) >= MaxElem {
-			m.fail(c, now, "element on channel %d longer than %d bytes", c.sel, MaxElem)
-			return
-		}
-		c.tx[c.sel] = append(c.tx[c.sel], v)
+		m.writeData(c, v, now)
 	case PortCmd:
-		m.cmd(c, ch, v, now)
+		m.cmd(c, v, now)
 	}
 }
 
-func (m *Machine) cmd(c *CPU, ch *Channel, v byte, now int) {
+func (m *Machine) writeData(c *CPU, v byte, now int) {
+	if c.sel == SelSignal {
+		if len(c.sig) >= 2 {
+			m.fail(c, now, "signal element longer than 2 bytes")
+			return
+		}
+		c.sig = append(c.sig, v)
+		return
+	}
+	ch := m.channel(c)
+	if ch == nil || ch.From != c.ID {
+		m.fail(c, now, "DATA write on %02X, not a channel this CPU sends on", c.sel)
+		return
+	}
+	if len(c.tx[c.sel]) >= MaxElem {
+		m.fail(c, now, "element on channel %d longer than %d bytes", c.sel, MaxElem)
+		return
+	}
+	c.tx[c.sel] = append(c.tx[c.sel], v)
+}
+
+func (m *Machine) cmd(c *CPU, v byte, now int) {
+	switch v {
+	case CmdAbort:
+		if int(c.sel) < NumChannels {
+			c.tx[c.sel] = nil
+		}
+		c.sig = nil
+		c.err = false
+		return
+	case CmdWait:
+		return
+	}
+	if b := m.barrier(c); b != nil {
+		if v != CmdArrive {
+			m.fail(c, now, "command %d on barrier %d", v, c.sel-SelBarrier)
+			return
+		}
+		m.arrive(c, b, now)
+		return
+	}
+	if c.sel == SelSignal {
+		if v != CmdCommit {
+			m.fail(c, now, "command %d on the signal", v)
+			return
+		}
+		m.signal(c, now)
+		return
+	}
 	n := c.sel
+	ch := m.channel(c)
+	if ch == nil {
+		m.fail(c, now, "command %d on unconnected %02X", v, n)
+		return
+	}
 	switch v {
 	case CmdCommit:
+		staged := c.tx[n]
+		c.tx[n] = nil
 		switch {
-		case ch == nil || ch.From != c.ID:
+		case ch.From != c.ID:
 			m.fail(c, now, "COMMIT on channel %d, not its sender", n)
 		case ch.closed:
 			m.fail(c, now, "COMMIT on closed channel %d", n)
 		case !ch.txFree(c, now):
 			m.fail(c, now, "COMMIT on channel %d while its slot is full", n)
-		case len(c.tx[n]) == 0:
+		case len(staged) == 0:
 			m.fail(c, now, "empty COMMIT on channel %d", n)
+		case ch.Width != 0 && len(staged) != ch.Width:
+			m.fail(c, now, "COMMIT of %d bytes on channel %d of width %d", len(staged), n, ch.Width)
 		default:
-			ch.slot, ch.rd, ch.commitT = c.tx[n], 0, now
-			c.tx[n] = nil
+			ch.slot, ch.rd, ch.commitT = staged, 0, now
 			ch.Commits++
 		}
+	case CmdTake:
+		if !ch.rxReady(c, now) {
+			m.fail(c, now, "TAKE on channel %d with no element", n)
+			return
+		}
+		ch.take(now)
 	case CmdClose:
-		if ch == nil || ch.From != c.ID {
+		if ch.From != c.ID {
 			m.fail(c, now, "CLOSE on channel %d, not its sender", n)
 			return
 		}
 		if !ch.closed {
 			ch.closed, ch.closeT = true, now
 		}
-	case CmdAbort:
-		c.tx[n] = nil
-		c.err = false
-	case CmdWait:
 	default:
-		m.fail(c, now, "unknown command %d", v)
+		m.fail(c, now, "command %d on channel %d", v, n)
 	}
 }

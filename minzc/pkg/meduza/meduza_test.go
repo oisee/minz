@@ -16,10 +16,28 @@ MD_DATA    EQU $E5
 MD_STAT    EQU $E7
 MD_CMD     EQU $E9
 MD_MASK    EQU $EB
+MD_PEND    EQU $ED
+MD_CTL     EQU $E1
 ST_RX      EQU 1
 ST_TX      EQU 2
+ST_CLOSED  EQU 4
+ST_DELIV   EQU 8
+ST_BARWAIT EQU $10
+EV_BAR     EQU $10
+EV_SIG     EQU $20
+SEL_BAR0   EQU $F0
+SEL_SIG    EQU $FF
 CMD_COMMIT EQU 1
+CMD_CLOSE  EQU 2
+CMD_ABORT  EQU 4
+CMD_TAKE   EQU 5
+CMD_ARRIVE EQU 6
+CTL_EXIT   EQU 1
+CTL_ENABLE EQU $A5
 `
+
+// exit ends a program.
+const exit = "  ld a,CTL_EXIT\n  out (MD_CTL),a\n"
 
 func assemble(t *testing.T, src string) []byte {
 	t.Helper()
@@ -76,15 +94,55 @@ func install(c *CPU) {
 	}
 }
 
+// load assembles each program at $8000 for CPU i, installs the handlers and
+// starts it there.
+func load(t *testing.T, m *Machine, srcs ...string) {
+	t.Helper()
+	for i, src := range srcs {
+		c := m.CPUs[i]
+		install(c)
+		c.Load(0x8000, assemble(t, src))
+		c.Core.Reset(0x8000)
+	}
+}
+
+func countOps(m *Machine, cpu int, op byte) int {
+	n := 0
+	for _, e := range m.Trace {
+		if int(e.CPU) == cpu && e.Op == op {
+			n++
+		}
+	}
+	return n
+}
+
 const (
 	nRounds = 16
 	msgLen  = 4
 )
 
+// take is how the receiver releases an element.
+type take int
+
+const (
+	byTake take = iota // CMD TAKE after the bytes (the default)
+	byAuto             // AutoTake: reading the last byte releases it
+)
+
+func (k take) String() string { return [...]string{"take", "auto"}[k] }
+
+// takeCmd is the receiver's release after reading an element.
+func (k take) cmd() string {
+	if k == byTake {
+		return "  ld a,CMD_TAKE\n  out (MD_CMD),a\n"
+	}
+	return ""
+}
+
 // pingPong: CPU 0 sends nRounds messages of msgLen bytes from $9000 on
 // channel 0 and reads each reply on channel 1 into $A000; CPU 1 adds 1 to
-// every byte and sends the message back.
-func pingPong(t *testing.T, w wait) *Machine {
+// every byte and sends the message back. Channels have width msgLen.
+func pingPong(t *testing.T, w wait, k take, opt Options) *Machine {
 	ping := w.setup() + fmt.Sprintf(`
   ld hl,$9000
   ld de,$A000
@@ -108,17 +166,17 @@ wtx:
   ld bc,%d*256+MD_DATA
   inir
   ex de,hl
+`, msgLen) + k.cmd() + `
   pop af
   dec a
   jr nz,loop
-  di
-  halt
-`, msgLen)
+` + exit
 
 	pong := w.setup() + fmt.Sprintf("  ld e,%d\nloop:\n  xor a\n  out (MD_SEL),a\n", nRounds) + w.rx("wrx") + fmt.Sprintf(`
   ld hl,$9000
   ld bc,%[1]d*256+MD_DATA
   inir
+`, msgLen) + k.cmd() + fmt.Sprintf(`
   ld hl,$9000
   ld b,%[1]d
 bump:
@@ -138,27 +196,41 @@ wtx:
   out (MD_CMD),a
   dec e
   jr nz,loop
-  di
-  halt
-`, msgLen)
+`, msgLen) + exit
 
-	m := New(2)
+	m := NewWith(2, opt)
 	m.TraceInstr = true
-	m.Connect(0, 0, 1)
-	m.Connect(1, 1, 0)
-	for i, src := range []string{ping, pong} {
-		c := m.CPUs[i]
-		install(c)
-		c.Load(0x8000, assemble(t, src))
-		c.Core.Reset(0x8000)
+	for n := 0; n < 2; n++ {
+		ch := m.Connect(n, n, 1-n)
+		ch.Width, ch.AutoTake = msgLen, k == byAuto
 	}
+	load(t, m, ping, pong)
 	for i := 0; i < nRounds*msgLen; i++ {
 		m.CPUs[0].RAM[0x9000+i] = byte(i*37 + 11)
 	}
 	if stop := m.Run(1_000_000); stop != AllDone {
-		t.Fatalf("%v: stopped: %v; errors %v", w, stop, m.Errors)
+		t.Fatalf("%v/%v: stopped: %v; errors %v", w, k, stop, m.Errors)
 	}
 	return m
+}
+
+// checkPingPong checks data, order and the channel counts.
+func checkPingPong(t *testing.T, m *Machine) {
+	t.Helper()
+	if len(m.Errors) != 0 {
+		t.Fatalf("protocol errors: %v", m.Errors)
+	}
+	for i := 0; i < nRounds*msgLen; i++ {
+		want := byte(i*37+11) + 1
+		if got := m.CPUs[0].RAM[0xA000+i]; got != want {
+			t.Fatalf("reply byte %d = %02X, want %02X", i, got, want)
+		}
+	}
+	for n := 0; n < 2; n++ {
+		if ch := m.Channel(n); ch.Commits != nRounds || ch.Taken != nRounds {
+			t.Fatalf("channel %d: %d commits, %d taken, want %d", n, ch.Commits, ch.Taken, nRounds)
+		}
+	}
 }
 
 // roundTrips are, per round, the T-states from CPU 0's COMMIT on channel 0
@@ -188,59 +260,44 @@ func roundTrips(m *Machine) []int64 {
 	return rtt
 }
 
+func rttStats(rtt []int64) (lo, avg, hi int64) {
+	lo, hi = rtt[0], rtt[0]
+	var sum int64
+	for _, r := range rtt {
+		lo, hi, sum = min(lo, r), max(hi, r), sum+r
+	}
+	return lo, sum / int64(len(rtt)), hi
+}
+
 func TestPingPong(t *testing.T) {
-	for _, w := range []wait{poll, im1, im2} {
-		t.Run(w.String(), func(t *testing.T) {
-			m := pingPong(t, w)
-			if len(m.Errors) != 0 {
-				t.Fatalf("protocol errors: %v", m.Errors)
-			}
-			// (a) data and order
-			for i := 0; i < nRounds*msgLen; i++ {
-				want := byte(i*37+11) + 1
-				if got := m.CPUs[0].RAM[0xA000+i]; got != want {
-					t.Fatalf("reply byte %d = %02X, want %02X", i, got, want)
+	for _, k := range []take{byTake, byAuto} {
+		for _, w := range []wait{poll, im1, im2} {
+			t.Run(k.String()+"/"+w.String(), func(t *testing.T) {
+				m := pingPong(t, w, k, Options{})
+				checkPingPong(t, m)
+				ints := countOps(m, 0, OpInt) + countOps(m, 1, OpInt)
+				if w != poll && ints == 0 {
+					t.Fatalf("no interrupt was taken")
 				}
-			}
-			for n, want := range []int{nRounds, nRounds} {
-				if ch := m.Channel(n); ch.Commits != want || ch.Taken != want {
-					t.Fatalf("channel %d: %d commits, %d taken, want %d", n, ch.Commits, ch.Taken, want)
+				if m2 := pingPong(t, w, k, Options{}); !bytes.Equal(m.TraceBytes(), m2.TraceBytes()) {
+					t.Fatalf("traces differ between runs")
 				}
-			}
-			ints := 0
-			for _, e := range m.Trace {
-				if e.Op == OpInt {
-					ints++
+				rtt := roundTrips(m)
+				if len(rtt) != nRounds {
+					t.Fatalf("%d round trips, want %d", len(rtt), nRounds)
 				}
-			}
-			if w != poll && ints == 0 {
-				t.Fatalf("no interrupt was taken")
-			}
-			// (b) a second run gives the same trace, byte for byte
-			m2 := pingPong(t, w)
-			if !bytes.Equal(m.TraceBytes(), m2.TraceBytes()) {
-				t.Fatalf("traces differ between runs")
-			}
-			// (c) round-trip latency
-			rtt := roundTrips(m)
-			if len(rtt) != nRounds {
-				t.Fatalf("%d round trips, want %d", len(rtt), nRounds)
-			}
-			lo, hi, sum := rtt[0], rtt[0], int64(0)
-			for _, r := range rtt {
-				lo, hi, sum = min(lo, r), max(hi, r), sum+r
-			}
-			t.Logf("%s: %d rounds of %d bytes, round trip min %d / avg %d / max %d T; %d interrupts; end T cpu0 %d cpu1 %d; %d events, trace sha256 %.16s",
-				w, nRounds, msgLen, lo, sum/int64(len(rtt)), hi, ints,
-				m.CPUs[0].Time(), m.CPUs[1].Time(), len(m.Trace), m.TraceHash())
-		})
+				lo, avg, hi := rttStats(rtt)
+				t.Logf("%s/%s: %d rounds of %d bytes, round trip min %d / avg %d / max %d T; %d interrupts; end T cpu0 %d cpu1 %d; %d events, trace sha256 %s",
+					k, w, nRounds, msgLen, lo, avg, hi, ints, m.CPUs[0].Time(), m.CPUs[1].Time(), len(m.Trace), m.TraceHash())
+			})
+		}
 	}
 }
 
 // lostWakeup: CPU 1 waits for one byte with DI; IN; test; EI; HALT. CPU 0
 // commits it after `pad` NOPs, which sweeps the commit across the window
 // between CPU 1's IN and its EI. Reports whether CPU 1 got the byte.
-func lostWakeup(t *testing.T, w wait, pad int, noEIDelay bool) (bool, Stop) {
+func lostWakeup(t *testing.T, w wait, pad int, opt Options) (bool, Stop) {
 	send := w.setup() + strings.Repeat("  nop\n", pad) + `
   xor a
   out (MD_SEL),a
@@ -248,9 +305,7 @@ func lostWakeup(t *testing.T, w wait, pad int, noEIDelay bool) (bool, Stop) {
   out (MD_DATA),a
   ld a,CMD_COMMIT
   out (MD_CMD),a
-  di
-  halt
-`
+` + exit
 	recv := w.setup() + `
   ld b,8
 dly:
@@ -260,19 +315,14 @@ dly:
 ` + w.rx("wrx") + `
   in a,(MD_DATA)
   ld ($9000),a
+  ld a,CMD_TAKE
+  out (MD_CMD),a
   ld a,$AA
   ld ($9001),a
-  di
-  halt
-`
-	m := NewWith(2, Options{Core: CoreOptions{NoEIDelay: noEIDelay}})
+` + exit
+	m := NewWith(2, opt)
 	m.Connect(0, 0, 1)
-	for i, src := range []string{send, recv} {
-		c := m.CPUs[i]
-		install(c)
-		c.Load(0x8000, assemble(t, src))
-		c.Core.Reset(0x8000)
-	}
+	load(t, m, send, recv)
 	stop := m.Run(100_000)
 	r := m.CPUs[1].RAM
 	return stop == AllDone && r[0x9000] == 0x5A && r[0x9001] == 0xAA && len(m.Errors) == 0, stop
@@ -283,17 +333,21 @@ func TestNoLostWakeup(t *testing.T) {
 	for _, w := range []wait{im1, im2} {
 		t.Run(w.String(), func(t *testing.T) {
 			for pad := 0; pad < pads; pad++ {
-				if ok, stop := lostWakeup(t, w, pad, false); !ok {
+				if ok, stop := lostWakeup(t, w, pad, Options{}); !ok {
 					t.Fatalf("pad %d: receiver did not get the byte (%v)", pad, stop)
 				}
 			}
 			// Negative control: without the EI delay the interrupt is taken
 			// between EI and HALT, the handler returns into HALT with
-			// interrupts off, and the receiver sleeps for good. The sweep
-			// must hit that window, or this test proves nothing.
+			// interrupts off, and the receiver sleeps for good (deadlock).
+			// The sweep must hit that window, or this test proves nothing.
 			var lost []int
 			for pad := 0; pad < pads; pad++ {
-				if ok, _ := lostWakeup(t, w, pad, true); !ok {
+				ok, stop := lostWakeup(t, w, pad, Options{Core: CoreOptions{NoEIDelay: true}})
+				if !ok {
+					if stop != Deadlock {
+						t.Fatalf("pad %d without EI delay: %v, want deadlock", pad, stop)
+					}
 					lost = append(lost, pad)
 				}
 			}
@@ -327,47 +381,158 @@ func TestDeadlock(t *testing.T) {
 	m := New(2)
 	m.Connect(0, 0, 1)
 	m.Connect(1, 1, 0)
-	for i := range m.CPUs {
-		c := m.CPUs[i]
-		install(c)
-		c.Load(0x8000, assemble(t, im1.setup()+fmt.Sprintf("  ld a,%d\n  out (MD_SEL),a\n", 1-i)+im1.rx("w")+"  di\n  halt\n"))
-		c.Core.Reset(0x8000)
+	var srcs []string
+	for i := 0; i < 2; i++ {
+		srcs = append(srcs, im1.setup()+fmt.Sprintf("  ld a,%d\n  out (MD_SEL),a\n", 1-i)+im1.rx("w")+exit)
 	}
+	load(t, m, srcs...)
 	if stop := m.Run(1_000_000); stop != Deadlock {
 		t.Fatalf("stopped: %v, want deadlock", stop)
+	}
+	// DI; HALT is no longer an exit: it is a sleep that only an NMI can end.
+	m = New(1)
+	load(t, m, "  di\n  halt\n"+exit)
+	if stop := m.Run(1_000_000); stop != Deadlock {
+		t.Fatalf("DI; HALT: %v, want deadlock", stop)
 	}
 }
 
 func TestProtocolErrors(t *testing.T) {
 	m := New(2)
-	m.Connect(0, 0, 1)
-	c := m.CPUs[0]
-	c.Load(0x8000, assemble(t, `
+	m.Connect(0, 0, 1).Width = 2
+	load(t, m, `
   ld a,1
   out (MD_CMD),a    ; COMMIT with nothing staged
   out (MD_DATA),a
+  out (MD_CMD),a    ; 1 byte on a channel of width 2
+  out (MD_DATA),a
+  out (MD_DATA),a
   out (MD_CMD),a    ; OK
+  out (MD_DATA),a
   out (MD_DATA),a
   out (MD_CMD),a    ; slot full
   in a,(MD_STAT)
   ld ($9000),a
   in a,(MD_ID)
   ld ($9001),a
-  di
-  halt
-`))
-	c.Core.Reset(0x8000)
-	m.CPUs[1].Load(0, []byte{0xF3, 0x76}) // DI; HALT
+`+exit, exit)
 	if stop := m.Run(10_000); stop != AllDone {
 		t.Fatalf("stopped: %v", stop)
 	}
-	if len(m.Errors) != 2 || !strings.Contains(m.Errors[0], "empty COMMIT") || !strings.Contains(m.Errors[1], "slot is full") {
+	want := []string{"empty COMMIT", "of width 2", "slot is full"}
+	if len(m.Errors) != len(want) {
 		t.Fatalf("errors %q", m.Errors)
 	}
-	if s := c.RAM[0x9000]; s != StErr {
+	for i, w := range want {
+		if !strings.Contains(m.Errors[i], w) {
+			t.Fatalf("error %d %q, want %q", i, m.Errors[i], w)
+		}
+	}
+	if ch := m.Channel(0); ch.Commits != 1 {
+		t.Fatalf("%d commits", ch.Commits)
+	}
+	if s := m.CPUs[0].RAM[0x9000]; s != StErr {
 		t.Fatalf("status %02X, want ERR only", s)
 	}
-	if id := c.RAM[0x9001]; id != 0 {
+	if id := m.CPUs[0].RAM[0x9001]; id != 0 {
 		t.Fatalf("CPU ID %d", id)
 	}
+}
+
+// TestTake: a partial read keeps the sender waiting; TAKE releases the slot
+// once; an extra read or TAKE is an error; after CLOSE the receiver drains
+// the element and then sees CLOSED without RX (end of stream), and the
+// sender sees DELIVERED without TX_FREE.
+func TestTake(t *testing.T) {
+	m := New(2)
+	m.Connect(0, 0, 1)
+	sender := `
+  xor a
+  out (MD_SEL),a
+  ld a,$11
+  out (MD_DATA),a
+  ld a,$22
+  out (MD_DATA),a
+  ld a,$33
+  out (MD_DATA),a
+  ld a,$44
+  out (MD_DATA),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+  ld a,CMD_CLOSE
+  out (MD_CMD),a
+  in a,(MD_STAT)
+  ld ($9000),a      ; closed, element in the slot
+  ld de,0
+w:
+  inc de
+  in a,(MD_STAT)
+  and ST_DELIV
+  jr z,w
+  ld ($9002),de     ; polls until delivered
+  in a,(MD_STAT)
+  ld ($9001),a      ; closed and delivered
+` + exit
+	receiver := `
+  xor a
+  out (MD_SEL),a
+  ld b,20
+d0:
+  djnz d0
+w:
+  in a,(MD_STAT)
+  and ST_RX
+  jr z,w
+  in a,(MD_STAT)
+  ld ($9000),a      ; RX and CLOSED
+  ld hl,$9001
+  ld bc,2*256+MD_DATA
+  inir              ; partial read
+  ld b,100
+d1:
+  djnz d1           ; hold the element: the sender must keep waiting
+  ld bc,2*256+MD_DATA
+  inir
+  ld a,CMD_TAKE
+  out (MD_CMD),a
+  in a,(MD_STAT)
+  ld ($9005),a      ; CLOSED only: end of stream
+  in a,(MD_DATA)    ; error: no element
+  ld a,CMD_TAKE
+  out (MD_CMD),a    ; error: no element
+` + exit
+	load(t, m, sender, receiver)
+	if stop := m.Run(100_000); stop != AllDone {
+		t.Fatalf("stopped: %v", stop)
+	}
+	s, r := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+	if s[0x9000] != StClosed || s[0x9001] != StClosed|StDelivered {
+		t.Fatalf("sender status %02X then %02X", s[0x9000], s[0x9001])
+	}
+	if r[0x9000] != StRxReady|StClosed || r[0x9005] != StClosed {
+		t.Fatalf("receiver status %02X then %02X", r[0x9000], r[0x9005])
+	}
+	if got := r[0x9001:0x9005]; !bytes.Equal(got, []byte{0x11, 0x22, 0x33, 0x44}) {
+		t.Fatalf("data % X", got)
+	}
+	// delivered only after the TAKE, not after the partial or the full read
+	var takeT, delivT int64 = -1, -1
+	for _, e := range m.Trace {
+		if e.CPU == 1 && e.Op == OpOut && e.Port == PortCmd && e.Val == CmdTake && takeT < 0 {
+			takeT = e.T
+		}
+		if e.CPU == 0 && e.Op == OpIn && e.Port == PortStatus && e.Val&StDelivered != 0 && delivT < 0 {
+			delivT = e.T
+		}
+	}
+	if delivT < takeT {
+		t.Fatalf("sender saw DELIVERED at %d, before the TAKE at %d", delivT, takeT)
+	}
+	if ch := m.Channel(0); ch.Commits != 1 || ch.Taken != 1 {
+		t.Fatalf("%d commits, %d taken", ch.Commits, ch.Taken)
+	}
+	if len(m.Errors) != 2 || !strings.Contains(m.Errors[0], "DATA read") || !strings.Contains(m.Errors[1], "TAKE on channel 0 with no element") {
+		t.Fatalf("errors %q", m.Errors)
+	}
+	t.Logf("sender polled %d times while the receiver held the element", int(s[0x9002])|int(s[0x9003])<<8)
 }

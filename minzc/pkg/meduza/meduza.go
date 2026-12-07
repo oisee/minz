@@ -1,33 +1,48 @@
-// Package meduza is an emulator of the Meduza multi-Z80 machine (spike MP0-MP2).
+// Package meduza is an emulator of the Meduza multi-Z80 machine (spike MP0-MP3).
 //
 // Meduza is N identical Z80s, each with its own RAM, linked by hardware
-// channels in a router (see docs/meduza/HANDOFF.md). This package models:
+// channels in a router (see docs/meduza/HANDOFF.md, DECISIONS-2026-12-07.md
+// and docs/adr/0059). This package models:
 //
-//   - N CPUs, each a github.com/remogatto/z80 core with a flat 64 KB RAM and a
-//     CPU ID (no MMU, no ROM, no shared memory yet);
-//   - a deterministic scheduler: every step runs one instruction (or one
-//     interrupt acknowledge) of the CPU with the smallest T-state count, the
-//     lower id on a tie; there are no goroutines;
+//   - N CPUs, each behind the Core interface (core.go; today an adapter of
+//     github.com/remogatto/z80) with a flat 64 KB RAM and a CPU ID (no MMU,
+//     no ROM, no shared memory yet);
+//   - a deterministic scheduler: every step runs one core step (an
+//     instruction, an interrupt acknowledge, a HALT cycle) of the running
+//     CPU with the smallest T-state count, the lower id on a tie; there are
+//     no goroutines. A permutation mode (Options.Perturb) replaces the tie
+//     rule and adds router delays from a seed, to look for races;
 //   - the channel device on odd ports (channel.go): SPSC channels with one
-//     element slot, SELECT/DATA/STATUS/CMD, COMMIT publishing a whole
-//     element, every state change stamped with the T-state of the port cycle;
-//   - level-triggered maskable interrupts from channel state, the one
-//     instruction delay after EI, IM 1 and IM 2 with a vector supplied by the
-//     device (the remogatto core would put $FF on the bus);
+//     element slot, SELECT/DATA/STATUS/CMD, COMMIT publishing and TAKE
+//     releasing a whole element, every state change stamped with the T-state
+//     of the port cycle;
+//   - events (events.go): PENDING = live levels | latched edges, INT =
+//     PENDING & MASK, write-one-to-clear ACK of edges, barriers with a
+//     generation, signals to a set of CPUs; the one instruction delay after
+//     EI, IM 1 and IM 2 with a vector supplied by the device;
+//   - the NMI from the host (Machine.NMI, NMIAt), latched and taken at the
+//     next instruction boundary;
+//   - CPU 0 compatibility mode (Options.Compat): until CPU 0 writes the
+//     enable key, every Meduza port reads $FF, no Meduza event or NMI
+//     reaches a CPU and the other CPUs sleep;
 //   - a trace of (t, cpu, pc, op, port, value) events for byte-exact
 //     determinism checks (trace.go).
+//
+// A CPU ends by writing CtlExit to the control port. HALT always waits for
+// something that can wake it; when nothing can, Run reports Deadlock.
 //
 // Timing granularity: the core runs whole instructions. A port access knows
 // its T-state inside the instruction, and a reader sees a change only when
 // the change's stamp is not later than the reader's own time, so nothing is
 // seen before it happens. The converse is approximate: a CPU that is ahead
 // by part of an instruction can miss a change stamped slightly before its
-// own access, by at most one instruction length. Interrupts are taken only
-// at instruction boundaries.
+// own access, by at most one instruction length (<= 23 T; see
+// TestLateAccessGap). Interrupts are taken only at instruction boundaries.
 //
-// Not modelled: memory wait states and contention, the NMI, CPU 0's
-// Spectrum compatibility mode, starting sleeping CPUs by command, shared
-// memory, page ownership, DMA (port $EF reads $FF, writes are ignored).
+// Not modelled: memory wait states and contention, CPU 0's Spectrum memory
+// layout and ROM, starting sleeping CPUs by command (only Machine.Start),
+// shared memory, page ownership and its NMI trap, DMA (port $EF reads $FF,
+// writes are ignored).
 package meduza
 
 import (
@@ -41,18 +56,25 @@ type CPU struct {
 	Core Core
 	RAM  [0x10000]byte
 
-	m    *Machine
-	done bool     // HALT with interrupts disabled: this CPU will not run again
-	pc   uint16   // PC of the step being executed (for the trace)
-	src  byte     // event bits presented on INT for this step
-	sel  byte     // SELECT register
-	mask byte     // event mask (port $EB)
-	err  bool     // sticky protocol error (STATUS bit 7)
-	tx   [][]byte // staged, uncommitted element per channel this CPU sends on
+	m       *Machine
+	started bool     // running or able to run (false: asleep since reset)
+	exited  bool     // wrote CtlExit: will not run again
+	nmiAt   []int    // scheduled NMI times, ascending
+	pc      uint16   // PC of the step being executed (for the trace)
+	src     byte     // event bits presented on INT for this step
+	sel     byte     // SELECT register
+	mask    byte     // event mask (port $EB)
+	err     bool     // sticky protocol error (STATUS bit 7)
+	tx      [][]byte // staged, uncommitted element per channel this CPU sends on
+	sig     []byte   // staged signal mask (events.go)
+	latch   [8]latch // edge events (events.go)
 }
 
-// Done reports whether the CPU has stopped (HALT with interrupts disabled).
-func (c *CPU) Done() bool { return c.done }
+// Running reports whether the CPU has started and not exited.
+func (c *CPU) Running() bool { return c.started && !c.exited }
+
+// Exited reports whether the CPU has ended with CtlExit.
+func (c *CPU) Exited() bool { return c.exited }
 
 // Load copies data into RAM at addr.
 func (c *CPU) Load(addr uint16, data []byte) {
@@ -92,6 +114,11 @@ type Machine struct {
 	CPUs []*CPU
 	ch   [NumChannels]*Channel
 	used []*Channel // connected channels in channel number order
+	bar  [NumBarriers]*Barrier
+
+	enabled bool // Meduza ports and events visible (false only in compat mode before the key)
+	rng     *rng // permutation mode, nil when off
+	maxD    int
 
 	// TraceInstr adds an 'X' event for every executed instruction (not for
 	// the repeated HALT of a sleeping CPU).
@@ -104,27 +131,90 @@ type Machine struct {
 // Options configure a machine.
 type Options struct {
 	Core CoreOptions
+	// Compat starts in CPU 0 compatibility mode: only CPU 0 runs, Meduza
+	// ports read $FF and no Meduza event or NMI is delivered until CPU 0
+	// writes CtlEnable to PortCtl.
+	Compat bool
+	// Perturb, when not nil, turns on the permutation mode.
+	Perturb *Perturb
 }
 
-// New returns a machine with n CPUs after reset (PC = 0, IM 0, interrupts off).
+// Perturb is the permutation mode: ties between CPUs at the same T-state
+// are broken by a generator seeded with Seed instead of by the lower id,
+// and every Meduza port access waits 0..MaxDelay T-states (router
+// arbitration), drawn from the same generator. Runs stay deterministic for
+// a seed; different seeds explore different legal interleavings.
+type Perturb struct {
+	Seed     uint64
+	MaxDelay int
+}
+
+// New returns a machine with n running CPUs after reset (PC = 0, IM 0,
+// interrupts off).
 func New(n int) *Machine { return NewWith(n, Options{}) }
 
 // NewWith is New with options.
 func NewWith(n int, opt Options) *Machine {
-	m := &Machine{}
+	m := &Machine{enabled: !opt.Compat}
+	if p := opt.Perturb; p != nil {
+		m.rng, m.maxD = &rng{p.Seed}, p.MaxDelay
+	}
 	for i := 0; i < n; i++ {
 		c := &CPU{ID: i, m: m, tx: make([][]byte, NumChannels)}
+		c.started = !opt.Compat || i == 0
 		c.Core = NewRemogattoCore(cpuBus{c}, opt.Core)
 		m.CPUs = append(m.CPUs, c)
 	}
 	return m
 }
 
+// Enabled reports whether the Meduza ports and events are visible.
+func (m *Machine) Enabled() bool { return m.enabled }
+
+// Start starts (or restarts) CPU n at entry, at the machine's current time:
+// the earliest time of the other running CPUs, or its own if later.
+func (m *Machine) Start(n int, entry uint16) {
+	c := m.CPUs[n]
+	c.Core.Reset(entry)
+	c.started, c.exited = true, false
+	t := -1
+	for _, o := range m.CPUs {
+		if o != c && o.Running() && (t < 0 || o.Time() < t) {
+			t = o.Time()
+		}
+	}
+	if d := t - c.Time(); d > 0 {
+		c.Core.Stall(d)
+	}
+}
+
+// NMI requests an NMI for CPU n at its current time; see NMIAt.
+func (m *Machine) NMI(n int) error { return m.NMIAt(n, m.CPUs[n].Time()) }
+
+// NMIAt schedules an NMI for CPU n, taken at its first instruction boundary
+// at or after T-state t. The request is refused (not queued) while Meduza is
+// not enabled, and for a CPU that is not running.
+func (m *Machine) NMIAt(n, t int) error {
+	c := m.CPUs[n]
+	switch {
+	case !m.enabled:
+		return fmt.Errorf("cpu%d: NMI refused: Meduza not enabled", n)
+	case !c.Running():
+		return fmt.Errorf("cpu%d: NMI refused: CPU not running", n)
+	}
+	i := len(c.nmiAt)
+	for i > 0 && c.nmiAt[i-1] > t {
+		i--
+	}
+	c.nmiAt = append(c.nmiAt[:i], append([]int{t}, c.nmiAt[i:]...)...)
+	return nil
+}
+
 // Stop says why Run returned.
 type Stop int
 
 const (
-	AllDone  Stop = iota // every CPU halted with interrupts disabled
+	AllDone  Stop = iota // every started CPU has exited
 	Deadlock             // every running CPU sleeps in HALT and nothing can wake it
 	Budget               // the T-state budget ran out
 	Fault                // a CPU hit an undefined opcode
@@ -134,11 +224,10 @@ func (s Stop) String() string {
 	return [...]string{"all done", "deadlock", "budget", "fault"}[s]
 }
 
-// Run steps the machine until every CPU is done, a deadlock, a fault, or a
-// CPU would start a step at T-state maxT or later.
+// Run steps the machine until every CPU has exited, a deadlock, a fault, or
+// a CPU would start a step at T-state maxT or later.
 func (m *Machine) Run(maxT int) Stop {
 	for {
-		m.retire()
 		c := m.next()
 		if c == nil {
 			return AllDone
@@ -155,49 +244,53 @@ func (m *Machine) Run(maxT int) Stop {
 	}
 }
 
-// retire marks the CPUs that sleep in HALT with interrupts disabled as done.
-func (m *Machine) retire() {
-	for _, c := range m.CPUs {
-		if s := c.Core.State(); !c.done && s.Halted && !s.IFF1 {
-			c.done = true
-			m.event(c.Time(), c, s.PC, OpDone, 0, 0)
-		}
-	}
-}
-
-// next is the scheduler: the running CPU with the fewest T-states, the
-// lower id on a tie.
+// next is the scheduler: the running CPU with the fewest T-states; on a tie
+// the lower id, or in permutation mode one drawn from the seed.
 func (m *Machine) next() *CPU {
 	var best *CPU
+	ties := 0
 	for _, c := range m.CPUs {
-		if c.done {
+		if !c.Running() {
 			continue
 		}
-		if best == nil || c.Time() < best.Time() {
-			best = c
+		switch {
+		case best == nil || c.Time() < best.Time():
+			best, ties = c, 1
+		case c.Time() == best.Time() && m.rng != nil:
+			// reservoir choice among the tied CPUs, in id order
+			ties++
+			if m.rng.intn(ties) == 0 {
+				best = c
+			}
 		}
 	}
 	return best
 }
 
-// deadlocked: every running CPU is in HALT and none of them has, or will
-// get from changes already made, an interrupt it can accept.
+// deadlocked: every running CPU is in HALT and none of them can be woken:
+// no interrupt it can accept now or from changes already made, and no NMI
+// scheduled for it.
 func (m *Machine) deadlocked() bool {
 	for _, c := range m.CPUs {
-		if c.done {
+		if !c.Running() {
 			continue
 		}
-		if s := c.Core.State(); !s.Halted || s.IFF1 && m.intLine(c, math.MaxInt) != 0 {
+		s := c.Core.State()
+		if !s.Halted || len(c.nmiAt) > 0 || s.IFF1 && m.intLine(c, math.MaxInt) != 0 {
 			return false
 		}
 	}
 	return true
 }
 
-// step presents c's INT level for its current time and runs one core step;
-// false on a fault.
+// step delivers due NMIs, presents c's INT level for its current time and
+// runs one core step; false on a fault.
 func (m *Machine) step(c *CPU) bool {
 	now := c.Time()
+	for len(c.nmiAt) > 0 && c.nmiAt[0] <= now {
+		c.nmiAt = c.nmiAt[1:]
+		c.Core.PulseNMI()
+	}
 	c.src = m.intLine(c, now)
 	c.Core.SetINT(c.src != 0, intVector(c.src))
 	if _, err := c.Core.Step(); err != nil {
@@ -206,3 +299,17 @@ func (m *Machine) step(c *CPU) bool {
 	}
 	return true
 }
+
+// rng is splitmix64: small, and fixed here so seeds mean the same on every
+// Go version.
+type rng struct{ s uint64 }
+
+func (r *rng) next() uint64 {
+	r.s += 0x9E3779B97F4A7C15
+	z := r.s
+	z = (z ^ z>>30) * 0xBF58476D1CE4E5B9
+	z = (z ^ z>>27) * 0x94D049BB133111EB
+	return z ^ z>>31
+}
+
+func (r *rng) intn(n int) int { return int(r.next() % uint64(n)) }
