@@ -121,6 +121,7 @@ const NumBarriers = 8
 type Barrier struct {
 	members uint16
 	arrived uint16
+	lastT   int  // latest arrival stamp in the current generation
 	gen     byte // generations completed (mod 256)
 	genT    int  // T-state of the last completion
 
@@ -176,17 +177,22 @@ func (m *Machine) arrive(c *CPU, b *Barrier, now int) {
 		m.fail(c, now, "second arrival at barrier %d in generation %d", k, b.seenGen(now))
 		return
 	}
+	if b.arrived == 0 || now > b.lastT {
+		b.lastT = now
+	}
 	b.arrived |= bit
 	if b.arrived != b.members {
 		return
 	}
+	// The generation completes with its latest arrival, which need not be
+	// the one the emulator processed last.
 	b.arrived = 0
 	b.gen++
-	b.genT = now
+	b.genT = b.lastT
 	b.Completed++
 	for _, o := range m.CPUs {
 		if b.members&(1<<o.ID) != 0 {
-			m.raise(o, EvBarrier, now)
+			m.raise(o, EvBarrier, b.genT)
 		}
 	}
 }

@@ -87,7 +87,9 @@ of borrowed pointers open.
    - **Barrier** with a generation: a fixed member set, one arrival per
      member per generation (a second arrival, or one by a non-member, is an
      error); the last arrival completes the generation and latches BARRIER
-     for every member.
+     for every member. The completion is stamped with the latest arrival
+     stamp of the generation, not with the arrival the emulator processed
+     last.
    - **Signal**: a 1–2 byte CPU mask (bit n = CPU n) staged on SELECT `$FF`
      and sent with COMMIT; latches SIGNAL on each target.
 

@@ -59,3 +59,31 @@ func TestOverlongElement(t *testing.T) {
 		t.Fatalf("errors %q", m.Errors)
 	}
 }
+
+// TestBarrierCompletionStamp: CPU 0 arrives at T 47 and is processed first;
+// CPU 1 arrives at T 46. The generation completes with the latest arrival,
+// at T 47: at T 46 nobody may see it yet (nothing is seen before it
+// happens).
+func TestBarrierCompletionStamp(t *testing.T) {
+	m := New(2)
+	b := m.Barrier(0, 0, 1)
+	c0, c1 := m.CPUs[0], m.CPUs[1]
+	c0.sel, c1.sel = SelBarrier, SelBarrier
+	m.arrive(c0, b, 47)
+	m.arrive(c1, b, 46)
+	if b.Completed != 1 {
+		t.Fatalf("%d generations completed", b.Completed)
+	}
+	if g := b.seenGen(46); g != 0 {
+		t.Fatalf("generation %d visible at T 46, before the arrival at T 47", g)
+	}
+	if s := b.status(c1, 46); s != StBarWait {
+		t.Fatalf("CPU 1 status at T 46 %02X, want BAR_WAIT", s)
+	}
+	for _, c := range m.CPUs {
+		if m.events(c, 46)&EvBarrier != 0 || m.events(c, 47)&EvBarrier == 0 {
+			t.Fatalf("cpu%d: BARRIER edge at T 46 %v, at T 47 %v, want only at 47", c.ID,
+				m.events(c, 46)&EvBarrier != 0, m.events(c, 47)&EvBarrier != 0)
+		}
+	}
+}
