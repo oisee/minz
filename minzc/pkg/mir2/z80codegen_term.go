@@ -106,6 +106,9 @@ func (g *z80cg) restoreLiveOutOverrides(f *Func, t Term) {
 // ── Terminators ───────────────────────────────────────────────────────────────
 
 func (g *z80cg) genTerm(f *Func, t Term) {
+	// The flags may be read by this terminator through a pending predicate,
+	// never as the zero test of a byte result.
+	defer g.withdrawZeroFlags()
 	g.materializePendingFlagForTerm(f, t)
 	g.restoreLiveOutOverrides(f, t)
 	if g.shiftCarryInst != nil && g.carryFrom != g.shiftCarryInst {

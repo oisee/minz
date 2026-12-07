@@ -281,7 +281,9 @@ func (g *z80cg) genInst(inst *Inst) {
 			g.genADLAcc24Arith(inst)
 			break
 		}
+		addStart := g.sb.Len()
 		g.genBinOp("ADD", inst)
+		g.publishZeroResult(inst, addStart)
 
 	case OpSub:
 		if inst.WideMul != nil && g.target.Has(FeatMLT|FeatWide24) {
@@ -301,6 +303,7 @@ func (g *z80cg) genInst(inst *Inst) {
 		subStart := g.sb.Len()
 		g.genBinOp("SUB", inst)
 		g.publishSubBorrow(inst, subStart)
+		g.publishZeroResult(inst, subStart)
 		// Record that flags were set by SUB(lhs, rhs) for the Sub+CmpLt fusion.
 		// Only track 8-bit subs; 16-bit uses SBC which sets different flags.
 		// DEC preserves carry, so its flags cannot implement a later unsigned
@@ -330,7 +333,9 @@ func (g *z80cg) genInst(inst *Inst) {
 	case OpAnd:
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
+		andStart := g.sb.Len()
 		g.genBinOp("AND", inst)
+		g.publishZeroResult(inst, andStart)
 
 	case OpOr:
 		g.lastFlagsLhs = ""
@@ -338,12 +343,16 @@ func (g *z80cg) genInst(inst *Inst) {
 		if g.genFusedExtOr(inst) {
 			return
 		}
+		orStart := g.sb.Len()
 		g.genBinOp("OR", inst)
+		g.publishZeroResult(inst, orStart)
 
 	case OpXor:
 		g.lastFlagsLhs = ""
 		g.lastFlagsRhs = ""
+		xorStart := g.sb.Len()
 		g.genBinOp("XOR", inst)
+		g.publishZeroResult(inst, xorStart)
 
 	case OpBitGet:
 		g.materializePendingFlag(inst)

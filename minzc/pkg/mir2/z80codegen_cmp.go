@@ -383,6 +383,14 @@ func (g *z80cg) genCmp(inst *Inst) {
 		g.pendingFlagReg = inst.Dst
 		return
 	}
+	// A live predicate is saved first: its byte conversion writes Z, which
+	// withdraws a published zero result (zero_result_flags.go).
+	g.materializePendingFlag(inst)
+	// A zero test of a byte result whose producer left Z describing it, with
+	// nothing since that writes Z: no instruction is needed.
+	if g.zeroResultCmp(inst) {
+		return
+	}
 
 	// Before emitting any flag-clobbering comparison instruction:
 	// 1. Materialize any live ClassFlag register whose carry would be overwritten.
@@ -391,7 +399,7 @@ func (g *z80cg) genCmp(inst *Inst) {
 	// 3. Preserve A values live through this block or needed by later instructions.
 	// Relocated values use a free scratch register through physOverride; on
 	// exhaustion, stack restoration preserves A and the new comparison flags.
-	g.materializePendingFlag(inst)
+	// (Step 1, materializePendingFlag, ran above.)
 	// A fused BIT preserves A. Emit it before CP setup can relocate its live
 	// source to an index half (which BIT cannot address). The fusion scan has
 	// already suppressed the mask/zero producers, so a late CP fallback would
