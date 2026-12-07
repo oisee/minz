@@ -336,6 +336,88 @@ Profile line (all T-states are CPU T-states at the frame's speed):
 | `fbcrc` | CRC-32 (IEEE) of the shown screen at the frame end, 8 hex digits (see `--profile-fbcrc`) |
 | `tags` | Main T per tag, present once the program has written to the tag port. The byte written selects the tag for the main-loop instructions that start after it (tag 0 before the first write); handler and halt time are not split by tag |
 
+Call profile and marks (`pkg/nextzx/profile_events.go`; headless, with or without `--profile`):
+
+| Flag | Description |
+|------|-------------|
+| `--profile-call NAME=ADDR[@PAGE][:CAP]` | Profile the routine entered at hex `ADDR` (repeatable) |
+| `--profile-mark NAME=ADDR[@PAGE][:CAP]` | Record every pass of PC through `ADDR` (repeatable) |
+| `--profile-events FILE.jsonl` | Stream the call and mark records as JSON lines while running (64 KB buffer, flushed at every frame end). Without it nothing per record is kept: aggregates only |
+| `--profile-frames FROM-TO` | Write only records whose exit frame (calls) or frame (marks) lies in `FROM..TO` (inclusive; `N-`, `-N`, `N` also accepted). Aggregates still cover the whole run; the summary counts records written and filtered |
+| `--profile-summary FILE.json` | The aggregates as one JSON document (they are also printed to stderr) |
+
+`@PAGE` (decimal, or hex with `$`/`0x`/`#`): the address only counts while MMU slot
+`ADDR/$2000` holds that 8 KB page, so overlays at one address can be told apart; without it
+the address alone is matched. `:CAP` samples a value into the record's `val` field, at the
+call's entry or the mark's hit: `A B C D E H L BC DE HL IX IY` or `(HEX)` for the byte at that
+address (read through the current mapping, no timing effect). Library use: `Profiler.AddCall`,
+`AddMark` (with `ParseWatch`), `Events` (an `io.Writer`), `SetEventFrames`, `Finish`, `Summary`,
+`Err`. Cost: with no call or mark nothing changes; with them, one bitset test per instruction
+plus one SP compare while a profiled call is open.
+
+Semantics (all T are CPU T-states as executed, across `NextReg $07` speed changes):
+
+- An address is reached when PC is at it at an instruction boundary (not during HALT repetition
+  or while the DMA holds the bus).
+- A **call** starts when PC reaches its entry outside an interrupt handler (the `t_isr`
+  tracking above). SP then is the entry SP; the word there is the return address. It
+  **returns** when SP = entry SP + 2 and PC equals the word at the entry SP (RET, RET cc,
+  RETI/RETN, POP + JP (HL); a return address changed in place still counts).
+- **Abandoned**: SP rises more than 2 above the entry SP (JP out after dropping the frame,
+  `LD SP`); or the return slot was popped (SP above the entry SP without returning) and then the
+  same entry is reached at the same SP, or another profiled entry at or below the entry SP while
+  the slot no longer holds the return address; or the slot was overwritten while SP sits on it.
+  Abandoned calls are written as records and counted, not aggregated.
+- **Loop head**: the open call's entry reached again at the same SP, with the same return address
+  and its slot not popped, is counted as `reentered` and opens nothing. A deeper SP nests
+  (recursion, or another profiled routine inside).
+- **Open**: calls still running at the end of the run are written with status `open`.
+- At most 1024 calls are open; past that the run stops with an error.
+- Entries reached inside a handler are skipped and counted (`skipped_isr`); profile a handler
+  with the per-frame `t_isr`. SP is not examined while a handler is open. Marks count
+  everywhere and record whether they were inside a handler.
+- `t_isr` of a call: handler T between entry and exit (acknowledge included). `t_excl` =
+  `t_incl - t_isr`; nested profiled calls are **not** subtracted. `t_self` = `t_excl` minus the
+  `t_excl` of the profiled calls that nested directly inside and ended before it.
+- `frame*` are machine frame numbers (`Machine.Frames`); `t_*` within the frame, `abs_t*` since
+  the profiler was attached (monotonic).
+
+With `--profile-call` the `--profile` lines gain `"calls":{"NAME":{"n":N,"max_excl":T}}`: the
+calls that returned in that frame and their largest `t_excl`. Without call options the per-frame
+file is unchanged (marks alone do not change it).
+
+Events file (`--profile-events`), one JSON object per line; the first line is the header:
+
+```json
+{"type":"header","format":"mzx-next-events/1","t_unit":"cpu"}
+{"type":"call","name":"f","status":"ret","depth":0,"frame_in":0,"t_in":21,"frame_out":0,"t_out":163,"abs_t_in":21,"abs_t_out":163,"t_incl":142,"t_isr":0,"t_excl":142,"t_self":142,"val":5}
+{"type":"mark","name":"m","frame":0,"t":30,"abs_t":30,"isr":false,"val":90}
+```
+
+`status` is `ret`, `abandoned` or `open`; `depth` is the number of profiled calls still open
+around it; `val` only with a capture. Records come in the order they close (a nested call
+before its caller).
+
+Summary (`--profile-summary`):
+
+```json
+{
+  "format": "mzx-next-profile-summary/1",
+  "frames": 3, "abs_t": 212724,
+  "records_written": 1650, "records_filtered": 3300,
+  "max_depth": 1, "error": "only when the run failed",
+  "calls": [{"name": "f", "addr": 36864, "page": 20,
+             "count": 4945, "abandoned": 0, "open": 1, "skipped_isr": 0, "reentered": 0,
+             "excl": {"min": 14, "max": 14, "sum": 69230, "mean": 14.0, "max_frame_in": 0, "max_frame_out": 0},
+             "incl": {...}, "self": {...}}],
+  "marks": [{"name": "m", "addr": 32771, "count": 4946, "in_isr": 0, "first_frame": 0, "last_frame": 2}]
+}
+```
+
+`count`, `min`, `max`, `sum`, `mean` cover returned calls; `max_frame_in`/`max_frame_out` are the
+entry and exit frames of the call with the maximum. `page` only with a page qualifier.
+`first_frame`/`last_frame` are meaningful when `count` > 0. Memory is constant per name.
+
 Snapshot directory (`--snap N`):
 
 | File | Contents |
