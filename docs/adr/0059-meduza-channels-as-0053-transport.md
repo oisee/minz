@@ -176,7 +176,7 @@ tested with chunks of 5, 0 and 200 bytes.
 
 ## Remote channels (proposal, not for implementation before MP6)
 
-Alice's idea: a network link is one more transport, so processes on
+A network link is one more transport, so processes on
 different machines talk through the same channel ports. In short:
 
 - The remote end of a channel lives in the channel device (FPGA / BL616
