@@ -225,8 +225,8 @@ element; ERR is tested after the call's own COMMIT. A call that returns
 `MD_REJECTED` issues ABORT itself, so the next one starts clean. A receive
 whose length does not match the element (shorter or longer) returns
 `MD_REJECTED` and does not take it: the read is rewound and the element
-stays in the channel. The ADR 0053 binding is `research/autosiril-native/transports/
-meduza.nanz` (frame `[count][bytes]`, count 0 = progress(0), EOF = CLOSE);
+stays in the channel. The ADR 0053 binding is `stdlib/meduza/stream0053.nanz`
+(frame `[count][bytes]`, count 0 = progress(0), EOF = CLOSE);
 tested with chunks of 5, 0 and 200 bytes.
 
 ## Remote channels (proposal, not for implementation before MP6)

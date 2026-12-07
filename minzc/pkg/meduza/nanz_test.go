@@ -164,7 +164,7 @@ func TestNanzPingPong(t *testing.T) {
 // writes chunks of 5, 0 and 200 bytes and finishes output; CPU 1 reads
 // until EOF, counts empty progress chunks and copies the bytes.
 func TestNanzStream0053(t *testing.T) {
-	transport, err := os.ReadFile("../../../research/autosiril-native/transports/meduza.nanz")
+	transport, err := os.ReadFile("../../../stdlib/meduza/stream0053.nanz")
 	if err != nil {
 		t.Fatal(err)
 	}

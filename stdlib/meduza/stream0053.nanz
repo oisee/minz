@@ -1,5 +1,6 @@
 // Meduza binding of the ADR 0053 stream contract: one channel in, one out
-// (ADR 0059). Composed by concatenation like cpm.nanz and trd.nanz; the
+// (ADR 0059). Composed by concatenation like the cpm and trd transports of
+// research/autosiril-native/transports; the
 // composing program defines input_chunk, chunk_capacity, input_padding and
 // input_padding_quantum, and sets md_input_channel / md_output_channel.
 //
