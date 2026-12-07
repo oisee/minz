@@ -3,15 +3,15 @@
 ## Status
 
 Draft. Date: 2026-12-07. Spike branch `spike/meduza-mp0`; emulator model in
-`minzc/pkg/meduza` (MP0–MP3). Nothing here is a Nanz ABI yet. Decisions taken
-on 2026-12-07 by the meduza sessions (Mac, i7), astra and cnm-music on Alice's
-instruction are recorded in `docs/meduza/DECISIONS-2026-12-07.md`.
+`minzc/pkg/meduza` (MP0–MP3). Nothing here is a Nanz ABI yet. The working
+notes behind the decisions of 2026-12-07 stay on the spike branch
+(`docs/meduza/`).
 
 ## Context
 
 Meduza is an experimental machine of 1–9 identical Z80s, each with its own
 RAM, linked by hardware channels (ports + FIFO in the FPGA); shared memory
-only for large buffers passed by descriptor (`docs/meduza/HANDOFF.md`). ADR
+only for large buffers passed by descriptor. ADR
 0053 already defines the stage contract (typed records, bounded read/write,
 progress/EOF/error, "an empty temporary chunk is not EOF") with
 interchangeable transports. ADR 0048 keeps channels, temporary lack of
@@ -177,9 +177,7 @@ tested with chunks of 5, 0 and 200 bytes.
 ## Remote channels (proposal, not for implementation before MP6)
 
 Alice's idea: a network link is one more transport, so processes on
-different machines talk through the same channel ports. Sketch in
-`docs/meduza/NET-CHANNELS-2026-12-07.md`, review in
-`docs/meduza/NET-CHANNELS-answers-i7.md`. In short:
+different machines talk through the same channel ports. In short:
 
 - The remote end of a channel lives in the channel device (FPGA / BL616
   companion), not in a Z80: the Z80 uses the same SELECT/DATA/STATUS/CMD.
@@ -211,7 +209,7 @@ arrives: synthesise 1 and 9 T80 cores, measure LUT, BSRAM, fmax).
 Meduza stays on the Z80 (Alice, 2026-12-07, relayed by the Mac session):
 no eZ80 variant, no eZ80F91 purchase. The **Z80 ↔ eZ80 link ping-pong** step
 (`pkg/ez80emu` as a service node on a channel) is optional and deferred.
-From `docs/meduza/EZ80-FINDINGS-2026-12-07.md` the block RAM budget, the
+From the eZ80 study the block RAM budget, the
 configurable port high-byte decode and the processor-independent channel
 contract stay: the last one is needed for remote peers on a PC.
 
@@ -230,9 +228,8 @@ contract stay: the last one is needed for remote peers on a PC.
 
 ## References
 
-- `docs/meduza/HANDOFF.md`, `docs/meduza/meduza.html`,
-  `docs/meduza/DECISIONS-2026-12-07.md`, `docs/meduza/NET-CHANNELS-2026-12-07.md`,
-  `docs/meduza/EZ80-FINDINGS-2026-12-07.md`
+- Working notes (handoff, decisions, remote channels, eZ80 findings):
+  `docs/meduza/` on the branch `spike/meduza-mp0`
 - ADR 0048, ADR 0051, ADR 0053
 - `minzc/pkg/meduza` (emulator), `minzc/pkg/nextzx` (EI delay and IM 2
   acknowledge it follows)

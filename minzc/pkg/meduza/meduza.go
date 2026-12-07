@@ -1,8 +1,7 @@
 // Package meduza is an emulator of the Meduza multi-Z80 machine (spike MP0-MP3).
 //
 // Meduza is N identical Z80s, each with its own RAM, linked by hardware
-// channels in a router (see docs/meduza/HANDOFF.md, DECISIONS-2026-12-07.md
-// and docs/adr/0059). This package models:
+// channels in a router (see docs/adr/0059). This package models:
 //
 //   - N CPUs, each behind the Core interface (core.go; today an adapter of
 //     github.com/remogatto/z80) with a flat 64 KB RAM and a CPU ID (no MMU,
