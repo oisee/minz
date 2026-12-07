@@ -45,9 +45,12 @@ of borrowed pointers open.
    | `$EF` | DMA, reserved (`$FF`) | reserved |
 
    STATUS: bit 0 RX_READY, 1 TX_FREE, 2 CLOSED, 3 DELIVERED (sender: the slot
-   is empty), 4 BAR_WAIT, 7 ERR.
+   is empty), 4 BAR_WAIT, 5 MORE (receiver: the element was read in part,
+   at least one byte read and at least one left), 7 ERR.
    CMD: 1 COMMIT, 2 CLOSE, 3 WAIT (reserved), 4 ABORT (drop the selected
-   object's staged bytes, clear its ERR), 5 TAKE, 6 ARRIVE.
+   object's staged bytes, rewind the receiver's partial read of the element
+   so it is read again from its first byte, clear its ERR), 5 TAKE,
+   6 ARRIVE.
 
    **ERR is per object**: a CPU's protocol error is kept for the object
    SELECT named when it happened (a channel, a barrier, the signal) and
@@ -68,7 +71,14 @@ of borrowed pointers open.
    look at STATUS without taking, and a receiver interrupted mid-read leaves
    no half-taken state. A read past the element or a TAKE with no element is
    an error. `AutoTake` (release on the last byte read) is a per-channel
-   optimisation flag.
+   optimisation flag; the library (which TAKEs, and rewinds on a length
+   mismatch) does not support AutoTake channels.
+   - **Element length.** There is no length read-back. On a channel of
+     variable width the receiver knows the length from the protocol (a
+     fixed width, or a length prefix as in the ADR 0053 binding), or reads
+     byte by byte while STATUS shows MORE. A read past the element sets
+     ERR; MORE after the expected bytes means the element is longer. A
+     length read-back port stays an open question.
    - A channel may have a fixed **width**: a COMMIT of any other size is an
      error, the staged bytes are dropped and the receiver sees no event.
    - An element holds at most 256 bytes (a signal 2). A byte past the limit
@@ -186,12 +196,13 @@ reply path. The estimate before measuring was ~12 T.
 **MP4 library** (`stdlib/meduza/chan.nanz`: `md_send` rendezvous, `md_post`
 depth-1, `md_recv`, `md_try_recv`, `md_close`, `md_exit`, `md_sleep_init`;
 ports through `OUT (C),r`/`IN r,(C)` with B = 0, blocks with OTIR/INIR). The
-same ping-pong written in Nanz with it: round trip min 1301 / avg 1388 / max
-1401 T polling, 1851 / 1852 / 1855 T sleeping in HALT, i.e. 2.4–2.8× the
+same ping-pong written in Nanz with it: round trip min 1401 / avg 1457 / max
+1501 T polling, 1919 / 1919 / 1919 T sleeping in HALT, i.e. 2.5–2.9× the
 hand-written assembly (call overhead and a status read per poll; not yet
-optimised). (Before the per-object ERR contract below: 1355 / 1411 / 1455
-and 1857 / 1859 / 1861 T; the first wait of a call no longer adds ERR to
-the bits it waits for.)
+optimised). (Before the error contract below: 1355 / 1411 / 1455 and
+1857 / 1859 / 1861 T. The first wait of a call no longer adds ERR to the
+bits it waits for, about −6 T; a receive reads STATUS once more before
+TAKE to detect a length mismatch, about +65 T per round trip.)
 
 Library results and errors: `MD_OK` (a send: the element was delivered),
 `MD_EOF`, `MD_REJECTED` (= the former `MD_ERR`, same value 2: nothing was
@@ -201,7 +212,10 @@ not be retried, at-most-once; cannot occur with local channels). A call
 reports only errors raised by its own steps: its first wait ignores ERR,
 which the device clears when the call's first DATA access starts the
 element; ERR is tested after the call's own COMMIT. A call that returns
-`MD_REJECTED` issues ABORT itself, so the next one starts clean. The ADR 0053 binding is `research/autosiril-native/transports/
+`MD_REJECTED` issues ABORT itself, so the next one starts clean. A receive
+whose length does not match the element (shorter or longer) returns
+`MD_REJECTED` and does not take it: the read is rewound and the element
+stays in the channel. The ADR 0053 binding is `research/autosiril-native/transports/
 meduza.nanz` (frame `[count][bytes]`, count 0 = progress(0), EOF = CLOSE);
 tested with chunks of 5, 0 and 200 bytes.
 
@@ -254,6 +268,8 @@ contract stay: the last one is needed for remote peers on a PC.
 - Port conflicts with Scorpion, Next, Kempston.
 - Link loss as a per-channel state (ERR is per object since 2026-12-07;
   link loss is not a protocol error of the CPU and needs its own bit).
+- A length read-back for elements of variable width (today: protocol or
+  MORE, see §4).
 - Descriptor format (8 bytes draft in the handoff) and its relation to
   ADR 0051 region handles.
 - CPU-side start of other CPUs (today only the host's `Machine.Start`).

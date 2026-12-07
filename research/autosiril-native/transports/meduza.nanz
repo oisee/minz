@@ -27,7 +27,7 @@ fun read_chunk()->u32 {
     if (s & MD_ST_RX) != 0 {
         let count:u8 = md_in(MD_PORT_DATA)
         if count != 0 { md_get_block(&input_chunk[0], count) }
-        md_out(MD_PORT_CMD, MD_CMD_TAKE)
+        if md_take() != MD_OK { return u32(131072) }
         return u32(count)
     }
     if (s & MD_ST_CLOSED) != 0 { return u32(65536) }

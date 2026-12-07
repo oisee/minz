@@ -302,3 +302,70 @@ fun main() -> void {
 		t.Fatalf("errors %q", m.Errors)
 	}
 }
+
+// TestNanzRecvLength: md_recv with a length that does not match the element
+// returns MD_REJECTED in both directions (element shorter or longer than
+// len) and leaves the element in the channel, so a receive with the right
+// length gets it whole.
+func TestNanzRecvLength(t *testing.T) {
+	sender := `import meduza.chan { * }
+global data: [u8; 4] = [0x11, 0x22, 0x33, 0x44]
+global res: [u8; 2]
+fun main() -> void {
+    res[0] = md_send(0, &data[0], 2)
+    res[1] = md_send(0, &data[0], 4)
+    md_close(0)
+    md_exit()
+}
+`
+	receiver := `import meduza.chan { * }
+global buf: [u8; 8]
+global res: [u8; 6]
+global seen: [u8; 8]
+fun main() -> void {
+    res[0] = md_recv(0, &buf[0], 4)
+    res[1] = md_recv(0, &buf[0], 2)
+    seen[0] = buf[0]
+    seen[1] = buf[1]
+    res[2] = md_recv(0, &buf[0], 2)
+    res[3] = md_recv(0, &buf[0], 4)
+    seen[2] = buf[0]
+    seen[3] = buf[1]
+    seen[4] = buf[2]
+    seen[5] = buf[3]
+    res[4] = md_recv(0, &buf[0], 4)
+    md_exit()
+}
+`
+	m := New(2)
+	m.Connect(0, 0, 1)
+	syms := loadNanz(t, m, sender, receiver)
+	if stop := m.Run(5_000_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	s, r := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+	if got := s[syms[0]["res"] : syms[0]["res"]+2]; !bytes.Equal(got, []byte{MdOK, MdOK}) {
+		t.Fatalf("send results % X", got)
+	}
+	want := []byte{MdRejected, MdOK, MdRejected, MdOK, MdEOF}
+	if got := r[syms[1]["res"] : syms[1]["res"]+5]; !bytes.Equal(got, want) {
+		t.Fatalf("receive results % X, want % X", got, want)
+	}
+	if got := r[syms[1]["seen"] : syms[1]["seen"]+6]; !bytes.Equal(got, []byte{0x11, 0x22, 0x11, 0x22, 0x33, 0x44}) {
+		t.Fatalf("data % X", got)
+	}
+	if ch := m.Channel(0); ch.Commits != 2 || ch.Taken != 2 {
+		t.Fatalf("%d commits, %d taken", ch.Commits, ch.Taken)
+	}
+	if errorsContaining(m, "past the element") != 2 || len(m.Errors) != 2 {
+		t.Fatalf("errors %q", m.Errors)
+	}
+}
+
+// Library result codes (stdlib/meduza/chan.nanz).
+const (
+	MdOK       = 0
+	MdEOF      = 1
+	MdRejected = 2
+	MdEmpty    = 3
+)

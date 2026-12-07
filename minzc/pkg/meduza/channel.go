@@ -33,6 +33,7 @@ const (
 	StClosed    = 1 << 2 // channel: the sender closed it
 	StDelivered = 1 << 3 // channel, sender: the slot is empty (the last element was taken)
 	StBarWait   = 1 << 4 // barrier: this CPU arrived and the generation is not complete
+	StMore      = 1 << 5 // channel, receiver: the element was read in part (at least one byte read, at least one left)
 	StErr       = 1 << 7 // a protocol error of this CPU on the selected object (see Machine.fail)
 )
 
@@ -41,7 +42,7 @@ const (
 	CmdCommit = 1 // channel, sender: publish the staged bytes as one element; signal: send
 	CmdClose  = 2 // channel, sender: no more elements
 	CmdWait   = 3 // reserved; no effect
-	CmdAbort  = 4 // drop the selected object's staged bytes and clear its error bit
+	CmdAbort  = 4 // drop the selected object's staged bytes, rewind a partial read, clear its error bit
 	CmdTake   = 5 // channel, receiver: release the element in the slot
 	CmdArrive = 6 // barrier: arrive in the current generation
 )
@@ -127,6 +128,9 @@ func (ch *Channel) status(c *CPU, now int) byte {
 	}
 	if ch.From == c.ID && ch.empty(now) {
 		s |= StDelivered
+	}
+	if ch.rxReady(c, now) && ch.rd > 0 && ch.rd < len(ch.slot) {
+		s |= StMore
 	}
 	return s
 }
@@ -321,6 +325,11 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 	case CmdAbort:
 		if int(c.sel) < NumChannels {
 			c.tx[c.sel] = nil
+			// the receiver gives up a partial read: the element stays and
+			// is read again from its first byte
+			if ch := m.ch[c.sel]; ch != nil && ch.rxReady(c, now) {
+				ch.rd = 0
+			}
 		}
 		if c.sel == SelSignal {
 			c.sig = nil

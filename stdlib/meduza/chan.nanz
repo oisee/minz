@@ -37,6 +37,7 @@ const MD_ST_RX: u8 = 0x01
 const MD_ST_TX: u8 = 0x02
 const MD_ST_CLOSED: u8 = 0x04
 const MD_ST_DELIVERED: u8 = 0x08
+const MD_ST_MORE: u8 = 0x20
 const MD_ST_ERR: u8 = 0x80
 
 const MD_CMD_COMMIT: u8 = 1
@@ -142,8 +143,8 @@ fun md_wait(bits: u8) -> u8 {
     return s
 }
 
-// md_reject drops what the operation staged on the selected channel and
-// clears its error; returns MD_REJECTED.
+// md_reject drops what the operation staged on the selected channel (or
+// rewinds what it read) and clears its error; returns MD_REJECTED.
 fun md_reject() -> u8 {
     md_out(MD_PORT_CMD, MD_CMD_ABORT)
     return MD_REJECTED
@@ -178,6 +179,13 @@ fun md_post(ch: u8, buf: ^u8, len: u8) -> u8 {
 
 // md_recv waits for an element of len bytes (1-255) on ch, copies it to
 // buf and takes it; MD_EOF once the sender closed and nothing is left.
+// An element of another length is not taken: MD_REJECTED, the element
+// stays in the channel (its read is rewound) and buf holds up to len of
+// its bytes. On a channel of variable width the receiver must know the
+// length from the protocol (fixed per channel, or a length prefix as in
+// the ADR 0053 binding); the device has no length read-back, only the
+// MORE status bit (bytes left after a partial read). The library needs
+// TAKE: on an AutoTake channel its TAKE would be an error.
 fun md_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
     md_select(ch)
     var s: u8 = md_wait(MD_ST_RX | MD_ST_CLOSED)
@@ -192,11 +200,20 @@ fun md_try_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
     return md_take_into(s, buf, len)
 }
 
+// md_take releases the element on the selected channel after its bytes
+// were read: MD_OK if exactly all of them were read; otherwise (a read past
+// the end, or bytes left) MD_REJECTED, the read is rewound with ABORT and
+// the element stays.
+fun md_take() -> u8 {
+    if (md_in(MD_PORT_STAT) & (MD_ST_ERR | MD_ST_MORE)) != 0 { return md_reject() }
+    md_out(MD_PORT_CMD, MD_CMD_TAKE)
+    return MD_OK
+}
+
 fun md_take_into(s: u8, buf: ^u8, len: u8) -> u8 {
     if (s & MD_ST_RX) != 0 {
         md_get_block(buf, len)
-        md_out(MD_PORT_CMD, MD_CMD_TAKE)
-        return MD_OK
+        return md_take()
     }
     if (s & MD_ST_CLOSED) != 0 { return MD_EOF }
     return MD_REJECTED
