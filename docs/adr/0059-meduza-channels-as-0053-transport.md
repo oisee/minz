@@ -196,11 +196,15 @@ different machines talk through the same channel ports. Sketch in
 MP4 Nanz channel library → MP5 stackless tasks → MP6 shared memory, handles,
 DMA, MMU ownership trap → **MP-NET remote channels** (emulator link between
 two machines, failure states; handling link loss in programs needs MP7
-timers) → **Z80 ↔ eZ80 ping-pong** through a link in the emulator
-(`pkg/ez80emu` as an optional service node on a channel, round trip in ns;
-not a bus master, no eZ80 MMU or DMA assumed) → MP7 select/timers → MP8
-placement → MP9 FPGA (when the board arrives: synthesise 1 and 9 T80
-cores, measure LUT, BSRAM, fmax). See `docs/meduza/EZ80-FINDINGS-2026-12-07.md`.
+timers) → MP7 select/timers → MP8 placement → MP9 FPGA (when the board
+arrives: synthesise 1 and 9 T80 cores, measure LUT, BSRAM, fmax).
+
+Meduza stays on the Z80 (Alice, 2026-12-07, relayed by the Mac session):
+no eZ80 variant, no eZ80F91 purchase. The **Z80 ↔ eZ80 link ping-pong** step
+(`pkg/ez80emu` as a service node on a channel) is optional and deferred.
+From `docs/meduza/EZ80-FINDINGS-2026-12-07.md` the block RAM budget, the
+configurable port high-byte decode and the processor-independent channel
+contract stay: the last one is needed for remote peers on a PC.
 
 ## Open questions
 
