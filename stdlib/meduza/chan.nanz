@@ -1,0 +1,182 @@
+// Meduza hardware channels (ADR 0059), MP4 library.
+//
+// Ports are reached with OUT (C),r / IN r,(C) and B = 0, and blocks with
+// OTIR/INIR: this assumes the default decode that ignores A15-A8. Every
+// call selects its channel first, so the library keeps no SELECT state.
+//
+// Waiting: by default the library polls STATUS. After md_sleep_init() it
+// sleeps instead: DI; IN STATUS; test; EI; HALT, with the event MASK set to
+// what it waits for and an IM 1 handler that is a bare RET (interrupts stay
+// off after the wake; the loop re-checks). The two are interchangeable.
+//
+// Results of md_send / md_recv: MD_OK, MD_EOF (the sender closed and every
+// element was taken), MD_ERR (protocol error or closed while sending),
+// MD_EMPTY (try_ variants only: nothing to do now).
+
+const MD_PORT_ID: u8 = 0xE1
+const MD_PORT_SEL: u8 = 0xE3
+const MD_PORT_DATA: u8 = 0xE5
+const MD_PORT_STAT: u8 = 0xE7
+const MD_PORT_CMD: u8 = 0xE9
+const MD_PORT_MASK: u8 = 0xEB
+
+const MD_ST_RX: u8 = 0x01
+const MD_ST_TX: u8 = 0x02
+const MD_ST_CLOSED: u8 = 0x04
+const MD_ST_DELIVERED: u8 = 0x08
+const MD_ST_ERR: u8 = 0x80
+
+const MD_CMD_COMMIT: u8 = 1
+const MD_CMD_CLOSE: u8 = 2
+const MD_CMD_ABORT: u8 = 4
+const MD_CMD_TAKE: u8 = 5
+
+const MD_CTL_EXIT: u8 = 1
+
+const MD_OK: u8 = 0
+const MD_EOF: u8 = 1
+const MD_ERR: u8 = 2
+const MD_EMPTY: u8 = 3
+
+global md_sleeping: u8 = 0
+
+fun md_in(@z80_c port: u8) -> u8 {
+ asm z80 (in port) (ret A) (clob A, F, B) {
+  LD B, 0
+  IN A, (C)
+ }
+}
+
+fun md_out(@z80_c port: u8, @z80_a value: u8) -> void {
+ asm z80 (in port, value) (clob F, B) {
+  LD B, 0
+  OUT (C), A
+ }
+}
+
+// md_put_block writes len bytes (1-255; 0 means 256) from buf to DATA.
+fun md_put_block(@z80_hl buf: ^u8, @z80_b len: u8) -> void {
+ asm z80 (in buf, len) (clob F, BC, HL) {
+  LD C, 0xE5
+  OTIR
+ }
+}
+
+// md_get_block reads len bytes (1-255; 0 means 256) from DATA into buf.
+fun md_get_block(@z80_hl buf: ^u8, @z80_b len: u8) -> void {
+ asm z80 (in buf, len) (clob F, BC, HL) {
+  LD C, 0xE5
+  INIR
+ }
+}
+
+// md_halt_until sleeps until STATUS & bits is not 0 (interrupts off after).
+fun md_halt_until(@z80_e bits: u8) -> void {
+ asm z80 (in bits) (clob A, F, BC) {
+  LD BC, 0x00E7
+  DI
+  IN A, (C)
+  AND E
+  JR NZ, $+6
+  EI
+  HALT
+  JR $-8
+ }
+}
+
+fun md_id() -> u8 { return md_in(MD_PORT_ID) }
+
+fun md_exit() -> void { md_out(MD_PORT_ID, MD_CTL_EXIT) }
+
+fun md_select(ch: u8) -> void { md_out(MD_PORT_SEL, ch) }
+
+fun md_status(ch: u8) -> u8 {
+    md_select(ch)
+    return md_in(MD_PORT_STAT)
+}
+
+// md_sleep_init installs the IM 1 handler (RET at $0038) and makes every
+// later wait sleep in HALT instead of polling.
+fun md_sleep_init() -> void {
+ asm z80 (clob A, F) {
+  DI
+  LD A, 0xC9
+  LD (0x0038), A
+  IM 1
+ }
+ md_sleeping = 1
+}
+
+// md_wait waits on the selected channel until STATUS has one of bits, or
+// the error bit; returns STATUS.
+fun md_wait(bits: u8) -> u8 {
+    let want: u8 = bits | MD_ST_ERR
+    if md_sleeping != 0 {
+        // the event bits 0-2 are the STATUS bits RX, TX_FREE, CLOSED
+        md_out(MD_PORT_MASK, bits & 0x07)
+        md_halt_until(want)
+        md_out(MD_PORT_MASK, 0)
+    }
+    var s: u8 = md_in(MD_PORT_STAT)
+    while (s & want) == 0 {
+        s = md_in(MD_PORT_STAT)
+    }
+    return s
+}
+
+// md_send is a rendezvous send of len bytes (1-255) on channel ch: it
+// returns when the receiver has taken the element.
+fun md_send(ch: u8, buf: ^u8, len: u8) -> u8 {
+    md_select(ch)
+    var s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
+    if (s & MD_ST_TX) == 0 { return MD_ERR }
+    md_put_block(buf, len)
+    md_out(MD_PORT_CMD, MD_CMD_COMMIT)
+    s = md_wait(MD_ST_TX | MD_ST_CLOSED)
+    if (s & MD_ST_ERR) != 0 { return MD_ERR }
+    return MD_OK
+}
+
+// md_post is the depth-1 buffered send: it returns once the element is
+// committed; the next send on ch waits for the receiver to take it.
+fun md_post(ch: u8, buf: ^u8, len: u8) -> u8 {
+    md_select(ch)
+    let s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
+    if (s & MD_ST_TX) == 0 { return MD_ERR }
+    md_put_block(buf, len)
+    md_out(MD_PORT_CMD, MD_CMD_COMMIT)
+    if (md_in(MD_PORT_STAT) & MD_ST_ERR) != 0 { return MD_ERR }
+    return MD_OK
+}
+
+// md_recv waits for an element of len bytes (1-255) on ch, copies it to
+// buf and takes it; MD_EOF once the sender closed and nothing is left.
+fun md_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
+    md_select(ch)
+    let s: u8 = md_wait(MD_ST_RX | MD_ST_CLOSED)
+    return md_take_into(s, buf, len)
+}
+
+// md_try_recv is md_recv without waiting: MD_EMPTY when nothing is there.
+fun md_try_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
+    md_select(ch)
+    let s: u8 = md_in(MD_PORT_STAT)
+    if (s & (MD_ST_RX | MD_ST_CLOSED | MD_ST_ERR)) == 0 { return MD_EMPTY }
+    return md_take_into(s, buf, len)
+}
+
+fun md_take_into(s: u8, buf: ^u8, len: u8) -> u8 {
+    if (s & MD_ST_RX) != 0 {
+        md_get_block(buf, len)
+        md_out(MD_PORT_CMD, MD_CMD_TAKE)
+        return MD_OK
+    }
+    if (s & MD_ST_CLOSED) != 0 { return MD_EOF }
+    return MD_ERR
+}
+
+// md_close ends the stream on ch (sender side).
+fun md_close(ch: u8) -> void {
+    md_select(ch)
+    md_out(MD_PORT_CMD, MD_CMD_CLOSE)
+}

@@ -1,0 +1,248 @@
+package meduza
+
+import (
+	"bytes"
+	"os"
+	"testing"
+
+	"github.com/minz/minzc/pkg/nanz"
+	"github.com/minz/minzc/pkg/pipeline"
+	"github.com/minz/minzc/pkg/z80asm"
+)
+
+// nanzProgram compiles a Nanz program (imports resolve against stdlib/) to
+// a Z80 image at $8000 that sets the stack and calls main; main ends with
+// md_exit(). It returns the image and the symbol table.
+func nanzProgram(t *testing.T, src string) ([]byte, map[string]int) {
+	t.Helper()
+	hm, err := nanz.ParseWithOpts(src, "prog.nanz", nanz.ParseOpts{BaseDir: ".", StdlibDir: "../../../stdlib"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	st, err := pipeline.CompileHIRSteps(hm, pipeline.DefaultOptions())
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	res, err := z80asm.NewAssembler().AssembleString("ORG 0x8000\n  LD SP, 0xFF00\n  CALL main\n  DI\n  HALT\n" + st.Assembly)
+	if err == nil && len(res.Errors) > 0 {
+		err = res.Errors[0]
+	}
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	return res.Binary, res.Symbols
+}
+
+type image struct {
+	bin []byte
+	sym map[string]int
+}
+
+var images = map[string]image{} // compiled programs by source (tests run sequentially)
+
+func loadNanz(t *testing.T, m *Machine, srcs ...string) []map[string]int {
+	t.Helper()
+	var syms []map[string]int
+	for i, src := range srcs {
+		img, ok := images[src]
+		if !ok {
+			img.bin, img.sym = nanzProgram(t, src)
+			images[src] = img
+		}
+		bin, sym := img.bin, img.sym
+		m.CPUs[i].Load(0x8000, bin)
+		m.CPUs[i].Core.Reset(0x8000)
+		syms = append(syms, sym)
+	}
+	return syms
+}
+
+// The ping-pong of meduza_test.go written with the library: CPU 0 sends 16
+// messages of 4 bytes on channel 0 and reads each reply from channel 1,
+// then closes channel 0; CPU 1 answers every message with each byte + 1
+// until it sees the end of the stream.
+const nanzPing = `import meduza.chan { * }
+global data: [u8; 64]
+global replies: [u8; 64]
+global status: [u8; 2]
+fun main() -> void {
+    SLEEP
+    var i: u8 = 0
+    while i < 64 {
+        data[i] = i * 37 + 11
+        i = i + 1
+    }
+    var r: u8 = 0
+    while r < 16 {
+        let off: u8 = r * 4
+        if md_send(0, &data[off], 4) != MD_OK { status[0] = 1 }
+        if md_recv(1, &replies[off], 4) != MD_OK { status[0] = 2 }
+        r = r + 1
+    }
+    md_close(0)
+    md_exit()
+}
+`
+
+const nanzPong = `import meduza.chan { * }
+global msg: [u8; 4]
+global rounds: [u8; 2]
+fun main() -> void {
+    SLEEP
+    while md_recv(0, &msg[0], 4) == MD_OK {
+        var k: u8 = 0
+        while k < 4 {
+            msg[k] = msg[k] + 1
+            k = k + 1
+        }
+        md_send(1, &msg[0], 4)
+        rounds[0] = rounds[0] + 1
+    }
+    md_exit()
+}
+`
+
+func sleepMode(src string, sleep bool) string {
+	repl := ""
+	if sleep {
+		repl = "md_sleep_init()"
+	}
+	return string(bytes.Replace([]byte(src), []byte("SLEEP"), []byte(repl), 1))
+}
+
+func TestNanzPingPong(t *testing.T) {
+	for _, sleep := range []bool{false, true} {
+		name := map[bool]string{false: "poll", true: "sleep"}[sleep]
+		t.Run(name, func(t *testing.T) {
+			run := func(opt Options) (*Machine, []map[string]int) {
+				m := NewWith(2, opt)
+				m.Connect(0, 0, 1).Width = 4
+				m.Connect(1, 1, 0).Width = 4
+				syms := loadNanz(t, m, sleepMode(nanzPing, sleep), sleepMode(nanzPong, sleep))
+				if stop := m.Run(5_000_000); stop != AllDone {
+					t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+				}
+				if len(m.Errors) != 0 {
+					t.Fatalf("protocol errors: %v", m.Errors)
+				}
+				return m, syms
+			}
+			m, syms := run(Options{})
+			ping, pong := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+			if s := ping[syms[0]["status"]]; s != 0 {
+				t.Fatalf("ping status %d", s)
+			}
+			for i := 0; i < 64; i++ {
+				want := byte(i*37+11) + 1
+				if got := ping[syms[0]["replies"]+i]; got != want {
+					t.Fatalf("reply byte %d = %02X, want %02X", i, got, want)
+				}
+			}
+			if n := pong[syms[1]["rounds"]]; n != 16 {
+				t.Fatalf("pong answered %d rounds", n)
+			}
+			lo, avg, hi := rttStats(roundTrips(m))
+			t.Logf("%s: Nanz library round trip min %d / avg %d / max %d T; %d interrupts; end T %d",
+				name, lo, avg, hi, countOps(m, 0, OpInt)+countOps(m, 1, OpInt), m.CPUs[0].Time())
+			if a, b := m.TraceHash(), func() string { m2, _ := run(Options{}); return m2.TraceHash() }(); a != b {
+				t.Fatalf("traces differ between runs")
+			}
+			for s := 1; s <= seeds(); s++ {
+				run(Options{Perturb: &Perturb{Seed: uint64(s), MaxDelay: 7}})
+			}
+		})
+	}
+}
+
+// TestNanzStream0053: the Meduza binding of the ADR 0053 contract. CPU 0
+// writes chunks of 5, 0 and 200 bytes and finishes output; CPU 1 reads
+// until EOF, counts empty progress chunks and copies the bytes.
+func TestNanzStream0053(t *testing.T) {
+	transport, err := os.ReadFile("../../../research/autosiril-native/transports/meduza.nanz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := `global input_chunk:[u8;256]
+global chunk_capacity:u16
+global input_padding:u8
+global input_padding_quantum:u16
+`
+	producer := string(transport) + common + `
+global sizes:[u16;3] = [5, 0, 200]
+global fault:[u8;1]
+fun main() -> void {
+    if create_output() != 0 { fault[0] = 1 }
+    var seq:u8 = 0
+    var c:u16 = 0
+    while c < 3 {
+        let n:u16 = sizes[c]
+        var k:u16 = 0
+        while k < n {
+            input_chunk[k] = seq
+            seq = seq + 1
+            k = k + 1
+        }
+        if write_chunk(n) != u32(n) { fault[0] = 2 }
+        c = c + 1
+    }
+    if finish(1) != 0 { fault[0] = 3 }
+    md_exit()
+}
+`
+	consumer := string(transport) + common + `
+global got:[u8;256]
+global total:[u16;1]
+global empties:[u8;1]
+global chunks:[u8;1]
+global fault:[u8;1]
+fun main() -> void {
+    md_input_channel = 1
+    if open_input() != 0 { fault[0] = 1 }
+    var running:u8 = 1
+    while running != 0 {
+        let r:u32 = read_chunk()
+        let status:u16 = u16(r >> 16)
+        let count:u16 = u16(r)
+        if status == 1 {
+            if count != 0 { fault[0] = 2 }
+            running = 0
+        } else {
+            if status != 0 { fault[0] = 3
+                running = 0 }
+            chunks[0] = chunks[0] + 1
+            if count == 0 { empties[0] = empties[0] + 1 }
+            var k:u16 = 0
+            while k < count {
+                got[total[0]] = input_chunk[k]
+                total[0] = total[0] + 1
+                k = k + 1
+            }
+        }
+    }
+    finish(0)
+    md_exit()
+}
+`
+	m := New(2)
+	m.Connect(1, 0, 1) // variable width: [count][bytes]
+	syms := loadNanz(t, m, producer, consumer)
+	if stop := m.Run(5_000_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	p, c := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+	if p[syms[0]["fault"]] != 0 || c[syms[1]["fault"]] != 0 || len(m.Errors) != 0 {
+		t.Fatalf("faults producer %d consumer %d; errors %v", p[syms[0]["fault"]], c[syms[1]["fault"]], m.Errors)
+	}
+	total := int(c[syms[1]["total"]]) | int(c[syms[1]["total"]+1])<<8
+	if total != 205 || c[syms[1]["chunks"]] != 3 || c[syms[1]["empties"]] != 1 {
+		t.Fatalf("total %d, chunks %d, empty %d", total, c[syms[1]["chunks"]], c[syms[1]["empties"]])
+	}
+	for i := 0; i < total; i++ {
+		if c[syms[1]["got"]+i] != byte(i) {
+			t.Fatalf("byte %d = %d", i, c[syms[1]["got"]+i])
+		}
+	}
+	if ch := m.Channel(1); ch.Commits != 3 || ch.Taken != 3 || !ch.closed {
+		t.Fatalf("channel: %d commits, %d taken, closed %v", ch.Commits, ch.Taken, ch.closed)
+	}
+}

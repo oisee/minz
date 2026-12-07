@@ -1,0 +1,218 @@
+package meduza
+
+import "fmt"
+
+// Event bits (MASK, PENDING, the INT line). Levels follow channel state and
+// cannot be acknowledged; edges are latched until ACKed.
+const (
+	EvRx      = StRxReady // level: some channel has an element for this CPU
+	EvTxFree  = StTxFree  // level: some channel of this CPU may take an element
+	EvClosed  = StClosed  // level: some channel to this CPU is closed
+	EvBarrier = 1 << 4    // edge: a barrier this CPU belongs to completed a generation
+	EvSignal  = 1 << 5    // edge: another CPU signalled this one
+
+	edgeBits = EvBarrier | EvSignal
+)
+
+// The IM 2 vector is $F0 + 2b for the lowest set bit b of INT: bit 0 (RX)
+// has the highest priority. The table entry is at I*256 + vector.
+const vectorBase = 0xF0
+
+func intVector(src byte) byte {
+	b := byte(0)
+	for src != 0 && src&1 == 0 {
+		src >>= 1
+		b++
+	}
+	return vectorBase + 2*b
+}
+
+// latch holds the stamps of the sets of one edge event not yet ACKed. It
+// is a function of time, not of the order in which CPUs are stepped: a set
+// that a lagging CPU makes with a stamp before an ACK already processed is
+// covered by that ACK, as it would be on hardware.
+type latch struct {
+	sets  []int
+	acked int // stamp of the latest ACK (sets stamped before it are cleared)
+}
+
+func (l *latch) set(t int) {
+	if t < l.acked {
+		return
+	}
+	l.sets = append(l.sets, t)
+}
+
+func (l *latch) visible(now int) bool {
+	for _, t := range l.sets {
+		if t <= now {
+			return true
+		}
+	}
+	return false
+}
+
+// ack clears the sets stamped before now. A set stamped at now or later
+// survives: when a set and a clear meet, the set wins.
+func (l *latch) ack(now int) {
+	l.acked = max(l.acked, now)
+	k := l.sets[:0]
+	for _, t := range l.sets {
+		if t >= now {
+			k = append(k, t)
+		}
+	}
+	l.sets = k
+}
+
+// events are CPU c's pending event bits at time now: live levels over all
+// its channels, and its visible latched edges.
+func (m *Machine) events(c *CPU, now int) byte {
+	if !m.enabled {
+		return 0
+	}
+	var e byte
+	for _, ch := range m.used {
+		if ch.rxReady(c, now) {
+			e |= EvRx
+		}
+		if ch.txFree(c, now) {
+			e |= EvTxFree
+		}
+		if ch.To == c.ID && ch.closedAt(now) {
+			e |= EvClosed
+		}
+	}
+	for b := range c.latch {
+		if c.latch[b].visible(now) {
+			e |= 1 << b
+		}
+	}
+	return e
+}
+
+// intLine is CPU c's INT input: PENDING & MASK. MASK hides, never loses.
+func (m *Machine) intLine(c *CPU, now int) byte { return m.events(c, now) & c.mask }
+
+// ack is a write to PortPend: each 1 bit clears that latched edge.
+func (m *Machine) ack(c *CPU, v byte, now int) {
+	for b := range c.latch {
+		if v&edgeBits&(1<<b) != 0 {
+			c.latch[b].ack(now)
+		}
+	}
+}
+
+func (m *Machine) raise(c *CPU, bits byte, now int) {
+	for b := range c.latch {
+		if bits&(1<<b) != 0 {
+			c.latch[b].set(now)
+		}
+	}
+}
+
+// ---- barriers ----
+
+const NumBarriers = 8
+
+// Barrier synchronises a fixed set of CPUs. Each member arrives once per
+// generation; when the last one arrives the generation completes, every
+// member gets the EvBarrier edge, and the next generation starts.
+type Barrier struct {
+	members uint16
+	arrived uint16
+	gen     byte // generations completed (mod 256)
+	genT    int  // T-state of the last completion
+
+	Completed int
+}
+
+// Barrier sets up barrier k with the given member CPUs.
+func (m *Machine) Barrier(k int, members ...int) *Barrier {
+	b := &Barrier{}
+	for _, n := range members {
+		b.members |= 1 << n
+	}
+	m.bar[k] = b
+	return b
+}
+
+func (m *Machine) barrier(c *CPU) *Barrier {
+	if c.sel >= SelBarrier && c.sel < SelBarrier+NumBarriers {
+		return m.bar[c.sel-SelBarrier]
+	}
+	return nil
+}
+
+// waiting: c arrived and has not yet seen the completion of that generation.
+func (b *Barrier) waiting(c *CPU, now int) bool {
+	bit := uint16(1) << c.ID
+	return b.arrived&bit != 0 || b.members&bit != 0 && b.Completed > 0 && b.genT > now
+}
+
+func (b *Barrier) status(c *CPU, now int) byte {
+	if b.waiting(c, now) {
+		return StBarWait
+	}
+	return 0
+}
+
+// seenGen is the generation count as c sees it at now.
+func (b *Barrier) seenGen(now int) byte {
+	if b.genT > now {
+		return b.gen - 1
+	}
+	return b.gen
+}
+
+func (m *Machine) arrive(c *CPU, b *Barrier, now int) {
+	bit := uint16(1) << c.ID
+	k := c.sel - SelBarrier
+	switch {
+	case b.members&bit == 0:
+		m.fail(c, now, "arrival at barrier %d by a non-member", k)
+		return
+	case b.waiting(c, now):
+		m.fail(c, now, "second arrival at barrier %d in generation %d", k, b.seenGen(now))
+		return
+	}
+	b.arrived |= bit
+	if b.arrived != b.members {
+		return
+	}
+	b.arrived = 0
+	b.gen++
+	b.genT = now
+	b.Completed++
+	for _, o := range m.CPUs {
+		if b.members&(1<<o.ID) != 0 {
+			m.raise(o, EvBarrier, now)
+		}
+	}
+}
+
+// ---- signals ----
+
+// signal sends EvSignal to the CPUs in the staged mask (1 or 2 bytes,
+// little endian: bit n = CPU n).
+func (m *Machine) signal(c *CPU, now int) {
+	staged := c.sig
+	c.sig = nil
+	if len(staged) == 0 {
+		m.fail(c, now, "empty signal")
+		return
+	}
+	mask := uint16(staged[0])
+	if len(staged) > 1 {
+		mask |= uint16(staged[1]) << 8
+	}
+	for _, o := range m.CPUs {
+		if mask&(1<<o.ID) != 0 {
+			m.raise(o, EvSignal, now)
+		}
+	}
+}
+
+func (b *Barrier) String() string {
+	return fmt.Sprintf("barrier members %b arrived %b gen %d", b.members, b.arrived, b.gen)
+}
