@@ -203,6 +203,20 @@ func (m *Machine) Start(n int, entry uint16) {
 	c.started, c.exited = true, false
 	c.nmiAt, c.src, c.sel, c.mask, c.err = nil, 0, 0, 0, [256]bool{}
 	c.tx, c.sig, c.latch = make([][]byte, NumChannels), nil, [8]latch{}
+	// What the restarted program had half done in shared objects goes too:
+	// its arrival in a barrier's current generation (it will arrive again)
+	// and a partial read of an element it receives (it will read it again).
+	// Committed elements, CLOSE and completed generations stay (ADR 0059).
+	for _, b := range m.bar {
+		if b != nil {
+			b.arrived &^= 1 << c.ID
+		}
+	}
+	for _, ch := range m.used {
+		if ch.To == c.ID {
+			ch.rd = 0
+		}
+	}
 	t := -1
 	for _, o := range m.CPUs {
 		if o != c && o.Running() && (t < 0 || o.Time() < t) {
