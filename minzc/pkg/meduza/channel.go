@@ -34,6 +34,7 @@ const (
 	StDelivered = 1 << 3 // channel, sender: the slot is empty (the last element was taken)
 	StBarWait   = 1 << 4 // barrier: this CPU arrived and the generation is not complete
 	StMore      = 1 << 5 // channel, receiver: the element was read in part (at least one byte read, at least one left)
+	StUnread    = 1 << 6 // channel, receiver: the element has bytes not read yet (tells LEN 0 = 256 from LEN 0 = none left)
 	StErr       = 1 << 7 // a protocol error of this CPU on the selected object (see Machine.fail)
 )
 
@@ -45,6 +46,7 @@ const (
 	CmdAbort  = 4 // drop the selected object's staged bytes, rewind a partial read, clear its error bit
 	CmdTake   = 5 // channel, receiver: release the element in the slot
 	CmdArrive = 6 // barrier: arrive in the current generation
+	CmdLen    = 7 // channel, receiver: the next DATA read returns the unread length (256 reads as 0)
 )
 
 // NumBarriers barriers follow SelBarrier.
@@ -140,6 +142,9 @@ func (ch *Channel) status(c *CPU, now int) byte {
 	if ch.rxReady(c, now) && ch.rd > 0 && ch.rd < len(ch.slot) {
 		s |= StMore
 	}
+	if ch.rxReady(c, now) && ch.rd < len(ch.slot) {
+		s |= StUnread
+	}
 	return s
 }
 
@@ -212,8 +217,10 @@ func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
 		m.fail(c, now, "DATA read on %02X with no element", c.sel)
 		return 0xFF
 	}
-	if ch.rd == 0 {
-		c.err[c.sel] = false // the first read of an element starts an operation
+	m.startRx(c, ch)
+	if c.lenQ[c.sel] { // CMD LEN: this read is the unread length
+		c.lenQ[c.sel] = false
+		return byte(len(ch.slot) - ch.rd)
 	}
 	if ch.rd == len(ch.slot) {
 		m.fail(c, now, "DATA read past the element on channel %d", c.sel)
@@ -345,6 +352,9 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 			c.sig = nil
 		}
 		c.err[c.sel] = false
+		if int(c.sel) < NumChannels {
+			c.lenQ[c.sel], c.rxOp[c.sel] = false, 0
+		}
 		return
 	case CmdWait:
 		return
@@ -392,7 +402,15 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 			ch.slot, ch.rd, ch.commitT = staged, 0, now
 			ch.Commits++
 		}
+	case CmdLen:
+		if ch.To != c.ID || !ch.rxReady(c, now) {
+			m.fail(c, now, "LEN on channel %d with no element for this CPU", n)
+			return
+		}
+		m.startRx(c, ch)
+		c.lenQ[n] = true
 	case CmdTake:
+		c.lenQ[n] = false
 		if !ch.rxReady(c, now) {
 			m.fail(c, now, "TAKE on channel %d with no element", n)
 			return
@@ -409,5 +427,17 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		c.tx[n] = nil // staged bytes could never be published
 	default:
 		m.fail(c, now, "command %d on channel %d", v, n)
+	}
+}
+
+// startRx marks the start of a receive operation on the selected channel:
+// the first DATA read or LEN of an element clears the receiver's ERR; later
+// reads and LENs of the same element keep it, so an over-read is not
+// erased by a diagnostic LEN. Elements are told apart by their commit
+// number.
+func (m *Machine) startRx(c *CPU, ch *Channel) {
+	if c.rxOp[c.sel] != ch.Commits {
+		c.err[c.sel] = false
+		c.rxOp[c.sel] = ch.Commits
 	}
 }

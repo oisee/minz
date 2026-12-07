@@ -403,7 +403,7 @@ func TestLoopback(t *testing.T) {
 	if stop := m.Run(10_000); stop != AllDone {
 		t.Fatalf("stopped: %v", stop)
 	}
-	want := []byte{StTxFree | StDelivered, StRxReady, 0x5A, StTxFree | StDelivered}
+	want := []byte{StTxFree | StDelivered, StRxReady | StUnread, 0x5A, StTxFree | StDelivered}
 	if got := m.CPUs[0].RAM[0x9000:0x9004]; !bytes.Equal(got, want) || len(m.Errors) != 0 {
 		t.Fatalf("loopback % X, want % X; errors %v", got, want, m.Errors)
 	}
