@@ -150,7 +150,7 @@ wtx:
 		c := m.CPUs[i]
 		install(c)
 		c.Load(0x8000, assemble(t, src))
-		c.Z.SetPC(0x8000)
+		c.Core.Reset(0x8000)
 	}
 	for i := 0; i < nRounds*msgLen; i++ {
 		m.CPUs[0].RAM[0x9000+i] = byte(i*37 + 11)
@@ -232,7 +232,7 @@ func TestPingPong(t *testing.T) {
 			}
 			t.Logf("%s: %d rounds of %d bytes, round trip min %d / avg %d / max %d T; %d interrupts; end T cpu0 %d cpu1 %d; %d events, trace sha256 %.16s",
 				w, nRounds, msgLen, lo, sum/int64(len(rtt)), hi, ints,
-				m.CPUs[0].Z.Tstates, m.CPUs[1].Z.Tstates, len(m.Trace), m.TraceHash())
+				m.CPUs[0].Time(), m.CPUs[1].Time(), len(m.Trace), m.TraceHash())
 		})
 	}
 }
@@ -265,14 +265,13 @@ dly:
   di
   halt
 `
-	m := New(2)
-	m.NoEIDelay = noEIDelay
+	m := NewWith(2, Options{Core: CoreOptions{NoEIDelay: noEIDelay}})
 	m.Connect(0, 0, 1)
 	for i, src := range []string{send, recv} {
 		c := m.CPUs[i]
 		install(c)
 		c.Load(0x8000, assemble(t, src))
-		c.Z.SetPC(0x8000)
+		c.Core.Reset(0x8000)
 	}
 	stop := m.Run(100_000)
 	r := m.CPUs[1].RAM
@@ -311,7 +310,7 @@ func TestScheduler(t *testing.T) {
 	// the lower id on a tie. CPU 1 starts 2 T later.
 	m := New(3)
 	m.TraceInstr = true
-	m.CPUs[1].Z.Tstates = 2
+	m.CPUs[1].Core.Stall(2)
 	m.Run(12)
 	var got []string
 	for _, e := range m.Trace {
@@ -332,7 +331,7 @@ func TestDeadlock(t *testing.T) {
 		c := m.CPUs[i]
 		install(c)
 		c.Load(0x8000, assemble(t, im1.setup()+fmt.Sprintf("  ld a,%d\n  out (MD_SEL),a\n", 1-i)+im1.rx("w")+"  di\n  halt\n"))
-		c.Z.SetPC(0x8000)
+		c.Core.Reset(0x8000)
 	}
 	if stop := m.Run(1_000_000); stop != Deadlock {
 		t.Fatalf("stopped: %v, want deadlock", stop)
@@ -357,7 +356,7 @@ func TestProtocolErrors(t *testing.T) {
   di
   halt
 `))
-	c.Z.SetPC(0x8000)
+	c.Core.Reset(0x8000)
 	m.CPUs[1].Load(0, []byte{0xF3, 0x76}) // DI; HALT
 	if stop := m.Run(10_000); stop != AllDone {
 		t.Fatalf("stopped: %v", stop)

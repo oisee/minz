@@ -11,6 +11,7 @@ const (
 	OpIn    = 'I' // port read: Port, Val
 	OpOut   = 'O' // port write: Port, Val
 	OpInt   = 'A' // interrupt accepted: Val = event bits on the INT line
+	OpNMI   = 'N' // NMI accepted
 	OpDone  = 'H' // HALT with interrupts disabled: the CPU stops
 	OpInstr = 'X' // instruction start (Machine.TraceInstr): Val = opcode byte
 )

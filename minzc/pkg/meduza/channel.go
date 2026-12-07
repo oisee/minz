@@ -43,7 +43,7 @@ const (
 // pending event bit b: $F0 + 2b (draft; the table entry is at I*256 + vector).
 func intVector(src byte) byte {
 	b := byte(0)
-	for src&1 == 0 {
+	for src != 0 && src&1 == 0 {
 		src >>= 1
 		b++
 	}
@@ -147,7 +147,7 @@ func (m *Machine) fail(c *CPU, now int, format string, a ...any) {
 }
 
 func (m *Machine) in(c *CPU, a uint16) byte {
-	now := c.Z.Tstates
+	now := c.Time()
 	p := byte(a)
 	v := byte(0xFF)
 	ch := m.ch[c.sel]
@@ -181,7 +181,7 @@ func (m *Machine) in(c *CPU, a uint16) byte {
 }
 
 func (m *Machine) out(c *CPU, a uint16, v byte) {
-	now := c.Z.Tstates
+	now := c.Time()
 	p := byte(a)
 	switch p {
 	case PortSelect, PortData, PortCmd, PortMask, PortPend, PortDMA, PortID, PortStatus:

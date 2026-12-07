@@ -33,24 +33,22 @@ package meduza
 import (
 	"fmt"
 	"math"
-
-	"github.com/remogatto/z80"
 )
 
 // CPU is one Meduza processor.
 type CPU struct {
-	ID  int
-	Z   *z80.Z80
-	RAM [0x10000]byte
+	ID   int
+	Core Core
+	RAM  [0x10000]byte
 
-	m       *Machine
-	afterEI bool     // the previous instruction was EI: no interrupt before the next one
-	done    bool     // HALT with interrupts disabled: this CPU will not run again
-	pc      uint16   // PC of the instruction being executed (for the trace)
-	sel     byte     // SELECT register
-	mask    byte     // event mask (port $EB)
-	err     bool     // sticky protocol error (STATUS bit 7)
-	tx      [][]byte // staged, uncommitted element per channel this CPU sends on
+	m    *Machine
+	done bool     // HALT with interrupts disabled: this CPU will not run again
+	pc   uint16   // PC of the step being executed (for the trace)
+	src  byte     // event bits presented on INT for this step
+	sel  byte     // SELECT register
+	mask byte     // event mask (port $EB)
+	err  bool     // sticky protocol error (STATUS bit 7)
+	tx   [][]byte // staged, uncommitted element per channel this CPU sends on
 }
 
 // Done reports whether the CPU has stopped (HALT with interrupts disabled).
@@ -63,6 +61,32 @@ func (c *CPU) Load(addr uint16, data []byte) {
 	}
 }
 
+// Time is the CPU's T-state count.
+func (c *CPU) Time() int { return c.Core.Time() }
+
+// cpuBus is the CPU's memory and the machine's ports, as a core sees them.
+type cpuBus struct{ c *CPU }
+
+func (b cpuBus) Read(a uint16) byte     { return b.c.RAM[a] }
+func (b cpuBus) Write(a uint16, v byte) { b.c.RAM[a] = v }
+func (b cpuBus) In(p uint16) byte       { return b.c.m.in(b.c, p) }
+func (b cpuBus) Out(p uint16, v byte)   { b.c.m.out(b.c, p, v) }
+func (b cpuBus) Begin(k StepKind, pc uint16, op byte) {
+	c, m := b.c, b.c.m
+	c.pc = pc
+	now := c.Core.Time()
+	switch k {
+	case StepInt:
+		m.event(now, c, pc, OpInt, 0, c.src)
+	case StepNMI:
+		m.event(now, c, pc, OpNMI, 0, 0)
+	case StepInstr:
+		if m.TraceInstr {
+			m.event(now, c, pc, OpInstr, 0, op)
+		}
+	}
+}
+
 // Machine is a Meduza with N CPUs.
 type Machine struct {
 	CPUs []*CPU
@@ -72,21 +96,25 @@ type Machine struct {
 	// TraceInstr adds an 'X' event for every executed instruction (not for
 	// the repeated HALT of a sleeping CPU).
 	TraceInstr bool
-	// NoEIDelay is fault injection for tests: interrupts are accepted right
-	// after EI, as a model without the EI delay would do.
-	NoEIDelay bool
 
 	Trace  []Event
 	Errors []string // protocol errors (writing to a full channel, ...)
 }
 
+// Options configure a machine.
+type Options struct {
+	Core CoreOptions
+}
+
 // New returns a machine with n CPUs after reset (PC = 0, IM 0, interrupts off).
-func New(n int) *Machine {
+func New(n int) *Machine { return NewWith(n, Options{}) }
+
+// NewWith is New with options.
+func NewWith(n int, opt Options) *Machine {
 	m := &Machine{}
 	for i := 0; i < n; i++ {
 		c := &CPU{ID: i, m: m, tx: make([][]byte, NumChannels)}
-		c.Z = z80.NewZ80(&mem{c}, &ports{c})
-		c.Z.Reset()
+		c.Core = NewRemogattoCore(cpuBus{c}, opt.Core)
 		m.CPUs = append(m.CPUs, c)
 	}
 	return m
@@ -107,7 +135,7 @@ func (s Stop) String() string {
 }
 
 // Run steps the machine until every CPU is done, a deadlock, a fault, or a
-// CPU would start an instruction at T-state maxT or later.
+// CPU would start a step at T-state maxT or later.
 func (m *Machine) Run(maxT int) Stop {
 	for {
 		m.retire()
@@ -115,7 +143,7 @@ func (m *Machine) Run(maxT int) Stop {
 		if c == nil {
 			return AllDone
 		}
-		if c.Z.Tstates >= maxT {
+		if c.Time() >= maxT {
 			return Budget
 		}
 		if m.deadlocked() {
@@ -123,6 +151,16 @@ func (m *Machine) Run(maxT int) Stop {
 		}
 		if !m.step(c) {
 			return Fault
+		}
+	}
+}
+
+// retire marks the CPUs that sleep in HALT with interrupts disabled as done.
+func (m *Machine) retire() {
+	for _, c := range m.CPUs {
+		if s := c.Core.State(); !c.done && s.Halted && !s.IFF1 {
+			c.done = true
+			m.event(c.Time(), c, s.PC, OpDone, 0, 0)
 		}
 	}
 }
@@ -135,21 +173,11 @@ func (m *Machine) next() *CPU {
 		if c.done {
 			continue
 		}
-		if best == nil || c.Z.Tstates < best.Z.Tstates {
+		if best == nil || c.Time() < best.Time() {
 			best = c
 		}
 	}
 	return best
-}
-
-// retire marks the CPUs that sleep in HALT with interrupts disabled as done.
-func (m *Machine) retire() {
-	for _, c := range m.CPUs {
-		if !c.done && c.Z.Halted && c.Z.IFF1 == 0 {
-			c.done = true
-			m.event(c.Z.Tstates, c, c.Z.PC(), OpDone, 0, 0)
-		}
-	}
 }
 
 // deadlocked: every running CPU is in HALT and none of them has, or will
@@ -159,114 +187,22 @@ func (m *Machine) deadlocked() bool {
 		if c.done {
 			continue
 		}
-		if !c.Z.Halted || c.Z.IFF1 != 0 && m.intLine(c, math.MaxInt) != 0 {
+		if s := c.Core.State(); !s.Halted || s.IFF1 && m.intLine(c, math.MaxInt) != 0 {
 			return false
 		}
 	}
 	return true
 }
 
-// step runs one instruction or interrupt acknowledge of c; false on a fault.
+// step presents c's INT level for its current time and runs one core step;
+// false on a fault.
 func (m *Machine) step(c *CPU) bool {
-	z := c.Z
-	now := z.Tstates
-	if z.IFF1 != 0 && !c.afterEI {
-		if src := m.intLine(c, now); src != 0 {
-			m.acceptInt(c, src)
-			return true
-		}
+	now := c.Time()
+	c.src = m.intLine(c, now)
+	c.Core.SetINT(c.src != 0, intVector(c.src))
+	if _, err := c.Core.Step(); err != nil {
+		m.Errors = append(m.Errors, fmt.Sprintf("t=%d cpu%d %v", now, c.ID, err))
+		return false
 	}
-	pc := z.PC()
-	c.pc = pc
-	c.afterEI = !z.Halted && !m.NoEIDelay && c.RAM[pc] == 0xFB
-	if m.TraceInstr && !z.Halted {
-		m.event(now, c, pc, OpInstr, 0, c.RAM[pc])
-	}
-	ok := true
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				m.Errors = append(m.Errors, fmt.Sprintf("t=%d cpu%d pc=%04X: %v", now, c.ID, pc, r))
-				ok = false
-			}
-		}()
-		z.DoOpcode()
-	}()
-	return ok
+	return true
 }
-
-// acceptInt is the interrupt response. IM 2 reads the vector the device
-// puts on the bus (intVector); IM 0 and 1 go to $0038 (the IM 0 bus byte is
-// taken to be RST $38).
-func (m *Machine) acceptInt(c *CPU, src byte) {
-	z := c.Z
-	m.event(z.Tstates, c, z.PC(), OpInt, 0, src)
-	c.afterEI = false
-	if z.IM != 2 {
-		z.Interrupt()
-		return
-	}
-	// Z80 IM 2 response: 19 T (7 for the acknowledge cycle, two stack
-	// writes, two table reads); same order as pkg/nextzx ackIM2.
-	if z.Halted {
-		z.SetPC(z.PC() + 1)
-		z.Halted = false
-	}
-	z.Tstates += 7
-	z.R = (z.R + 1) & 0x7F
-	z.IFF1, z.IFF2 = 0, 0
-	x := &mem{c}
-	pc, sp := z.PC(), z.SP()
-	sp--
-	x.WriteByte(sp, byte(pc>>8))
-	sp--
-	x.WriteByte(sp, byte(pc))
-	z.SetSP(sp)
-	a := uint16(z.I)<<8 | uint16(intVector(src))
-	lo := x.ReadByte(a)
-	hi := x.ReadByte(a + 1)
-	z.SetPC(uint16(hi)<<8 | uint16(lo))
-}
-
-// ---- memory and ports with remogatto's timing callbacks (no wait states) ----
-
-type mem struct{ c *CPU }
-
-func (x *mem) ReadByte(a uint16) byte {
-	x.c.Z.Tstates += 3
-	return x.c.RAM[a]
-}
-func (x *mem) ReadByteInternal(a uint16) byte { return x.c.RAM[a] }
-func (x *mem) WriteByte(a uint16, v byte) {
-	x.c.Z.Tstates += 3
-	x.c.RAM[a] = v
-}
-func (x *mem) WriteByteInternal(a uint16, v byte) { x.c.RAM[a] = v }
-func (x *mem) ContendRead(a uint16, t int)        { x.c.Z.Tstates += t }
-func (x *mem) ContendReadNoMreq(a uint16, t int)  { x.c.Z.Tstates += t }
-func (x *mem) ContendReadNoMreq_loop(a uint16, t int, n uint) {
-	x.c.Z.Tstates += t * int(n)
-}
-func (x *mem) ContendWriteNoMreq(a uint16, t int) { x.c.Z.Tstates += t }
-func (x *mem) ContendWriteNoMreq_loop(a uint16, t int, n uint) {
-	x.c.Z.Tstates += t * int(n)
-}
-func (x *mem) Read(a uint16) byte               { return x.c.RAM[a] }
-func (x *mem) Write(a uint16, v byte, rom bool) { x.c.RAM[a] = v }
-func (x *mem) Data() []byte                     { return x.c.RAM[:] }
-
-type ports struct{ c *CPU }
-
-// The port is accessed at the end of the 4 T I/O cycle: that is the stamp.
-func (p *ports) ReadPort(a uint16) byte {
-	p.c.Z.Tstates += 4
-	return p.c.m.in(p.c, a)
-}
-func (p *ports) WritePort(a uint16, v byte) {
-	p.c.Z.Tstates += 4
-	p.c.m.out(p.c, a, v)
-}
-func (p *ports) ReadPortInternal(a uint16, _ bool) byte     { return p.c.m.in(p.c, a) }
-func (p *ports) WritePortInternal(a uint16, v byte, _ bool) { p.c.m.out(p.c, a, v) }
-func (p *ports) ContendPortPreio(a uint16)                  {}
-func (p *ports) ContendPortPostio(a uint16)                 {}
