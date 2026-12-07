@@ -2667,6 +2667,9 @@ func (l *lowerer) lowerExpr(e Expr) mir2.Reg {
 		if ex.Fn == "@mir.io.print.sstr" || ex.Fn == "@mir.io.print.lstr" {
 			return l.lowerCountedStringPrint(ex)
 		}
+		if ex.Fn == "@in8" || ex.Fn == "@out8" || ex.Fn == "@in16" || ex.Fn == "@out16" {
+			return l.lowerPortIO(ex)
+		}
 		// @target() intrinsic — returns compile-time platform constant
 		if ex.Fn == "@target" {
 			return l.bld.Const(int64(l.target), mir2.TyU8, mir2.ClassGeneral)
@@ -5302,4 +5305,84 @@ func (l *lowerer) volatileAddress(e Expr) bool {
 		return l.volatileAddress(x.X)
 	}
 	return false
+}
+
+// lowerPortIO lowers @in8/@out8/@in16/@out16 to OpIn8/OpOut8/OpIn16/
+// OpOut16. A constant port goes in Imm; a variable one is a register operand
+// (Src[0] of an input, Src[1] of an output, Src[0] of an output being the
+// value). The data operand prefers A but is not pinned: the codegen keeps a
+// live A, BC and flags across the instruction (hard pins of overlapping
+// values to A were not separated by the allocator). Port I/O is volatile: a
+// read may consume device state (a FIFO byte), so it is never deleted,
+// merged or hoisted; MIR2's purity whitelists exclude these ops and
+// Volatile says it explicitly.
+func (l *lowerer) lowerPortIO(ex *CallExpr) mir2.Reg {
+	out := ex.Fn == "@out8" || ex.Fn == "@out16"
+	wide := ex.Fn == "@in16" || ex.Fn == "@out16"
+	want := 1
+	if out {
+		want = 2
+	}
+	if len(ex.Args) != want {
+		panic(fmt.Sprintf("hir/lower: %s takes %d argument(s)", ex.Fn, want))
+	}
+	portTy, limit := mir2.Ty(mir2.TyU8), int64(0xFF)
+	op := mir2.OpIn8
+	switch {
+	case wide && out:
+		op, portTy, limit = mir2.OpOut16, mir2.TyU16, 0xFFFF
+	case wide:
+		op, portTy, limit = mir2.OpIn16, mir2.TyU16, 0xFFFF
+	case out:
+		op = mir2.OpOut8
+	}
+	inst := &mir2.Inst{Op: op, Ty: mir2.TyU8, Volatile: true}
+	portReg := mir2.NoReg
+	if port, ok := l.portConstant(ex.Args[0]); ok {
+		if port < 0 || port > limit {
+			panic(fmt.Sprintf("hir/lower: %s port %d out of range 0-%d", ex.Fn, port, limit))
+		}
+		inst.Imm = port
+	} else {
+		portReg = l.lowerExprAs(ex.Args[0], portTy)
+	}
+	if out {
+		inst.Src = [2]mir2.Reg{l.lowerExprAs(ex.Args[1], mir2.TyU8), portReg}
+		l.bld.Cur.Append(inst)
+		return mir2.NoReg
+	}
+	inst.Dst, inst.Cls = l.bld.F.AllocReg(), mir2.ClassAcc
+	inst.Src = [2]mir2.Reg{portReg, mir2.NoReg}
+	l.bld.Cur.Append(inst)
+	return inst.Dst
+}
+
+// portConstant is the value of a port expression known at compile time: a
+// literal (through casts) or a const global. Anything else is a variable
+// port, evaluated once by the caller.
+func (l *lowerer) portConstant(e Expr) (int64, bool) {
+	if v, ok := sliceConstant(e); ok {
+		return v, true
+	}
+	for {
+		c, ok := e.(*CastExpr)
+		if !ok {
+			break
+		}
+		e = c.X
+	}
+	if v, ok := e.(*VarRefExpr); ok && l.m != nil {
+		if _, local := l.env[v.Name]; !local {
+			for _, g := range l.m.Globals {
+				if g.Name == v.Name && g.IsConst && len(g.Init) > 0 {
+					val := int64(0)
+					for k := min(len(g.Init), 2) - 1; k >= 0; k-- { // little endian, u8 or u16
+						val = val<<8 | int64(g.Init[k])
+					}
+					return val, true
+				}
+			}
+		}
+	}
+	return 0, false
 }

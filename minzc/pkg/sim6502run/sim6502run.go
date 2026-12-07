@@ -53,6 +53,9 @@ func compile(m *mir2.Module) (string, *mir2.AllocResult, error) {
 			combined.Locs[r] = loc
 		}
 	}
+	if err := mir2.RejectUnsupportedOps(m, "6502", mir2.OpIn8, mir2.OpOut8, mir2.OpIn16, mir2.OpOut16); err != nil {
+		return "", nil, err
+	}
 	return mir2.M6502Codegen(m, combined), combined, nil
 }
 
