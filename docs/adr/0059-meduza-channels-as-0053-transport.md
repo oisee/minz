@@ -3,13 +3,15 @@
 ## Status
 
 Draft. Date: 2026-12-07. Spike branch `spike/meduza-mp0`; emulator model in
-`minzc/pkg/meduza` (MP0–MP2). Nothing here is a Nanz ABI yet.
+`minzc/pkg/meduza` (MP0–MP3). Nothing here is a Nanz ABI yet. Decisions taken
+on 2026-12-07 by the meduza sessions (Mac, i7), astra and cnm-music on Alice's
+instruction are recorded in `docs/meduza/DECISIONS-2026-12-07.md`.
 
 ## Context
 
 Meduza is an experimental machine of 1–9 identical Z80s, each with its own
 RAM, linked by hardware channels (ports + FIFO in the FPGA); shared memory
-only for large buffers passed by descriptor (docs/meduza/HANDOFF.md). ADR
+only for large buffers passed by descriptor (`docs/meduza/HANDOFF.md`). ADR
 0053 already defines the stage contract (typed records, bounded read/write,
 progress/EOF/error, "an empty temporary chunk is not EOF") with
 interchangeable transports. ADR 0048 keeps channels, temporary lack of
@@ -19,62 +21,170 @@ of borrowed pointers open.
 ## Decision
 
 1. **A hardware channel is one more ADR 0053 transport.** A stage does not
-   know whether its peer is a call, a generator, a memory channel or another
-   CPU.
-2. **Odd ports, low byte decoded.** `$E1` CPU ID, `$E3` SELECT, `$E5` DATA,
-   `$E7` STATUS (bit 0 RX_READY, 1 TX_FREE, 2 CLOSED, 7 ERR), `$E9` CMD
-   (1 COMMIT, 2 CLOSE, 3 WAIT reserved, 4 ABORT), `$EB` event MASK, `$ED`
-   PENDING/ACK, `$EF` DMA (reserved). The Spectrum ULA answers every even
-   port; Scorpion/Next/Kempston conflicts are not checked yet.
-3. **The channel is chosen by SELECT, not by A8–A15**, because OTIR/INIR put
+   know whether its peer is a call, a generator, a memory channel, another
+   CPU or (later) another machine.
+
+2. **Odd ports, low byte decoded, high byte ignored.** The Spectrum ULA
+   answers every even port. Scorpion/Next/Kempston conflicts are not checked
+   yet.
+
+   | Port | Read | Write |
+   |---|---|---|
+   | `$E1` | CPU ID (`$FF`: no Meduza / not enabled) | control: `$01` EXIT, `$A5` ENABLE (CPU 0, compat mode) |
+   | `$E3` | SELECT | SELECT: channel `$00–$EF`, barrier `$F0–$F7`, signal `$FF` |
+   | `$E5` | next byte of the element; barrier: generation | stage a byte |
+   | `$E7` | STATUS of the selected object | — |
+   | `$E9` | lowest channel with an element for this CPU (`$FF` none) | CMD |
+   | `$EB` | MASK | MASK |
+   | `$ED` | PENDING (unmasked) | ACK: 1 clears that latched edge |
+   | `$EF` | DMA, reserved (`$FF`) | reserved |
+
+   STATUS: bit 0 RX_READY, 1 TX_FREE, 2 CLOSED, 3 DELIVERED (sender: the slot
+   is empty), 4 BAR_WAIT, 7 ERR (sticky per CPU, cleared by ABORT).
+   CMD: 1 COMMIT, 2 CLOSE, 3 WAIT (reserved), 4 ABORT, 5 TAKE, 6 ARRIVE.
+
+3. **The object is chosen by SELECT, not by A8–A15**, because OTIR/INIR put
    the falling B on the high address byte.
-4. **COMMIT publishes a whole element.** Bytes written to DATA are staged;
-   the receiver sees nothing until COMMIT. The receiver takes the element by
-   reading all of its bytes. An empty COMMIT is an error for now (see open
-   questions).
-5. **One slot, rendezvous by default.** The hardware keeps one committed
-   element per channel. A rendezvous send is COMMIT then wait for TX_FREE;
-   a depth-1 buffered send is wait for TX_FREE then COMMIT. Nanz send is a
-   rendezvous; the compiler may use the buffered form only where it cannot
-   change observable behaviour, so a program behaves the same on 1 and on 9
-   CPUs.
-6. **Waiting without lost wakeups:** `DI; IN STATUS; test; EI; HALT; JR loop`.
-   INT is a level that holds while a masked event holds; after EI the CPU
-   accepts an interrupt only after the next instruction, so it is taken
-   after HALT. In IM 2 the device supplies the vector (draft: `$F0 + 2·bit`).
-7. **Ownership of shared pages is checked by the MMU** (owner register per
-   page, sending a descriptor transfers it, a foreign write traps to NMI).
-   Local pointers never cross CPUs in the first profile (ADR 0048 gap).
-8. **CPU 0 after reset is a plain Spectrum 128/Scorpion**; Meduza ports and
-   interrupts are invisible until enabled; other CPUs sleep until started.
-   Reading `$FF` from the ID port means no Meduza.
 
-## Consequences
+4. **COMMIT publishes a whole element; TAKE releases it.** Bytes written to
+   DATA are staged; the receiver sees nothing until COMMIT. The receiver
+   reads the bytes and releases the element with CMD TAKE; reading alone
+   does not release it, so a partial read keeps backpressure, a select can
+   look at STATUS without taking, and a receiver interrupted mid-read leaves
+   no half-taken state. A read past the element or a TAKE with no element is
+   an error. `AutoTake` (release on the last byte read) is a per-channel
+   optimisation flag.
+   - A channel may have a fixed **width**: a COMMIT of any other size is an
+     error, the staged bytes are dropped and the receiver sees no event.
+   - **An empty COMMIT is an error.** This does not contradict ADR 0053:
+     "an empty chunk is not EOF" is about a transport read result
+     (progress(0)), not about an element on the wire. EOF is only an explicit
+     CLOSE after the committed elements are drained (receiver: CLOSED
+     without RX_READY); the sender sees DELIVERED without TX_FREE.
 
-- Programs and the compiler can be tested now in a deterministic emulator:
-  the CPU with the fewest T-states runs one instruction, lower id on a tie,
-  and two runs give byte-identical traces. This shows determinism of the
-  model, not absence of races; that needs a sweep of tie-breaks and
-  arbitration delays.
-- The model resolves channel visibility at the T-state of the port cycle,
-  but a CPU ahead by part of an instruction can miss a change by up to one
-  instruction. Bus-cycle accuracy is needed once shared memory arbitration
-  is modelled (MP6).
-- A level INT means a handler must not return with interrupts enabled while
-  the event still holds; the MP0 tests use a bare `RET`.
+5. **One slot, rendezvous by default.** A rendezvous send is COMMIT then wait
+   for TX_FREE (the receiver has TAKEn the element); a depth-1 buffered send
+   is wait for TX_FREE then COMMIT. Same hardware. Nanz send is a rendezvous;
+   the buffered form only where it cannot change observable behaviour, so a
+   program behaves the same on 1 and on 9 CPUs.
+
+6. **Events.** `PENDING = live levels | latched edges`, `INT = PENDING & MASK`:
+   MASK hides, never loses. Levels (RX, TX_FREE, CLOSED over all of a CPU's
+   channels) follow channel state and cannot be ACKed. Edges (bit 4 BARRIER,
+   bit 5 SIGNAL) are latched until a write-one-to-clear ACK; a set and an ACK
+   with the same stamp: the set wins. The latch is a function of time, not
+   of the order in which the emulator steps CPUs. IM 2 vector: `$F0 + 2·b`
+   for the lowest set bit b of INT (bit 0 RX has the highest priority); the
+   RX source channel is read from `$E9`.
+   - **Barrier** with a generation: a fixed member set, one arrival per
+     member per generation (a second arrival, or one by a non-member, is an
+     error); the last arrival completes the generation and latches BARRIER
+     for every member.
+   - **Signal**: a 1–2 byte CPU mask (bit n = CPU n) staged on SELECT `$FF`
+     and sent with COMMIT; latches SIGNAL on each target.
+
+7. **Waiting without lost wakeups:** `DI; check; EI; HALT; JR loop`. After EI
+   the CPU accepts an interrupt only after the next instruction, so it is
+   taken after HALT. For an edge, check the latch (or ACK it first and check
+   the state it reports). **ISR rule (hardware):** ACK or mask the source
+   before EI; then `EI; RETI` is safe. Returning with interrupts off is only
+   the runtime's convention for the ISR of a wait primitive. A premature
+   `EI; RETI` with RX still held re-enters the ISR (tested).
+
+8. **CPU end and HALT.** A CPU ends by writing EXIT to `$E1`. HALT is always
+   a sleep that something may end (INT, NMI, host); when nothing can, the
+   machine reports a deadlock. The deadlock check counts scheduled NMIs.
+
+9. **NMI only from the host/debugger and the MMU ownership trap** (MP6).
+   CPU→CPU notification is IM 2 (signal, channels). The NMI is latched on
+   the edge and taken at the next instruction boundary regardless of DI,
+   before INT; IFF2 keeps IFF1 so RETN restores it. The MMU trap suppresses
+   the forbidden write, latches address/CPU/cause, then raises the NMI; it
+   does not roll back the instruction. A watchdog NMI is not planned now.
+
+10. **Ownership of shared pages is checked by the MMU** (owner register per
+    page, sending a descriptor transfers it). Local pointers never cross CPUs
+    in the first profile (ADR 0048 gap).
+
+11. **CPU 0 after reset is a plain Spectrum 128/Scorpion.** Until CPU 0
+    writes ENABLE (`$A5` to `$E1`), every Meduza port reads `$FF`, writes are
+    ignored, no Meduza event reaches INT, NMI requests are refused (not
+    queued) and the other CPUs sleep until started. A compatibility
+    regression test guards this on every MP.
+
+12. **Core model.** The machine drives each CPU through a thin `Core`
+    interface (`Reset`, `Time`, `Stall`, `State`, `SetINT`, `PulseNMI`,
+    `Step`); the adapter owns interrupt acceptance, the EI delay, HALT and
+    acknowledge timing; devices own PENDING. Up to and including MP6 the core
+    is instruction-stepped (remogatto), with arbiter wait states injected via
+    stalls. **Known limitation:** the order of simultaneous accesses is exact
+    only to one instruction (≤ ~23 T): a read late in a long instruction can
+    miss a change stamped earlier by a CPU that is behind; contention timings
+    are approximate. `TestLateAccessGap` documents it as expected-failing
+    against a cycle-by-cycle reference and becomes the gate for a bus-cycle
+    core if one is needed (MP9, HDL comparison).
+
+13. **Determinism and races.** The scheduler runs the CPU with the fewest
+    T-states, lower id on a tie; ping-pong traces are frozen as golden
+    sha256 (same on i7 and i3). Determinism is not absence of races: a
+    permutation mode replaces the tie rule and adds 0..N T router delays from
+    a seed; tests run K seeds (`MEDUZA_SEEDS`).
+
+## Measurements (emulator, 2026-12-07)
+
+Ping-pong, 16 rounds of 4 bytes, round trip from CPU 0's COMMIT to its read
+of the last reply byte, T-states:
+
+| Release | poll min / avg / max | IM 1 + HALT | IM 2 + HALT |
+|---|---|---|---|
+| TAKE (default) | 553 / 556 / 583 | 638 / 640 / 642 | 652 / 652 / 652 |
+| AutoTake | 523 / 534 / 553 | 622 / 622 / 622 | 632 / 634 / 636 |
+
+TAKE costs 18–22 T per round trip (3–4 %): one `LD A,n; OUT (n),A` on the
+reply path. The estimate before measuring was ~12 T.
+
+## Remote channels (proposal, not for implementation before MP6)
+
+Alice's idea: a network link is one more transport, so processes on
+different machines talk through the same channel ports. Sketch in
+`docs/meduza/NET-CHANNELS-2026-12-07.md`, review in
+`docs/meduza/NET-CHANNELS-answers-i7.md`. In short:
+
+- The remote end of a channel lives in the channel device (FPGA / BL616
+  companion), not in a Z80: the Z80 uses the same SELECT/DATA/STATUS/CMD.
+  A software gateway with the same channel API is a fallback for hardware
+  without the device.
+- Frame = committed element; under it a reliable ordered stream.
+- Rendezvous by end-to-end TAKE (TX_FREE after the remote TAKE). A credit
+  window is a different contract (a bounded buffer whose fate is unknown on
+  failure), so it must be visible in the channel's type, not only in host
+  configuration.
+- Link loss is an explicit per-channel state, distinct from CLOSE; values
+  only (no descriptors or pointers); element width and type hash agreed when
+  the link opens; static wiring by the host first.
+- The peer need not be a Z80 (a Go program speaking the frame format).
+- Determinism in tests: a seeded link model between machines; record/replay
+  for real TCP.
+
+## Plan
+
+MP4 Nanz channel library → MP5 stackless tasks → MP6 shared memory, handles,
+DMA, MMU ownership trap → **MP-NET remote channels** (emulator link between
+two machines, failure states; handling link loss in programs needs MP7
+timers) → MP7 select/timers → MP8 placement → MP9 FPGA.
 
 ## Open questions
 
-- Zero-length elements (ADR 0053 "empty chunk is not EOF"): allow, and how
-  the receiver takes one (CMD, or a LEN port).
-- Edge events (barriers, timers) latched in PENDING and cleared by ACK (MP3).
-- Port conflicts with Scorpion, Next, Kempston; IM 2 vector layout.
+- Port conflicts with Scorpion, Next, Kempston.
+- Per-channel error state (link loss, width errors) next to the per-CPU ERR.
 - Descriptor format (8 bytes draft in the handoff) and its relation to
   ADR 0051 region handles.
+- CPU-side start of other CPUs (today only the host's `Machine.Start`).
 
 ## References
 
-- docs/meduza/HANDOFF.md, docs/meduza/meduza.html
+- `docs/meduza/HANDOFF.md`, `docs/meduza/meduza.html`,
+  `docs/meduza/DECISIONS-2026-12-07.md`, `docs/meduza/NET-CHANNELS-2026-12-07.md`
 - ADR 0048, ADR 0051, ADR 0053
 - `minzc/pkg/meduza` (emulator), `minzc/pkg/nextzx` (EI delay and IM 2
   acknowledge it follows)
