@@ -449,3 +449,51 @@ fun main() -> void {
 		t.Fatalf("commits at %v, first TAKE at %d", commits, takeT)
 	}
 }
+
+// TestNanzDiscard: the receiver expects 2-byte elements, gets a 4-byte one
+// (MD_REJECTED, element kept), drops it with md_discard and receives the
+// next one; md_discard on an empty channel is MD_EMPTY. The sender's
+// rendezvous completes for the dropped element too (it was taken).
+func TestNanzDiscard(t *testing.T) {
+	send := `import meduza.chan { * }
+global a: [u8; 4] = [0x11, 0x22, 0x33, 0x44]
+global b: [u8; 2] = [0x55, 0x66]
+global res: [u8; 2]
+fun main() -> void {
+    res[0] = md_send(0, &a[0], 4)
+    res[1] = md_send(0, &b[0], 2)
+    md_exit()
+}
+`
+	recv := `import meduza.chan { * }
+global buf: [u8; 2]
+global res: [u8; 4]
+fun main() -> void {
+    res[0] = md_recv(0, &buf[0], 2)
+    res[1] = md_discard(0)
+    res[2] = md_recv(0, &buf[0], 2)
+    res[3] = md_discard(0)
+    md_exit()
+}
+`
+	m := New(2)
+	m.Connect(0, 0, 1) // variable width
+	syms := loadNanz(t, m, send, recv)
+	if stop := m.Run(5_000_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	s, r := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+	got := r[syms[1]["res"] : syms[1]["res"]+4]
+	if want := []byte{2, 0, 0, 3}; !bytes.Equal(got, want) { // REJECTED, OK, OK, EMPTY
+		t.Fatalf("receiver results % X, want % X", got, want)
+	}
+	if buf := r[syms[1]["buf"] : syms[1]["buf"]+2]; !bytes.Equal(buf, []byte{0x55, 0x66}) {
+		t.Fatalf("second element % X", buf)
+	}
+	if res := s[syms[0]["res"] : syms[0]["res"]+2]; !bytes.Equal(res, []byte{0, 0}) {
+		t.Fatalf("sender results % X", res)
+	}
+	if ch := m.Channel(0); ch.Commits != 2 || ch.Taken != 2 {
+		t.Fatalf("%d commits, %d taken", ch.Commits, ch.Taken)
+	}
+}

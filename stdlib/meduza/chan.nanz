@@ -216,6 +216,17 @@ fun md_take() -> u8 {
     return MD_OK
 }
 
+// md_discard drops the element waiting on ch without reading it (after
+// md_recv returned MD_REJECTED, say): ABORT rewinds a partial read and
+// clears ERR, TAKE releases the element. MD_EMPTY when there is none.
+fun md_discard(ch: u8) -> u8 {
+    md_select(ch)
+    if (md_in(MD_PORT_STAT) & MD_ST_RX) == 0 { return MD_EMPTY }
+    md_out(MD_PORT_CMD, MD_CMD_ABORT)
+    md_out(MD_PORT_CMD, MD_CMD_TAKE)
+    return MD_OK
+}
+
 fun md_take_into(s: u8, buf: ^u8, len: u8) -> u8 {
     if (s & MD_ST_RX) != 0 {
         md_get_block(buf, len)
