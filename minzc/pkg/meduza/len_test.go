@@ -87,19 +87,22 @@ func TestLenKeepsErr(t *testing.T) {
 	}
 }
 
-// TestLenRejected: LEN with no element is an error and leaves no armed
-// query: the next element's first DATA read is payload.
+// TestLenRejected: LEN with no element is an error that leaves no armed
+// query. ERR is sticky: the read that follows is refused ($FF, nothing
+// consumed); after ABORT the first DATA read is payload, not a length.
 func TestLenRejected(t *testing.T) {
 	m := New(2)
 	m.Connect(0, 0, 1)
 	load(t, m, "  ld b,100\nd:\n  djnz d\n  xor a\n  out (MD_SEL),a\n  ld a,$42\n  out (MD_DATA),a\n  ld a,CMD_COMMIT\n  out (MD_CMD),a\n"+exit,
 		"  xor a\n  out (MD_SEL),a\n"+cmdLen+
-			"w:\n  in a,(MD_STAT)\n  and ST_RX\n  jr z,w\n  in a,(MD_DATA)\n  ld ($9000),a\n  ld a,CMD_TAKE\n  out (MD_CMD),a\n"+exit)
+			"w:\n  in a,(MD_STAT)\n  and ST_RX\n  jr z,w\n  in a,(MD_DATA)\n  ld ($9000),a\n"+
+			"  ld a,CMD_ABORT\n  out (MD_CMD),a\n  in a,(MD_DATA)\n  ld ($9001),a\n  ld a,CMD_TAKE\n  out (MD_CMD),a\n"+exit)
 	if stop := m.Run(100_000); stop != AllDone {
 		t.Fatalf("stopped: %v", stop)
 	}
-	if len(m.Errors) != 1 || !strings.Contains(m.Errors[0], "LEN on channel 0") || m.CPUs[1].RAM[0x9000] != 0x42 {
-		t.Fatalf("byte %02X; errors %v", m.CPUs[1].RAM[0x9000], m.Errors)
+	r := m.CPUs[1].RAM[:]
+	if len(m.Errors) != 1 || !strings.Contains(m.Errors[0], "LEN on channel 0") || r[0x9000] != 0xFF || r[0x9001] != 0x42 || m.Refused != 1 {
+		t.Fatalf("bytes %02X %02X; %d refused; errors %v", r[0x9000], r[0x9001], m.Refused, m.Errors)
 	}
 }
 

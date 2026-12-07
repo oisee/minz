@@ -131,8 +131,9 @@ type Machine struct {
 	// the repeated HALT of a sleeping CPU).
 	TraceInstr bool
 
-	Trace  []Event
-	Errors []string // protocol errors (writing to a full channel, ...)
+	Trace   []Event
+	Refused int      // operations refused on an object with ERR set (fail-stop)
+	Errors  []string // protocol errors (writing to a full channel, ...)
 }
 
 // Options configure a machine.

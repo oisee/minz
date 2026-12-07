@@ -18,8 +18,9 @@ func errorsContaining(m *Machine, s string) int {
 }
 
 // TestOverlongElement: a 257th staged byte is an error, and the COMMIT that
-// follows publishes nothing (a whole element or nothing, ADR 0059 §4). A
-// signal of 3 bytes is dropped the same way.
+// follows publishes nothing (a whole element or nothing, ADR 0059 §4): ERR
+// is sticky and the COMMIT is refused (fail-stop). A signal of 3 bytes is
+// dropped the same way.
 func TestOverlongElement(t *testing.T) {
 	m := New(2)
 	m.Connect(0, 0, 1)
@@ -31,7 +32,7 @@ func TestOverlongElement(t *testing.T) {
   otir
   out (MD_DATA),a   ; the 257th byte: error
   ld a,CMD_COMMIT
-  out (MD_CMD),a    ; must publish nothing
+  out (MD_CMD),a    ; refused: must publish nothing
   in a,(MD_STAT)
   ld ($9000),a
   ld a,SEL_SIG
@@ -55,9 +56,10 @@ func TestOverlongElement(t *testing.T) {
 	if s := m.CPUs[0].RAM[0x9000]; s&StErr == 0 {
 		t.Fatalf("status after the dropped COMMIT %02X, want ERR", s)
 	}
-	if errorsContaining(m, "longer than 256 bytes") != 1 || errorsContaining(m, "COMMIT of an over-long element") != 1 ||
-		errorsContaining(m, "signal element longer than 2 bytes") != 1 || errorsContaining(m, "over-long signal") != 1 {
-		t.Fatalf("errors %q", m.Errors)
+	// each error is reported once; the COMMITs after it are refused, not new errors
+	if errorsContaining(m, "longer than 256 bytes") != 1 || errorsContaining(m, "signal element longer than 2 bytes") != 1 ||
+		len(m.Errors) != 2 || m.Refused != 2 {
+		t.Fatalf("errors %q, %d refused", m.Errors, m.Refused)
 	}
 }
 
@@ -174,13 +176,13 @@ func TestErrPerChannel(t *testing.T) {
   ld a,1
   out (MD_SEL),a
   ld a,$55
-  out (MD_DATA),a   ; a new element: clears channel 1's error
+  out (MD_DATA),a   ; refused: the error is sticky until ABORT
   in a,(MD_STAT)
   ld ($9002),a
   ld a,CMD_TAKE
-  out (MD_CMD),a    ; error again
+  out (MD_CMD),a    ; refused too
   ld a,CMD_ABORT
-  out (MD_CMD),a    ; clears it and drops the staged $55
+  out (MD_CMD),a    ; clears it
   in a,(MD_STAT)
   ld ($9003),a
   ld a,$66
@@ -197,8 +199,8 @@ func TestErrPerChannel(t *testing.T) {
 	}
 	r := m.CPUs[0].RAM[:]
 	const free = StTxFree | StDelivered
-	if r[0x9000] != StErr|free || r[0x9001] != free || r[0x9002] != free || r[0x9003] != free {
-		t.Fatalf("status % X, want %02X %02X %02X %02X", r[0x9000:0x9004], StErr|free, free, free, free)
+	if r[0x9000] != StErr|free || r[0x9001] != free || r[0x9002] != StErr|free || r[0x9003] != free {
+		t.Fatalf("status % X, want %02X %02X %02X %02X", r[0x9000:0x9004], StErr|free, free, StErr|free, free)
 	}
 	if ch := m.Channel(1); len(ch.slot) != 1 || ch.slot[0] != 0x66 {
 		t.Fatalf("channel 1 element % X, want 66", ch.slot)
@@ -206,8 +208,8 @@ func TestErrPerChannel(t *testing.T) {
 	if len(m.CPUs[1].latch[5].sets) != 1 {
 		t.Fatalf("the staged signal was lost")
 	}
-	if errorsContaining(m, "TAKE on channel 1") != 2 || len(m.Errors) != 2 {
-		t.Fatalf("errors %q", m.Errors)
+	if errorsContaining(m, "TAKE on channel 1") != 1 || len(m.Errors) != 1 || m.Refused != 2 {
+		t.Fatalf("errors %q, %d refused", m.Errors, m.Refused)
 	}
 }
 
@@ -368,13 +370,9 @@ func TestReceiverCannotSend(t *testing.T) {
 	if s := m.CPUs[1].RAM[0x9000]; s != StErr {
 		t.Fatalf("receiver status %02X, want ERR only", s)
 	}
-	for _, w := range []string{"DATA write on 00, not a channel this CPU sends on", "COMMIT on channel 0, not its sender", "CLOSE on channel 0, not its sender"} {
-		if errorsContaining(m, w) != 1 {
-			t.Fatalf("errors %q, want %q", m.Errors, w)
-		}
-	}
-	if len(m.Errors) != 3 {
-		t.Fatalf("errors %q", m.Errors)
+	// the first misuse is the error; COMMIT and CLOSE after it are refused
+	if errorsContaining(m, "DATA write on 00, not a channel this CPU sends on") != 1 || len(m.Errors) != 1 || m.Refused != 2 {
+		t.Fatalf("errors %q, %d refused", m.Errors, m.Refused)
 	}
 }
 

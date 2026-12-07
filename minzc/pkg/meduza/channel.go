@@ -35,7 +35,7 @@ const (
 	StBarWait   = 1 << 4 // barrier: this CPU arrived and the generation is not complete
 	StMore      = 1 << 5 // channel, receiver: the element was read in part (at least one byte read, at least one left)
 	StUnread    = 1 << 6 // channel, receiver: the element has bytes not read yet (tells LEN 0 = 256 from LEN 0 = none left)
-	StErr       = 1 << 7 // a protocol error of this CPU on the selected object (see Machine.fail)
+	StErr       = 1 << 7 // a protocol error of this CPU on the selected object, sticky until ABORT (see Machine.fail)
 )
 
 // CMD values.
@@ -159,9 +159,24 @@ func (ch *Channel) take(now int) {
 // starts (a DATA write that starts an element or a signal, an ARRIVE) or
 // until ABORT, so an error left by an earlier operation does not show on
 // later, unrelated ones.
+// fail records a protocol error of CPU c on the selected object. ERR is
+// sticky: only ABORT on that object (or Start) clears it, and until then
+// the object refuses c's operations (refused). Every new error raises the
+// EV_ERR edge on c.
 func (m *Machine) fail(c *CPU, now int, format string, a ...any) {
 	c.err[c.sel] = true
+	m.raise(c, EvErr, now)
 	m.Errors = append(m.Errors, fmt.Sprintf("t=%d cpu%d pc=%04X: ", now, c.ID, c.pc)+fmt.Sprintf(format, a...))
+}
+
+// refused reports, and counts, an operation of c on an object whose ERR is
+// set (fail-stop): it has no effect and logs no new error.
+func (m *Machine) refused(c *CPU) bool {
+	if !c.err[c.sel] {
+		return false
+	}
+	m.Refused++
+	return true
 }
 
 // isPort reports whether address a is a Meduza port: the low byte names it
@@ -212,6 +227,9 @@ func (m *Machine) in(c *CPU, a uint16) byte {
 func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
 	if b := m.barrier(c); b != nil {
 		return b.seenGen(now)
+	}
+	if m.refused(c) {
+		return 0xFF
 	}
 	if ch == nil || !ch.rxReady(c, now) {
 		m.fail(c, now, "DATA read on %02X with no element", c.sel)
@@ -305,10 +323,10 @@ func (m *Machine) out(c *CPU, a uint16, v byte) {
 // is kept as a mark that poisons the staged element, so the COMMIT that
 // follows drops it instead of publishing a truncated element.
 func (m *Machine) writeData(c *CPU, v byte, now int) {
+	if m.refused(c) {
+		return
+	}
 	if c.sel == SelSignal {
-		if len(c.sig) == 0 {
-			c.err[c.sel] = false // a new signal
-		}
 		if len(c.sig) >= 2 {
 			m.fail(c, now, "signal element longer than 2 bytes")
 			if len(c.sig) == 2 {
@@ -320,9 +338,6 @@ func (m *Machine) writeData(c *CPU, v byte, now int) {
 		return
 	}
 	ch := m.channel(c)
-	if int(c.sel) < NumChannels && len(c.tx[c.sel]) == 0 {
-		c.err[c.sel] = false // a new element
-	}
 	if ch == nil || ch.From != c.ID {
 		m.fail(c, now, "DATA write on %02X, not a channel this CPU sends on", c.sel)
 		return
@@ -357,6 +372,9 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		}
 		return
 	case CmdWait:
+		return
+	}
+	if m.refused(c) {
 		return
 	}
 	if b := m.barrier(c); b != nil {
@@ -430,14 +448,11 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 	}
 }
 
-// startRx marks the start of a receive operation on the selected channel:
-// the first DATA read or LEN of an element clears the receiver's ERR; later
-// reads and LENs of the same element keep it, so an over-read is not
-// erased by a diagnostic LEN. Elements are told apart by their commit
-// number.
+// startRx marks the start of a receive operation on the selected channel
+// (the first DATA read or LEN of an element). ERR is sticky, so it does
+// not clear it; the commit number tells elements apart for the LEN query.
 func (m *Machine) startRx(c *CPU, ch *Channel) {
 	if c.rxOp[c.sel] != ch.Commits {
-		c.err[c.sel] = false
 		c.rxOp[c.sel] = ch.Commits
 	}
 }

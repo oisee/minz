@@ -253,11 +253,11 @@ fun main() -> void {
 	}
 }
 
-// TestNanzSendErrors: an error left by an earlier, unrelated operation (a
-// stray TAKE by the sender) must not make md_send fail, and an element that
-// was delivered is never reported as an error. A send the device rejects
-// (wrong width) returns MD_REJECTED and leaves the channel clean, so the
-// next send succeeds.
+// TestNanzSendErrors: an error left by an earlier operation (a stray TAKE
+// by the sender) is sticky: md_send finds it, sends nothing and returns
+// MD_REJECTED until md_clear. An element that was delivered is never
+// reported as an error. A send the device rejects (wrong width) returns
+// MD_REJECTED and cleans up after itself, so the next send succeeds.
 func TestNanzSendErrors(t *testing.T) {
 	sender := `import meduza.chan { * }
 global data: [u8; 4] = [0x11, 0x22, 0x33, 0x44]
@@ -266,6 +266,7 @@ fun main() -> void {
     md_select(0)
     md_out(MD_PORT_CMD, MD_CMD_TAKE)
     res[0] = md_send(0, &data[0], 4)
+    md_clear(0)
     res[1] = md_send(0, &data[0], 4)
     res[2] = md_send(0, &data[0], 2)
     res[3] = md_status(0)
@@ -292,13 +293,13 @@ fun main() -> void {
 	}
 	s, r := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
 	res := s[syms[0]["res"] : syms[0]["res"]+5]
-	if !bytes.Equal(res, []byte{0, 0, 2, StTxFree | StDelivered, 0}) {
-		t.Fatalf("results % X, want 00 00 02 0A 00 (OK, OK, REJECTED, clean status, OK)", res)
+	if !bytes.Equal(res, []byte{2, 0, 2, StTxFree | StDelivered, 0}) {
+		t.Fatalf("results % X, want 02 00 02 0A 00 (REJECTED, OK, REJECTED, clean status, OK)", res)
 	}
-	if n := r[syms[1]["n"]]; n != 12 {
-		t.Fatalf("receiver got %d bytes, want 12", n)
+	if n := r[syms[1]["n"]]; n != 8 {
+		t.Fatalf("receiver got %d bytes, want 8", n)
 	}
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 8; i++ {
 		if g := r[syms[1]["got"]+i]; g != byte(0x11*(i%4+1)) {
 			t.Fatalf("byte %d = %02X", i, g)
 		}
@@ -362,8 +363,9 @@ fun main() -> void {
 	if ch := m.Channel(0); ch.Commits != 2 || ch.Taken != 2 {
 		t.Fatalf("%d commits, %d taken", ch.Commits, ch.Taken)
 	}
-	if errorsContaining(m, "past the element") != 2 || len(m.Errors) != 2 {
-		t.Fatalf("errors %q", m.Errors)
+	// the first read past the element is the error; the next is refused
+	if errorsContaining(m, "past the element") != 1 || len(m.Errors) != 1 || m.Refused != 1 {
+		t.Fatalf("errors %q, %d refused", m.Errors, m.Refused)
 	}
 }
 
