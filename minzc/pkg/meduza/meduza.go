@@ -39,7 +39,8 @@
 // seen before it happens. The converse is approximate: a CPU that is ahead
 // by part of an instruction can miss a change stamped slightly before its
 // own access, by at most one instruction length (<= 23 T; see
-// TestLateAccessGap). Interrupts are taken only at instruction boundaries.
+// TestLateAccessGap), plus Perturb.MaxDelay in permutation mode. Interrupts
+// are taken only at instruction boundaries.
 //
 // Not modelled: memory wait states and contention, CPU 0's Spectrum memory
 // layout and ROM, starting sleeping CPUs by command (only Machine.Start),
@@ -153,8 +154,9 @@ type Options struct {
 
 // Perturb is the permutation mode: ties between CPUs at the same T-state
 // are broken by a generator seeded with Seed instead of by the lower id,
-// and every Meduza port access waits 0..MaxDelay T-states (router
-// arbitration), drawn from the same generator. Runs stay deterministic for
+// and every Meduza port access waits 0..MaxDelay master-clock ticks
+// (router arbitration; T-states with the default clocking), drawn from the
+// same generator. Runs stay deterministic for
 // a seed; different seeds explore different legal interleavings.
 type Perturb struct {
 	Seed     uint64

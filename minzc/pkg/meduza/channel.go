@@ -81,8 +81,16 @@ type Channel struct {
 	Commits, Taken int // elements committed and taken
 }
 
-// Connect makes channel n a link from CPU from to CPU to.
+// Connect makes channel n (0 to NumChannels-1) a link from CPU from to CPU
+// to. It panics on a number or CPU id out of range, or a channel connected
+// twice.
 func (m *Machine) Connect(n, from, to int) *Channel {
+	switch {
+	case n < 0 || n >= NumChannels:
+		panic(fmt.Sprintf("meduza: channel %d out of range 0-%d", n, NumChannels-1))
+	case from < 0 || from >= len(m.CPUs) || to < 0 || to >= len(m.CPUs):
+		panic(fmt.Sprintf("meduza: channel %d from cpu%d to cpu%d: no such CPU", n, from, to))
+	}
 	if m.ch[n] != nil {
 		panic(fmt.Sprintf("meduza: channel %d connected twice", n))
 	}
@@ -161,7 +169,7 @@ func (m *Machine) isPort(a uint16) bool {
 	return p >= 0xE1 && p <= 0xEF && p&1 == 1
 }
 
-// arbitrate is the router's wait in permutation mode.
+// arbitrate is the router's wait in permutation mode, in master-clock ticks.
 func (m *Machine) arbitrate(c *CPU) {
 	if m.rng != nil && m.maxD > 0 {
 		c.Core.Stall(m.rng.intn(m.maxD + 1))
@@ -219,7 +227,9 @@ func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
 	return v
 }
 
-// channel is the channel SELECT names, or nil.
+// channel is the channel SELECT names, or nil. SELECT and STATUS of an
+// unconnected channel are not errors (STATUS reads 0, plus its ERR); DATA
+// and commands on it are.
 func (m *Machine) channel(c *CPU) *Channel {
 	if int(c.sel) < NumChannels {
 		return m.ch[c.sel]
@@ -396,6 +406,7 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		if !ch.closed {
 			ch.closed, ch.closeT = true, now
 		}
+		c.tx[n] = nil // staged bytes could never be published
 	default:
 		m.fail(c, now, "command %d on channel %d", v, n)
 	}

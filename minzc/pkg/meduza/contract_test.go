@@ -408,3 +408,51 @@ func TestLoopback(t *testing.T) {
 		t.Fatalf("loopback % X, want % X; errors %v", got, want, m.Errors)
 	}
 }
+
+// TestArgumentValidation: Connect and Barrier refuse ids outside the
+// machine and numbers outside their range (a panic, like a channel
+// connected twice), instead of wrapping silently.
+func TestArgumentValidation(t *testing.T) {
+	for name, f := range map[string]func(m *Machine){
+		"channel number":       func(m *Machine) { m.Connect(NumChannels, 0, 1) },
+		"negative channel":     func(m *Machine) { m.Connect(-1, 0, 1) },
+		"sender id":            func(m *Machine) { m.Connect(0, 2, 1) },
+		"receiver id":          func(m *Machine) { m.Connect(0, 0, -1) },
+		"barrier number":       func(m *Machine) { m.Barrier(NumBarriers, 0, 1) },
+		"barrier member":       func(m *Machine) { m.Barrier(0, 0, 2) },
+		"member above 15":      func(m *Machine) { m.Barrier(0, 0, 16) },
+		"barrier without CPUs": func(m *Machine) { m.Barrier(0) },
+		"negative barrier":     func(m *Machine) { m.Barrier(-1, 0) },
+		"negative member":      func(m *Machine) { m.Barrier(0, -1) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: accepted", name)
+				}
+			}()
+			f(New(2))
+		}()
+	}
+}
+
+// TestCloseDropsStaged: CLOSE drops the sender's staged, uncommitted bytes
+// (they could never be published).
+func TestCloseDropsStaged(t *testing.T) {
+	m := New(2)
+	m.Connect(0, 0, 1)
+	load(t, m, `
+  xor a
+  out (MD_SEL),a
+  ld a,$11
+  out (MD_DATA),a
+  ld a,CMD_CLOSE
+  out (MD_CMD),a
+`+exit, exit)
+	if stop := m.Run(10_000); stop != AllDone {
+		t.Fatalf("stopped: %v", stop)
+	}
+	if len(m.CPUs[0].tx[0]) != 0 || len(m.Errors) != 0 {
+		t.Fatalf("staged after CLOSE: % X; errors %v", m.CPUs[0].tx[0], m.Errors)
+	}
+}

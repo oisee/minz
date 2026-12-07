@@ -128,10 +128,21 @@ type Barrier struct {
 	Completed int
 }
 
-// Barrier sets up barrier k with the given member CPUs.
+// Barrier sets up barrier k (0 to NumBarriers-1) with the given member
+// CPUs. It panics on a number out of range, no members, or a member that is
+// not a CPU of the machine (ids above 15 do not fit the member set).
 func (m *Machine) Barrier(k int, members ...int) *Barrier {
+	if k < 0 || k >= NumBarriers {
+		panic(fmt.Sprintf("meduza: barrier %d out of range 0-%d", k, NumBarriers-1))
+	}
+	if len(members) == 0 {
+		panic(fmt.Sprintf("meduza: barrier %d without members", k))
+	}
 	b := &Barrier{}
 	for _, n := range members {
+		if n < 0 || n >= len(m.CPUs) || n > 15 {
+			panic(fmt.Sprintf("meduza: barrier %d: member cpu%d is not a CPU of the machine (0-%d, at most 15)", k, n, len(m.CPUs)-1))
+		}
 		b.members |= 1 << n
 	}
 	m.bar[k] = b

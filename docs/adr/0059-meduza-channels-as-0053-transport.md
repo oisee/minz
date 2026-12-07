@@ -87,7 +87,10 @@ of borrowed pointers open.
    - Only the sender stages (DATA write), COMMITs and CLOSEs; only the
      receiver reads and TAKEs; anything else, and a COMMIT after CLOSE, is
      an error with no effect on the channel. Both ends may be on one CPU
-     (a loopback).
+     (a loopback). CLOSE drops the sender's staged, uncommitted bytes.
+     SELECT and STATUS of an unconnected channel are not errors (STATUS
+     reads 0); DATA and commands on it are. The emulator refuses (panics
+     on) channel numbers, CPU ids and barrier members out of range.
    - **An empty COMMIT is an error.** This does not contradict ADR 0053:
      "an empty chunk is not EOF" is about a transport read result
      (progress(0)), not about an element on the wire. EOF is only an explicit
@@ -101,8 +104,9 @@ of borrowed pointers open.
    program behaves the same on 1 and on 9 CPUs.
 
 6. **Events.** `PENDING = live levels | latched edges`, `INT = PENDING & MASK`:
-   MASK hides, never loses. Levels (RX, TX_FREE, CLOSED over all of a CPU's
-   channels) follow channel state and cannot be ACKed. Edges (bit 4 BARRIER,
+   MASK hides, never loses. Levels follow channel state and cannot be ACKed: RX
+   and CLOSED over the channels to the CPU, TX_FREE over the channels from
+   it (a sender does not get a CLOSED level for its own CLOSE). Edges (bit 4 BARRIER,
    bit 5 SIGNAL) are latched until a write-one-to-clear ACK; a set and an ACK
    with the same stamp: the set wins. The latch is a function of time, not
    of the order in which the emulator steps CPUs. IM 2 vector: `$F0 + 2·b`
@@ -165,7 +169,8 @@ of borrowed pointers open.
     acknowledge timing; devices own PENDING. Up to and including MP6 the core
     is instruction-stepped (remogatto), with arbiter wait states injected via
     stalls. **Known limitation:** the order of simultaneous accesses is exact
-    only to one instruction (≤ ~23 T): a read late in a long instruction can
+    only to one instruction (≤ ~23 T with the default options; in
+    permutation mode plus the router delay `MaxDelay`): a read late in a long instruction can
     miss a change stamped earlier by a CPU that is behind; contention timings
     are approximate. `TestLateAccessGap` documents it as expected-failing
     against a cycle-by-cycle reference and becomes the gate for a bus-cycle
@@ -181,8 +186,9 @@ of borrowed pointers open.
 14. **Determinism and races.** The scheduler runs the CPU with the fewest
     T-states, lower id on a tie; ping-pong traces are frozen as golden
     sha256 (same on two linux/amd64 machines). Determinism is not absence of races: a
-    permutation mode replaces the tie rule and adds 0..N T router delays from
-    a seed; tests run K seeds (`MEDUZA_SEEDS`).
+    permutation mode replaces the tie rule and adds 0..N router delays from
+    a seed (master-clock ticks, i.e. T-states with the default clocking);
+    tests run K seeds (`MEDUZA_SEEDS`).
 
 ## Measurements (emulator, 2026-12-07)
 

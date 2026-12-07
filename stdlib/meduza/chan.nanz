@@ -4,10 +4,16 @@
 // OTIR/INIR: this assumes the default decode that ignores A15-A8. Every
 // call selects its channel first, so the library keeps no SELECT state.
 //
+// Block transfers (OTIR/INIR) put the falling B on A15-A8; that is why
+// they need the default decode.
+//
 // Waiting: by default the library polls STATUS. After md_sleep_init() it
 // sleeps instead: DI; IN STATUS; test; EI; HALT, with the event MASK set to
 // what it waits for and an IM 1 handler that is a bare RET (interrupts stay
 // off after the wake; the loop re-checks). The two are interchangeable.
+// md_sleep_init overwrites the byte at $0038 (RET) and returns with
+// interrupts disabled; every sleeping wait sets MASK and resets it to 0
+// afterwards (a MASK set by the program is not kept).
 //
 // Results: MD_OK (done: for a send, the element was delivered), MD_EOF (the
 // sender closed and every element was taken), MD_REJECTED (nothing was

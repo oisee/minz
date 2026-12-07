@@ -12,7 +12,7 @@ const (
 	OpOut   = 'O' // port write: Port, Val
 	OpInt   = 'A' // interrupt accepted: Val = event bits on the INT line
 	OpNMI   = 'N' // NMI accepted
-	OpDone  = 'H' // HALT with interrupts disabled: the CPU stops
+	OpDone  = 'H' // the CPU wrote CtlExit and has ended
 	OpInstr = 'X' // instruction start (Machine.TraceInstr): Val = opcode byte
 )
 
