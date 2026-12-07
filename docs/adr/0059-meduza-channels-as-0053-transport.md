@@ -206,13 +206,15 @@ reply path. The estimate before measuring was ~12 T.
 **MP4 library** (`stdlib/meduza/chan.nanz`: `md_send` rendezvous, `md_post`
 depth-1, `md_recv`, `md_try_recv`, `md_close`, `md_exit`, `md_sleep_init`;
 ports through `OUT (C),r`/`IN r,(C)` with B = 0, blocks with OTIR/INIR). The
-same ping-pong written in Nanz with it: round trip min 1401 / avg 1457 / max
-1501 T polling, 1919 / 1919 / 1919 T sleeping in HALT, i.e. 2.5–2.9× the
-hand-written assembly (call overhead and a status read per poll; not yet
-optimised). (Before the error contract below: 1355 / 1411 / 1455 and
-1857 / 1859 / 1861 T. The first wait of a call no longer adds ERR to the
-bits it waits for, about −6 T; a receive reads STATUS once more before
-TAKE to detect a length mismatch, about +65 T per round trip.)
+same ping-pong written in Nanz with it: round trip min 1290 / avg 1325 / max
+1361 T polling, 1843 / 1843 / 1843 T sleeping in HALT, roughly 2–3× the
+hand-written assembly (call overhead and a status read per poll). History:
+1355 / 1411 / 1455 and 1857 / 1859 / 1861 T before the error contract
+below; 1401 / 1457 / 1501 and 1919 T with it (the first wait of a call no
+longer adds ERR to the bits it waits for, about −6 T; a receive reads
+STATUS once more before TAKE to detect a length mismatch, about +65 T per
+round trip); the present figures since the compiler reuses the zero flag
+of a byte AND/OR/XOR/ADD/SUB for a following test against zero.
 
 Library results and errors: `MD_OK` (a send: the element was delivered),
 `MD_EOF`, `MD_REJECTED` (= the former `MD_ERR`, same value 2: nothing was
