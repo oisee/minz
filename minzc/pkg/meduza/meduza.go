@@ -31,6 +31,9 @@
 // A CPU ends by writing CtlExit to the control port. HALT always waits for
 // something that can wake it; when nothing can, Run reports Deadlock.
 //
+// Times are master-clock ticks (Core.Time); with the default clocking a
+// tick is a Z80 T-state.
+//
 // Timing granularity: the core runs whole instructions. A port access knows
 // its T-state inside the instruction, and a reader sees a change only when
 // the change's stamp is not later than the reader's own time, so nothing is
@@ -117,8 +120,10 @@ type Machine struct {
 	bar  [NumBarriers]*Barrier
 
 	enabled bool // Meduza ports and events visible (false only in compat mode before the key)
-	rng     *rng // permutation mode, nil when off
-	maxD    int
+
+	portHighMask, portHigh byte
+	rng                    *rng // permutation mode, nil when off
+	maxD                   int
 
 	// TraceInstr adds an 'X' event for every executed instruction (not for
 	// the repeated HALT of a sleeping CPU).
@@ -137,6 +142,10 @@ type Options struct {
 	Compat bool
 	// Perturb, when not nil, turns on the permutation mode.
 	Perturb *Perturb
+	// PortHighMask and PortHigh decode the high address byte of Meduza
+	// ports: a port answers when (A15-A8 xor PortHigh) & PortHighMask == 0.
+	// The default 0 ignores the high byte (needed for OTIR/INIR blocks).
+	PortHighMask, PortHigh byte
 }
 
 // Perturb is the permutation mode: ties between CPUs at the same T-state
@@ -155,7 +164,7 @@ func New(n int) *Machine { return NewWith(n, Options{}) }
 
 // NewWith is New with options.
 func NewWith(n int, opt Options) *Machine {
-	m := &Machine{enabled: !opt.Compat}
+	m := &Machine{enabled: !opt.Compat, portHighMask: opt.PortHighMask, portHigh: opt.PortHigh}
 	if p := opt.Perturb; p != nil {
 		m.rng, m.maxD = &rng{p.Seed}, p.MaxDelay
 	}

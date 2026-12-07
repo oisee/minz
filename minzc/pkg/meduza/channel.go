@@ -2,10 +2,12 @@ package meduza
 
 import "fmt"
 
-// Port map (draft, ADR 0059). Only the low address byte is decoded and every
-// port is odd: the Spectrum ULA answers any even port. The high byte is
-// ignored, so OTIR/INIR (which put the falling B on A8-A15) keep the whole
-// block on the object chosen by SELECT.
+// Port map (draft, ADR 0059). Every port is odd: the Spectrum ULA answers
+// any even port. By default only the low address byte is decoded and the
+// high byte is ignored, so OTIR/INIR (which put the falling B on A8-A15)
+// keep the whole block on the object chosen by SELECT. The high-byte
+// decoding is a property of the CPU kind (Options.PortHighMask), not of the
+// channel contract: an eZ80 keeps $0000-$00FF for its own peripherals.
 const (
 	PortID     = 0xE1 // read: CPU ID ($FF: no Meduza, or not enabled yet)
 	PortCtl    = 0xE1 // write: CtlExit, CtlEnable
@@ -139,7 +141,15 @@ func (m *Machine) fail(c *CPU, now int, format string, a ...any) {
 	m.Errors = append(m.Errors, fmt.Sprintf("t=%d cpu%d pc=%04X: ", now, c.ID, c.pc)+fmt.Sprintf(format, a...))
 }
 
-func isPort(p byte) bool { return p >= 0xE1 && p <= 0xEF && p&1 == 1 }
+// isPort reports whether address a is a Meduza port: the low byte names it
+// and the high byte matches portHigh under portHighMask.
+func (m *Machine) isPort(a uint16) bool {
+	p := byte(a)
+	if (byte(a>>8)^m.portHigh)&m.portHighMask != 0 {
+		return false
+	}
+	return p >= 0xE1 && p <= 0xEF && p&1 == 1
+}
 
 // arbitrate is the router's wait in permutation mode.
 func (m *Machine) arbitrate(c *CPU) {
@@ -150,7 +160,7 @@ func (m *Machine) arbitrate(c *CPU) {
 
 func (m *Machine) in(c *CPU, a uint16) byte {
 	p := byte(a)
-	if !isPort(p) || !m.enabled {
+	if !m.isPort(a) || !m.enabled {
 		return 0xFF
 	}
 	m.arbitrate(c)
@@ -229,7 +239,7 @@ func (m *Machine) rxSource(c *CPU, now int) byte {
 
 func (m *Machine) out(c *CPU, a uint16, v byte) {
 	p := byte(a)
-	if !isPort(p) {
+	if !m.isPort(a) {
 		return
 	}
 	if !m.enabled {

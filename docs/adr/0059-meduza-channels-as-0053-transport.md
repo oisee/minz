@@ -24,9 +24,14 @@ of borrowed pointers open.
    know whether its peer is a call, a generator, a memory channel, another
    CPU or (later) another machine.
 
-2. **Odd ports, low byte decoded, high byte ignored.** The Spectrum ULA
-   answers every even port. Scorpion/Next/Kempston conflicts are not checked
-   yet.
+2. **Odd ports; the low byte names the port.** The Spectrum ULA answers
+   every even port. Scorpion/Next/Kempston conflicts are not checked yet.
+   **High-byte decoding is configurable** (emulator: `PortHighMask`,
+   `PortHigh`) and belongs to the CPU kind, not to the channel contract: the
+   Z80 default ignores the high byte (needed for OTIR/INIR blocks, see 3);
+   an eZ80 keeps `$0000–$00FF` for its own peripherals (not checked). Under
+   a full decode `OUT (n),A` puts A on A8–A15, so programs must use
+   `OUT (C),r` with a fixed B.
 
    | Port | Read | Write |
    |---|---|---|
@@ -114,7 +119,10 @@ of borrowed pointers open.
 
 12. **Core model.** The machine drives each CPU through a thin `Core`
     interface (`Reset`, `Time`, `Stall`, `State`, `SetINT`, `PulseNMI`,
-    `Step`); the adapter owns interrupt acceptance, the EI delay, HALT and
+    `Step`). `Time` is in ticks of the machine's master clock, a unit shared
+    by every kind of core (a Z80 counts T-states, an eZ80 bus cycles; each
+    converts); with a Z80 at the master clock a tick is a T-state. The
+    adapter owns interrupt acceptance, the EI delay, HALT and
     acknowledge timing; devices own PENDING. Up to and including MP6 the core
     is instruction-stepped (remogatto), with arbiter wait states injected via
     stalls. **Known limitation:** the order of simultaneous accesses is exact
@@ -124,7 +132,14 @@ of borrowed pointers open.
     against a cycle-by-cycle reference and becomes the gate for a bus-cycle
     core if one is needed (MP9, HDL comparison).
 
-13. **Determinism and races.** The scheduler runs the CPU with the fewest
+13. **The channel contract does not depend on the processor.** An element is
+    bytes of a fixed width, little endian, with a type hash agreed when the
+    channel (or link) opens; no native pointers or structs. Address widths
+    are not fixed at 16 bits in descriptors or APIs (the 8-byte descriptor:
+    region, bank, offset, length, flags, is kept). A Z80, an eZ80 node or a
+    program on a PC can be either end.
+
+14. **Determinism and races.** The scheduler runs the CPU with the fewest
     T-states, lower id on a tie; ping-pong traces are frozen as golden
     sha256 (same on i7 and i3). Determinism is not absence of races: a
     permutation mode replaces the tie rule and adds 0..N T router delays from
@@ -171,10 +186,19 @@ different machines talk through the same channel ports. Sketch in
 MP4 Nanz channel library → MP5 stackless tasks → MP6 shared memory, handles,
 DMA, MMU ownership trap → **MP-NET remote channels** (emulator link between
 two machines, failure states; handling link loss in programs needs MP7
-timers) → MP7 select/timers → MP8 placement → MP9 FPGA.
+timers) → **Z80 ↔ eZ80 ping-pong** through a link in the emulator
+(`pkg/ez80emu` as an optional service node on a channel, round trip in ns;
+not a bus master, no eZ80 MMU or DMA assumed) → MP7 select/timers → MP8
+placement → MP9 FPGA (when the board arrives: synthesise 1 and 9 T80
+cores, measure LUT, BSRAM, fmax). See `docs/meduza/EZ80-FINDINGS-2026-12-07.md`.
 
 ## Open questions
 
+- **Block RAM budget.** GW5AST-138 has 340 BSRAM blocks (~765 KB, to check
+  against the datasheet). CPU 0 with 128 KB plus 8 × 64 KB is 640 KB before
+  ROM, FIFOs and buffers; with 9 cores about 4 blocks would remain (astra's
+  count). Options: 32 KB per worker CPU, external memory for CPU 0, fewer
+  cores by default. Logic is not the limit (9 cores ≈ 18 % LUT, estimate).
 - Port conflicts with Scorpion, Next, Kempston.
 - Per-channel error state (link loss, width errors) next to the per-CPU ERR.
 - Descriptor format (8 bytes draft in the handoff) and its relation to
@@ -184,7 +208,8 @@ timers) → MP7 select/timers → MP8 placement → MP9 FPGA.
 ## References
 
 - `docs/meduza/HANDOFF.md`, `docs/meduza/meduza.html`,
-  `docs/meduza/DECISIONS-2026-12-07.md`, `docs/meduza/NET-CHANNELS-2026-12-07.md`
+  `docs/meduza/DECISIONS-2026-12-07.md`, `docs/meduza/NET-CHANNELS-2026-12-07.md`,
+  `docs/meduza/EZ80-FINDINGS-2026-12-07.md`
 - ADR 0048, ADR 0051, ADR 0053
 - `minzc/pkg/meduza` (emulator), `minzc/pkg/nextzx` (EI delay and IM 2
   acknowledge it follows)

@@ -18,10 +18,12 @@ type Core interface {
 	// Reset puts the core in the Z80 reset state with PC = entry. Time is
 	// not changed.
 	Reset(entry uint16)
-	// Time is the core's T-state count. During a Bus call it is the T-state
-	// of that access.
+	// Time is the core's clock in ticks of the machine's master clock, a
+	// unit shared by every kind of core (a Z80 counts T-states, an eZ80 bus
+	// cycles; each converts). During a Bus call it is the time of that
+	// access. With a Z80 clocked at the master clock, 1 tick = 1 T-state.
 	Time() int
-	// Stall adds t T-states of wait (arbitration, start-up skew).
+	// Stall adds t ticks of wait (arbitration, start-up skew).
 	Stall(t int)
 	State() CoreState
 	// SetINT sets the maskable interrupt input: a level, and the vector the
@@ -71,6 +73,9 @@ type CoreOptions struct {
 	// NoEIDelay is fault injection for tests: interrupts are accepted right
 	// after EI, as a model without the EI delay would do.
 	NoEIDelay bool
+	// TicksPerT is the number of master-clock ticks per Z80 T-state
+	// (0 means 1: the CPU runs at the master clock).
+	TicksPerT int
 }
 
 // remogattoCore adapts github.com/remogatto/z80, which executes whole
@@ -83,11 +88,13 @@ type remogattoCore struct {
 	intLvl  bool
 	intVec  byte
 	nmi     bool // latched NMI edge
+	k       int  // ticks per T-state
+	extra   int  // stalled ticks (Time = Tstates*k + extra)
 }
 
 // NewRemogattoCore returns a core on bus after reset with PC = 0.
 func NewRemogattoCore(bus Bus, opt CoreOptions) Core {
-	r := &remogattoCore{bus: bus, opt: opt}
+	r := &remogattoCore{bus: bus, opt: opt, k: max(opt.TicksPerT, 1)}
 	r.z = z80.NewZ80(&rmem{r}, &rports{r})
 	r.z.Reset()
 	return r
@@ -101,8 +108,8 @@ func (r *remogattoCore) Reset(entry uint16) {
 	r.afterEI, r.nmi = false, false
 }
 
-func (r *remogattoCore) Time() int   { return r.z.Tstates }
-func (r *remogattoCore) Stall(t int) { r.z.Tstates += t }
+func (r *remogattoCore) Time() int   { return r.z.Tstates*r.k + r.extra }
+func (r *remogattoCore) Stall(t int) { r.extra += t }
 func (r *remogattoCore) PulseNMI()   { r.nmi = true }
 func (r *remogattoCore) SetINT(level bool, vector byte) {
 	r.intLvl, r.intVec = level, vector

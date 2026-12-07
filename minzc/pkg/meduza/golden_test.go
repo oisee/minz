@@ -144,3 +144,42 @@ func preload(t *testing.T, c *CPU, code []byte) {
 		r.z.Tstates = t0
 	}
 }
+
+// TestTicks: with 4 master-clock ticks per T-state every time scales by 4
+// and nothing else changes (the core's time unit is the machine's, not Z80
+// T-states).
+func TestTicks(t *testing.T) {
+	a := pingPong(t, im1, byTake, Options{})
+	b := pingPong(t, im1, byTake, Options{Core: CoreOptions{TicksPerT: 4}})
+	if len(a.Trace) != len(b.Trace) {
+		t.Fatalf("%d vs %d events", len(a.Trace), len(b.Trace))
+	}
+	for i := range a.Trace {
+		e := a.Trace[i]
+		e.T *= 4
+		if e != b.Trace[i] {
+			t.Fatalf("event %d: %v, scaled %v", i, b.Trace[i], e)
+		}
+	}
+}
+
+// TestPortHighDecode: by default the high byte is ignored; with a full
+// decode (mask $FF, high $00) OUT (C) with B != 0 misses the port.
+func TestPortHighDecode(t *testing.T) {
+	// OUT (n),A puts A on A8-A15, so under a full decode the exit goes
+	// through OUT (C),A with B = 0.
+	prog := "  ld bc,$12E1\n  in a,(c)\n  ld ($9000),a\n  ld bc,$00E1\n  in a,(c)\n  ld ($9001),a\n  ld a,CTL_EXIT\n  out (c),a\n"
+	for _, tc := range []struct {
+		mask       byte
+		want0, wnt byte
+	}{{0, 0, 0}, {0xFF, 0xFF, 0}} {
+		m := NewWith(1, Options{PortHighMask: tc.mask})
+		load(t, m, prog)
+		if stop := m.Run(10_000); stop != AllDone {
+			t.Fatalf("mask %02X: %v", tc.mask, stop)
+		}
+		if r := m.CPUs[0].RAM; r[0x9000] != tc.want0 || r[0x9001] != tc.wnt {
+			t.Fatalf("mask %02X: ID read %02X with B=$12, %02X with B=0", tc.mask, r[0x9000], r[0x9001])
+		}
+	}
+}
