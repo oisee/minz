@@ -1,0 +1,58 @@
+// Meduza binding of the ADR 0053 stream contract: one channel in, one out
+// (ADR 0059). Composed by concatenation like the cpm and trd transports of
+// research/autosiril-native/transports; the
+// composing program defines input_chunk, chunk_capacity, input_padding and
+// input_padding_quantum, and sets md_input_channel / md_output_channel.
+//
+// Frame = one committed element: [count:u8][count bytes], count 0-255, on a
+// channel of variable width. A count of 0 is progress(0), not EOF (an empty
+// COMMIT would be an error, the count byte avoids it). EOF is the sender's
+// CLOSE after every element was taken. Sends are rendezvous. Errors follow
+// the library contract (chan.nanz): an error left by an earlier operation
+// is ignored and cleared by the device; a rejected write is ABORTed.
+import meduza.chan { * }
+
+global md_input_channel: u8 = 0
+global md_output_channel: u8 = 1
+
+fun open_input()->u8 {
+    chunk_capacity = 255
+    input_padding = 0
+    input_padding_quantum = 0
+    return 0
+}
+fun create_output()->u8 { return 0 }
+fun read_chunk()->u32 {
+    md_select(md_input_channel)
+    let s:u8 = md_wait(MD_ST_RX | MD_ST_CLOSED)
+    if (s & MD_ST_RX) != 0 {
+        let count:u8 = md_in(MD_PORT_DATA)
+        if count != 0 { md_get_block(&input_chunk[0], count) }
+        if md_take() != MD_OK { return u32(131072) }
+        return u32(count)
+    }
+    if (s & MD_ST_CLOSED) != 0 { return u32(65536) }
+    return u32(131072)
+}
+fun write_chunk(count:u16)->u32 {
+    if count > 255 { return u32(131072) }
+    md_select(md_output_channel)
+    var s:u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
+    if (s & MD_ST_TX) == 0 {
+        md_reject()
+        return u32(131072)
+    }
+    md_out(MD_PORT_DATA, u8(count))
+    if count != 0 { md_put_block(&input_chunk[0], u8(count)) }
+    md_out(MD_PORT_CMD, MD_CMD_COMMIT)
+    s = md_wait(MD_ST_TX | MD_ST_CLOSED | MD_ST_ERR)
+    if (s & MD_ST_ERR) != 0 {
+        md_reject()
+        return u32(131072)
+    }
+    return u32(count)
+}
+fun finish(direction:u8)->u8 {
+    if direction == 1 { md_close(md_output_channel) }
+    return 0
+}
