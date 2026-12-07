@@ -3,6 +3,7 @@ package meduza
 import (
 	"bytes"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/minz/minzc/pkg/nanz"
@@ -244,5 +245,60 @@ fun main() -> void {
 	}
 	if ch := m.Channel(1); ch.Commits != 3 || ch.Taken != 3 || !ch.closed {
 		t.Fatalf("channel: %d commits, %d taken, closed %v", ch.Commits, ch.Taken, ch.closed)
+	}
+}
+
+// TestNanzSendErrors: an error left by an earlier, unrelated operation (a
+// stray TAKE by the sender) must not make md_send fail, and an element that
+// was delivered is never reported as an error. A send the device rejects
+// (wrong width) returns MD_REJECTED and leaves the channel clean, so the
+// next send succeeds.
+func TestNanzSendErrors(t *testing.T) {
+	sender := `import meduza.chan { * }
+global data: [u8; 4] = [0x11, 0x22, 0x33, 0x44]
+global res: [u8; 8]
+fun main() -> void {
+    md_select(0)
+    md_out(MD_PORT_CMD, MD_CMD_TAKE)
+    res[0] = md_send(0, &data[0], 4)
+    res[1] = md_send(0, &data[0], 4)
+    res[2] = md_send(0, &data[0], 2)
+    res[3] = md_status(0)
+    res[4] = md_send(0, &data[0], 4)
+    md_close(0)
+    md_exit()
+}
+`
+	receiver := `import meduza.chan { * }
+global got: [u8; 16]
+global n: [u8; 1]
+fun main() -> void {
+    var k: u8 = 0
+    while md_recv(0, &got[k], 4) == MD_OK { k = k + 4 }
+    n[0] = k
+    md_exit()
+}
+`
+	m := New(2)
+	m.Connect(0, 0, 1).Width = 4
+	syms := loadNanz(t, m, sender, receiver)
+	if stop := m.Run(5_000_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	s, r := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+	res := s[syms[0]["res"] : syms[0]["res"]+5]
+	if !bytes.Equal(res, []byte{0, 0, 2, StTxFree | StDelivered, 0}) {
+		t.Fatalf("results % X, want 00 00 02 0A 00 (OK, OK, REJECTED, clean status, OK)", res)
+	}
+	if n := r[syms[1]["n"]]; n != 12 {
+		t.Fatalf("receiver got %d bytes, want 12", n)
+	}
+	for i := 0; i < 12; i++ {
+		if g := r[syms[1]["got"]+i]; g != byte(0x11*(i%4+1)) {
+			t.Fatalf("byte %d = %02X", i, g)
+		}
+	}
+	if len(m.Errors) != 2 || !strings.Contains(m.Errors[0], "TAKE on channel 0") || !strings.Contains(m.Errors[1], "of width 4") {
+		t.Fatalf("errors %q", m.Errors)
 	}
 }

@@ -146,3 +146,66 @@ func TestRestartResetsDeviceState(t *testing.T) {
 		t.Fatalf("%d NMIs after restart; errors %v", countOps(m, 1, OpNMI), m.Errors)
 	}
 }
+
+// TestErrPerChannel: ERR belongs to the selected object. An error on
+// channel 1 does not show on channel 0; the first DATA write of a new
+// element clears it; ABORT clears it and drops only the selected object's
+// staged bytes (a staged signal survives an ABORT on a channel).
+func TestErrPerChannel(t *testing.T) {
+	m := New(2)
+	m.Connect(0, 0, 1)
+	m.Connect(1, 0, 1)
+	load(t, m, `
+  ld a,1
+  out (MD_SEL),a
+  ld a,CMD_TAKE
+  out (MD_CMD),a    ; error on channel 1
+  in a,(MD_STAT)
+  ld ($9000),a
+  xor a
+  out (MD_SEL),a
+  in a,(MD_STAT)
+  ld ($9001),a      ; channel 0 has no error
+  ld a,SEL_SIG
+  out (MD_SEL),a
+  ld a,2
+  out (MD_DATA),a   ; staged signal for CPU 1
+  ld a,1
+  out (MD_SEL),a
+  ld a,$55
+  out (MD_DATA),a   ; a new element: clears channel 1's error
+  in a,(MD_STAT)
+  ld ($9002),a
+  ld a,CMD_TAKE
+  out (MD_CMD),a    ; error again
+  ld a,CMD_ABORT
+  out (MD_CMD),a    ; clears it and drops the staged $55
+  in a,(MD_STAT)
+  ld ($9003),a
+  ld a,$66
+  out (MD_DATA),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+  ld a,SEL_SIG
+  out (MD_SEL),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a    ; the signal staged before the ABORT
+`+exit, exit)
+	if stop := m.Run(10_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	r := m.CPUs[0].RAM[:]
+	const free = StTxFree | StDelivered
+	if r[0x9000] != StErr|free || r[0x9001] != free || r[0x9002] != free || r[0x9003] != free {
+		t.Fatalf("status % X, want %02X %02X %02X %02X", r[0x9000:0x9004], StErr|free, free, free, free)
+	}
+	if ch := m.Channel(1); len(ch.slot) != 1 || ch.slot[0] != 0x66 {
+		t.Fatalf("channel 1 element % X, want 66", ch.slot)
+	}
+	if len(m.CPUs[1].latch[5].sets) != 1 {
+		t.Fatalf("the staged signal was lost")
+	}
+	if errorsContaining(m, "TAKE on channel 1") != 2 || len(m.Errors) != 2 {
+		t.Fatalf("errors %q", m.Errors)
+	}
+}

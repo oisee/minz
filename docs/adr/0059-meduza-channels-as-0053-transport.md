@@ -45,8 +45,18 @@ of borrowed pointers open.
    | `$EF` | DMA, reserved (`$FF`) | reserved |
 
    STATUS: bit 0 RX_READY, 1 TX_FREE, 2 CLOSED, 3 DELIVERED (sender: the slot
-   is empty), 4 BAR_WAIT, 7 ERR (sticky per CPU, cleared by ABORT).
-   CMD: 1 COMMIT, 2 CLOSE, 3 WAIT (reserved), 4 ABORT, 5 TAKE, 6 ARRIVE.
+   is empty), 4 BAR_WAIT, 7 ERR.
+   CMD: 1 COMMIT, 2 CLOSE, 3 WAIT (reserved), 4 ABORT (drop the selected
+   object's staged bytes, clear its ERR), 5 TAKE, 6 ARRIVE.
+
+   **ERR is per object**: a CPU's protocol error is kept for the object
+   SELECT named when it happened (a channel, a barrier, the signal) and
+   STATUS reports the error of the selected object only. It is cleared
+   when the next operation on that object starts (the first DATA write of
+   an element or a signal, the first DATA read of an element, an ARRIVE) or
+   by ABORT, so an error left by an earlier operation never shows on later,
+   unrelated ones. COMMIT, TAKE and CLOSE end an operation and do not clear
+   it. Both ends of a channel on one CPU share its ERR.
 
 3. **The object is chosen by SELECT, not by A8–A15**, because OTIR/INIR put
    the falling B on the high address byte.
@@ -176,10 +186,22 @@ reply path. The estimate before measuring was ~12 T.
 **MP4 library** (`stdlib/meduza/chan.nanz`: `md_send` rendezvous, `md_post`
 depth-1, `md_recv`, `md_try_recv`, `md_close`, `md_exit`, `md_sleep_init`;
 ports through `OUT (C),r`/`IN r,(C)` with B = 0, blocks with OTIR/INIR). The
-same ping-pong written in Nanz with it: round trip min 1355 / avg 1411 / max
-1455 T polling, 1857 / 1859 / 1861 T sleeping in HALT, i.e. 2.5–2.9× the
+same ping-pong written in Nanz with it: round trip min 1301 / avg 1388 / max
+1401 T polling, 1851 / 1852 / 1855 T sleeping in HALT, i.e. 2.4–2.8× the
 hand-written assembly (call overhead and a status read per poll; not yet
-optimised). The ADR 0053 binding is `research/autosiril-native/transports/
+optimised). (Before the per-object ERR contract below: 1355 / 1411 / 1455
+and 1857 / 1859 / 1861 T; the first wait of a call no longer adds ERR to
+the bits it waits for.)
+
+Library results and errors: `MD_OK` (a send: the element was delivered),
+`MD_EOF`, `MD_REJECTED` (= the former `MD_ERR`, same value 2: nothing was
+sent or taken, safe to retry after fixing the cause), `MD_EMPTY`,
+`MD_UNKNOWN` (4, reserved for remote or reset peers: outcome unknown, must
+not be retried, at-most-once; cannot occur with local channels). A call
+reports only errors raised by its own steps: its first wait ignores ERR,
+which the device clears when the call's first DATA access starts the
+element; ERR is tested after the call's own COMMIT. A call that returns
+`MD_REJECTED` issues ABORT itself, so the next one starts clean. The ADR 0053 binding is `research/autosiril-native/transports/
 meduza.nanz` (frame `[count][bytes]`, count 0 = progress(0), EOF = CLOSE);
 tested with chunks of 5, 0 and 200 bytes.
 
@@ -230,7 +252,8 @@ contract stay: the last one is needed for remote peers on a PC.
   estimate). Options: 32 KB per worker CPU, external memory for CPU 0, fewer
   cores by default. Logic is not the limit (9 cores ≈ 18 % LUT, estimate).
 - Port conflicts with Scorpion, Next, Kempston.
-- Per-channel error state (link loss, width errors) next to the per-CPU ERR.
+- Link loss as a per-channel state (ERR is per object since 2026-12-07;
+  link loss is not a protocol error of the CPU and needs its own bit).
 - Descriptor format (8 bytes draft in the handoff) and its relation to
   ADR 0051 region handles.
 - CPU-side start of other CPUs (today only the host's `Machine.Start`).

@@ -169,6 +169,7 @@ func (b *Barrier) seenGen(now int) byte {
 func (m *Machine) arrive(c *CPU, b *Barrier, now int) {
 	bit := uint16(1) << c.ID
 	k := c.sel - SelBarrier
+	c.err[c.sel] = false // a new operation on the barrier
 	switch {
 	case b.members&bit == 0:
 		m.fail(c, now, "arrival at barrier %d by a non-member", k)

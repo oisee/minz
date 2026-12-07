@@ -9,9 +9,22 @@
 // what it waits for and an IM 1 handler that is a bare RET (interrupts stay
 // off after the wake; the loop re-checks). The two are interchangeable.
 //
-// Results of md_send / md_recv: MD_OK, MD_EOF (the sender closed and every
-// element was taken), MD_ERR (protocol error or closed while sending),
-// MD_EMPTY (try_ variants only: nothing to do now).
+// Results: MD_OK (done: for a send, the element was delivered), MD_EOF (the
+// sender closed and every element was taken), MD_REJECTED (nothing was
+// sent or taken: wrong width, closed, a length outside 1-255, a protocol
+// error; safe to retry after fixing the cause), MD_EMPTY (try_ variants
+// only: nothing to do now), MD_UNKNOWN (reserved: the peer was lost and
+// the outcome is unknown; must not be retried, at-most-once; it cannot
+// occur with local channels and is meant for remote or reset peers).
+// MD_ERR is the old name of MD_REJECTED and has the same value.
+//
+// Errors: the device keeps ERR per channel (per selected object) and clears
+// it when an operation on the channel starts: the first DATA write of an
+// element, the first DATA read of one. A call reports only errors raised
+// by its own steps: its first wait ignores ERR (an error left by an
+// earlier operation; the call's first DATA access clears it), and ERR is
+// tested only after the call's own COMMIT or reads. A call that returns
+// MD_REJECTED issues ABORT itself, so the next call starts clean.
 
 const MD_PORT_ID: u8 = 0xE1
 const MD_PORT_SEL: u8 = 0xE3
@@ -35,8 +48,10 @@ const MD_CTL_EXIT: u8 = 1
 
 const MD_OK: u8 = 0
 const MD_EOF: u8 = 1
+const MD_REJECTED: u8 = 2
 const MD_ERR: u8 = 2
 const MD_EMPTY: u8 = 3
+const MD_UNKNOWN: u8 = 4
 
 global md_sleeping: u8 = 0
 
@@ -107,33 +122,45 @@ fun md_sleep_init() -> void {
  md_sleeping = 1
 }
 
-// md_wait waits on the selected channel until STATUS has one of bits, or
-// the error bit; returns STATUS.
+// md_wait waits on the selected channel until STATUS has one of bits;
+// returns STATUS. Pass MD_ST_ERR in bits only after a step of the caller's
+// own (COMMIT) that can raise it: ERR is not an event, and an error left
+// by an earlier operation must not end the first wait of a new one. When
+// sleeping, the MASK is set to the event bits of the wait and reset to 0
+// after it.
 fun md_wait(bits: u8) -> u8 {
-    let want: u8 = bits | MD_ST_ERR
     if md_sleeping != 0 {
         // the event bits 0-2 are the STATUS bits RX, TX_FREE, CLOSED
         md_out(MD_PORT_MASK, bits & 0x07)
-        md_halt_until(want)
+        md_halt_until(bits)
         md_out(MD_PORT_MASK, 0)
     }
     var s: u8 = md_in(MD_PORT_STAT)
-    while (s & want) == 0 {
+    while (s & bits) == 0 {
         s = md_in(MD_PORT_STAT)
     }
     return s
 }
 
+// md_reject drops what the operation staged on the selected channel and
+// clears its error; returns MD_REJECTED.
+fun md_reject() -> u8 {
+    md_out(MD_PORT_CMD, MD_CMD_ABORT)
+    return MD_REJECTED
+}
+
 // md_send is a rendezvous send of len bytes (1-255) on channel ch: it
-// returns when the receiver has taken the element.
+// returns MD_OK when the receiver has taken the element. The error bit is
+// tested after COMMIT only, so an element that was committed is never
+// reported as rejected.
 fun md_send(ch: u8, buf: ^u8, len: u8) -> u8 {
     md_select(ch)
     var s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
-    if (s & MD_ST_TX) == 0 { return MD_ERR }
+    if (s & MD_ST_TX) == 0 { return md_reject() }
     md_put_block(buf, len)
     md_out(MD_PORT_CMD, MD_CMD_COMMIT)
-    s = md_wait(MD_ST_TX | MD_ST_CLOSED)
-    if (s & MD_ST_ERR) != 0 { return MD_ERR }
+    s = md_wait(MD_ST_TX | MD_ST_CLOSED | MD_ST_ERR)
+    if (s & MD_ST_ERR) != 0 { return md_reject() }
     return MD_OK
 }
 
@@ -141,11 +168,11 @@ fun md_send(ch: u8, buf: ^u8, len: u8) -> u8 {
 // committed; the next send on ch waits for the receiver to take it.
 fun md_post(ch: u8, buf: ^u8, len: u8) -> u8 {
     md_select(ch)
-    let s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
-    if (s & MD_ST_TX) == 0 { return MD_ERR }
+    var s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
+    if (s & MD_ST_TX) == 0 { return md_reject() }
     md_put_block(buf, len)
     md_out(MD_PORT_CMD, MD_CMD_COMMIT)
-    if (md_in(MD_PORT_STAT) & MD_ST_ERR) != 0 { return MD_ERR }
+    if (md_in(MD_PORT_STAT) & MD_ST_ERR) != 0 { return md_reject() }
     return MD_OK
 }
 
@@ -153,7 +180,7 @@ fun md_post(ch: u8, buf: ^u8, len: u8) -> u8 {
 // buf and takes it; MD_EOF once the sender closed and nothing is left.
 fun md_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
     md_select(ch)
-    let s: u8 = md_wait(MD_ST_RX | MD_ST_CLOSED)
+    var s: u8 = md_wait(MD_ST_RX | MD_ST_CLOSED)
     return md_take_into(s, buf, len)
 }
 
@@ -161,7 +188,7 @@ fun md_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
 fun md_try_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
     md_select(ch)
     let s: u8 = md_in(MD_PORT_STAT)
-    if (s & (MD_ST_RX | MD_ST_CLOSED | MD_ST_ERR)) == 0 { return MD_EMPTY }
+    if (s & (MD_ST_RX | MD_ST_CLOSED)) == 0 { return MD_EMPTY }
     return md_take_into(s, buf, len)
 }
 
@@ -172,10 +199,12 @@ fun md_take_into(s: u8, buf: ^u8, len: u8) -> u8 {
         return MD_OK
     }
     if (s & MD_ST_CLOSED) != 0 { return MD_EOF }
-    return MD_ERR
+    return MD_REJECTED
 }
 
-// md_close ends the stream on ch (sender side).
+// md_close ends the stream on ch (sender side). It reports nothing: a CLOSE
+// by a CPU that is not the sender leaves ERR on the channel, which the next
+// call on it clears.
 fun md_close(ch: u8) -> void {
     md_select(ch)
     md_out(MD_PORT_CMD, MD_CMD_CLOSE)

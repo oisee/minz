@@ -6,7 +6,9 @@
 // Frame = one committed element: [count:u8][count bytes], count 0-255, on a
 // channel of variable width. A count of 0 is progress(0), not EOF (an empty
 // COMMIT would be an error, the count byte avoids it). EOF is the sender's
-// CLOSE after every element was taken. Sends are rendezvous.
+// CLOSE after every element was taken. Sends are rendezvous. Errors follow
+// the library contract (chan.nanz): an error left by an earlier operation
+// is ignored and cleared by the device; a rejected write is ABORTed.
 import meduza.chan { * }
 
 global md_input_channel: u8 = 0
@@ -35,12 +37,18 @@ fun write_chunk(count:u16)->u32 {
     if count > 255 { return u32(131072) }
     md_select(md_output_channel)
     var s:u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
-    if (s & MD_ST_TX) == 0 { return u32(131072) }
+    if (s & MD_ST_TX) == 0 {
+        md_reject()
+        return u32(131072)
+    }
     md_out(MD_PORT_DATA, u8(count))
     if count != 0 { md_put_block(&input_chunk[0], u8(count)) }
     md_out(MD_PORT_CMD, MD_CMD_COMMIT)
-    s = md_wait(MD_ST_TX | MD_ST_CLOSED)
-    if (s & MD_ST_ERR) != 0 { return u32(131072) }
+    s = md_wait(MD_ST_TX | MD_ST_CLOSED | MD_ST_ERR)
+    if (s & MD_ST_ERR) != 0 {
+        md_reject()
+        return u32(131072)
+    }
     return u32(count)
 }
 fun finish(direction:u8)->u8 {

@@ -33,7 +33,7 @@ const (
 	StClosed    = 1 << 2 // channel: the sender closed it
 	StDelivered = 1 << 3 // channel, sender: the slot is empty (the last element was taken)
 	StBarWait   = 1 << 4 // barrier: this CPU arrived and the generation is not complete
-	StErr       = 1 << 7 // sticky protocol error of this CPU (cleared by CMD ABORT)
+	StErr       = 1 << 7 // a protocol error of this CPU on the selected object (see Machine.fail)
 )
 
 // CMD values.
@@ -41,7 +41,7 @@ const (
 	CmdCommit = 1 // channel, sender: publish the staged bytes as one element; signal: send
 	CmdClose  = 2 // channel, sender: no more elements
 	CmdWait   = 3 // reserved; no effect
-	CmdAbort  = 4 // drop the staged bytes and clear the error bit
+	CmdAbort  = 4 // drop the selected object's staged bytes and clear its error bit
 	CmdTake   = 5 // channel, receiver: release the element in the slot
 	CmdArrive = 6 // barrier: arrive in the current generation
 )
@@ -136,8 +136,14 @@ func (ch *Channel) take(now int) {
 	ch.Taken++
 }
 
+// fail records a protocol error of c on the selected object: every device
+// operation acts on the object SELECT names, so ERR is per object (and per
+// CPU), not global. It stays set until the next operation on that object
+// starts (a DATA write that starts an element or a signal, an ARRIVE) or
+// until ABORT, so an error left by an earlier operation does not show on
+// later, unrelated ones.
 func (m *Machine) fail(c *CPU, now int, format string, a ...any) {
-	c.err = true
+	c.err[c.sel] = true
 	m.Errors = append(m.Errors, fmt.Sprintf("t=%d cpu%d pc=%04X: ", now, c.ID, c.pc)+fmt.Sprintf(format, a...))
 }
 
@@ -194,6 +200,9 @@ func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
 		m.fail(c, now, "DATA read on %02X with no element", c.sel)
 		return 0xFF
 	}
+	if ch.rd == 0 {
+		c.err[c.sel] = false // the first read of an element starts an operation
+	}
 	if ch.rd == len(ch.slot) {
 		m.fail(c, now, "DATA read past the element on channel %d", c.sel)
 		return 0xFF
@@ -216,7 +225,7 @@ func (m *Machine) channel(c *CPU) *Channel {
 
 func (m *Machine) status(c *CPU, now int) byte {
 	var s byte
-	if c.err {
+	if c.err[c.sel] {
 		s |= StErr
 	}
 	if ch := m.channel(c); ch != nil {
@@ -276,6 +285,9 @@ func (m *Machine) out(c *CPU, a uint16, v byte) {
 // follows drops it instead of publishing a truncated element.
 func (m *Machine) writeData(c *CPU, v byte, now int) {
 	if c.sel == SelSignal {
+		if len(c.sig) == 0 {
+			c.err[c.sel] = false // a new signal
+		}
 		if len(c.sig) >= 2 {
 			m.fail(c, now, "signal element longer than 2 bytes")
 			if len(c.sig) == 2 {
@@ -287,6 +299,9 @@ func (m *Machine) writeData(c *CPU, v byte, now int) {
 		return
 	}
 	ch := m.channel(c)
+	if int(c.sel) < NumChannels && len(c.tx[c.sel]) == 0 {
+		c.err[c.sel] = false // a new element
+	}
 	if ch == nil || ch.From != c.ID {
 		m.fail(c, now, "DATA write on %02X, not a channel this CPU sends on", c.sel)
 		return
@@ -307,8 +322,10 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		if int(c.sel) < NumChannels {
 			c.tx[c.sel] = nil
 		}
-		c.sig = nil
-		c.err = false
+		if c.sel == SelSignal {
+			c.sig = nil
+		}
+		c.err[c.sel] = false
 		return
 	case CmdWait:
 		return

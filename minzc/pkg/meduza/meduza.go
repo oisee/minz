@@ -66,7 +66,7 @@ type CPU struct {
 	src     byte     // event bits presented on INT for this step
 	sel     byte     // SELECT register
 	mask    byte     // event mask (port $EB)
-	err     bool     // sticky protocol error (STATUS bit 7)
+	err     [256]bool // protocol error per object, indexed by SELECT (STATUS bit 7)
 	tx      [][]byte // staged, uncommitted element per channel this CPU sends on
 	sig     []byte   // staged signal mask (events.go)
 	latch   [8]latch // edge events (events.go)
@@ -199,7 +199,7 @@ func (m *Machine) Start(n int, entry uint16) {
 	c := m.CPUs[n]
 	c.Core.Reset(entry)
 	c.started, c.exited = true, false
-	c.nmiAt, c.src, c.sel, c.mask, c.err = nil, 0, 0, 0, false
+	c.nmiAt, c.src, c.sel, c.mask, c.err = nil, 0, 0, 0, [256]bool{}
 	c.tx, c.sig, c.latch = make([][]byte, NumChannels), nil, [8]latch{}
 	t := -1
 	for _, o := range m.CPUs {
