@@ -87,3 +87,62 @@ func TestBarrierCompletionStamp(t *testing.T) {
 		}
 	}
 }
+
+// TestRestartResetsDeviceState: Machine.Start is a reset of the CPU and of
+// its state in the device. A first run leaves MASK, SELECT, an error, a
+// staged byte, a latched signal and a scheduled NMI behind; the second run
+// must see none of them.
+func TestRestartResetsDeviceState(t *testing.T) {
+	m := New(2)
+	m.Connect(0, 1, 0)
+	load(t, m, exit, `
+  ld a,$FF
+  out (MD_MASK),a
+  xor a
+  out (MD_SEL),a
+  ld a,$77
+  out (MD_DATA),a   ; staged, never committed
+  ld a,CMD_TAKE
+  out (MD_CMD),a    ; error on its own channel: ERR
+  ld a,$22
+  out (MD_SEL),a
+`+exit)
+	c := m.CPUs[1]
+	if err := m.NMIAt(1, 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if stop := m.Run(10_000); stop != AllDone {
+		t.Fatalf("first run: %v; errors %v", stop, m.Errors)
+	}
+	m.raise(c, EvSignal, c.Time())
+	c.Load(0x8100, assemble(t, `
+  in a,(MD_MASK)
+  ld ($9000),a
+  in a,(MD_SEL)
+  ld ($9001),a
+  in a,(MD_PEND)
+  ld ($9002),a
+  in a,(MD_STAT)
+  ld ($9003),a      ; channel 0 (SELECT reads 0 after the reset)
+  ld a,$11
+  out (MD_DATA),a
+  ld a,CMD_COMMIT
+  out (MD_CMD),a
+`+exit))
+	m.Errors = nil
+	m.Start(1, 0x8100)
+	if stop := m.Run(2_000_000); stop != AllDone {
+		t.Fatalf("second run: %v; errors %v", stop, m.Errors)
+	}
+	r := c.RAM[:]
+	if r[0x9000] != 0 || r[0x9001] != 0 || r[0x9002] != EvTxFree || r[0x9003] != StTxFree|StDelivered {
+		t.Fatalf("after restart: MASK %02X, SELECT %02X, PENDING %02X, STATUS %02X; want 00 00 %02X %02X",
+			r[0x9000], r[0x9001], r[0x9002], r[0x9003], EvTxFree, StTxFree|StDelivered)
+	}
+	if ch := m.Channel(0); len(ch.slot) != 1 || ch.slot[0] != 0x11 {
+		t.Fatalf("committed element % X, want 11 (the old staged byte must be gone)", ch.slot)
+	}
+	if countOps(m, 1, OpNMI) != 0 || len(m.Errors) != 0 {
+		t.Fatalf("%d NMIs after restart; errors %v", countOps(m, 1, OpNMI), m.Errors)
+	}
+}

@@ -104,6 +104,10 @@ of borrowed pointers open.
 8. **CPU end and HALT.** A CPU ends by writing EXIT to `$E1`. HALT is always
    a sleep that something may end (INT, NMI, host); when nothing can, the
    machine reports a deadlock. The deadlock check counts scheduled NMIs.
+   Starting (or restarting) a CPU resets it and its state in the device:
+   SELECT, MASK, errors, staged bytes, latched edges (also those raised
+   while it slept) and scheduled NMIs. Channel and barrier state (slots,
+   CLOSE, arrivals) is shared and stays; live levels show it at once.
 
 9. **NMI only from the host/debugger and the MMU ownership trap** (MP6).
    CPU→CPU notification is IM 2 (signal, channels). The NMI is latched on

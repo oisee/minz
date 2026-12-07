@@ -191,11 +191,16 @@ func NewWith(n int, opt Options) *Machine {
 func (m *Machine) Enabled() bool { return m.enabled }
 
 // Start starts (or restarts) CPU n at entry, at the machine's current time:
-// the earliest time of the other running CPUs, or its own if later.
+// the earliest time of the other running CPUs, or its own if later. It is a
+// reset of the CPU and of its state in the device: SELECT, MASK, errors,
+// staged bytes, latched edges and scheduled NMIs are cleared. Channel and
+// barrier state is not the CPU's and stays.
 func (m *Machine) Start(n int, entry uint16) {
 	c := m.CPUs[n]
 	c.Core.Reset(entry)
 	c.started, c.exited = true, false
+	c.nmiAt, c.src, c.sel, c.mask, c.err = nil, 0, 0, 0, false
+	c.tx, c.sig, c.latch = make([][]byte, NumChannels), nil, [8]latch{}
 	t := -1
 	for _, o := range m.CPUs {
 		if o != c && o.Running() && (t < 0 || o.Time() < t) {
