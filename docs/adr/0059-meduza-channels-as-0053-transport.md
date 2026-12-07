@@ -123,7 +123,7 @@ of borrowed pointers open.
     by every kind of core (a Z80 counts T-states, an eZ80 bus cycles; each
     converts); with a Z80 at the master clock a tick is a T-state. The
     core also reports its instruction set, `ISA()`: **Z80 or Z80N per CPU,
-    nothing wider** (Alice, 2026-12-07, relayed; ADR 0056 describes the
+    nothing wider** (decided 2026-12-07; ADR 0056 describes the
     Z80/Z80N/eZ80 targets, Meduza uses only the first two). CPU 0 in
     compatibility mode is always a plain Z80 (the compat test checks that a
     Z80N opcode runs as the Z80's 8 T no-op); whether it may switch to Z80N
@@ -147,7 +147,7 @@ of borrowed pointers open.
 
 14. **Determinism and races.** The scheduler runs the CPU with the fewest
     T-states, lower id on a tie; ping-pong traces are frozen as golden
-    sha256 (same on i7 and i3). Determinism is not absence of races: a
+    sha256 (same on two linux/amd64 machines). Determinism is not absence of races: a
     permutation mode replaces the tie rule and adds 0..N T router delays from
     a seed; tests run K seeds (`MEDUZA_SEEDS`).
 
@@ -206,7 +206,7 @@ two machines, failure states; handling link loss in programs needs MP7
 timers) → MP7 select/timers → MP8 placement → MP9 FPGA (when the board
 arrives: synthesise 1 and 9 T80 cores, measure LUT, BSRAM, fmax).
 
-Meduza stays on the Z80 (Alice, 2026-12-07, relayed by the Mac session):
+Meduza stays on the Z80 (decided 2026-12-07):
 no eZ80 variant, no eZ80F91 purchase. The **Z80 ↔ eZ80 link ping-pong** step
 (`pkg/ez80emu` as a service node on a channel) is optional and deferred.
 From the eZ80 study the block RAM budget, the
@@ -217,8 +217,8 @@ contract stay: the last one is needed for remote peers on a PC.
 
 - **Block RAM budget.** GW5AST-138 has 340 BSRAM blocks (~765 KB, to check
   against the datasheet). CPU 0 with 128 KB plus 8 × 64 KB is 640 KB before
-  ROM, FIFOs and buffers; with 9 cores about 4 blocks would remain (astra's
-  count). Options: 32 KB per worker CPU, external memory for CPU 0, fewer
+  ROM, FIFOs and buffers; with 9 cores about 4 blocks would remain (an
+  estimate). Options: 32 KB per worker CPU, external memory for CPU 0, fewer
   cores by default. Logic is not the limit (9 cores ≈ 18 % LUT, estimate).
 - Port conflicts with Scorpion, Next, Kempston.
 - Per-channel error state (link loss, width errors) next to the per-CPU ERR.
