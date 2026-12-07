@@ -44,12 +44,14 @@ const MD_ST_TX: u8 = 0x02
 const MD_ST_CLOSED: u8 = 0x04
 const MD_ST_DELIVERED: u8 = 0x08
 const MD_ST_MORE: u8 = 0x20
+const MD_ST_UNREAD: u8 = 0x40
 const MD_ST_ERR: u8 = 0x80
 
 const MD_CMD_COMMIT: u8 = 1
 const MD_CMD_CLOSE: u8 = 2
 const MD_CMD_ABORT: u8 = 4
 const MD_CMD_TAKE: u8 = 5
+const MD_CMD_LEN: u8 = 7
 
 const MD_CTL_EXIT: u8 = 1
 
@@ -119,11 +121,41 @@ fun md_status(ch: u8) -> u8 {
 
 // md_sleep_init installs the IM 1 handler (RET at $0038) and makes every
 // later wait sleep in HALT instead of polling.
+//
+// The IM 1 handler returns with interrupts off, and if it interrupted the
+// program right before a HALT it returns past that HALT. On its own the
+// wait sequence never takes an interrupt between EI and HALT (the EI
+// delay), but an NMI there whose handler ends with RETN re-enables
+// interrupts before the HALT: the pending INT is taken, and a plain RET
+// would return into the HALT with interrupts off for good. Skipping the
+// HALT sends the wait loop back to its STATUS check instead.
+//   EX (SP),HL / PUSH AF / LD A,(HL) / CP 0x76 / JR NZ,+1 / INC HL /
+//   POP AF / EX (SP),HL / RET
 fun md_sleep_init() -> void {
- asm z80 (clob A, F) {
+ asm z80 (clob A, F, HL) {
   DI
-  LD A, 0xC9
-  LD (0x0038), A
+  LD HL, 0x0038
+  LD (HL), 0xE3
+  INC HL
+  LD (HL), 0xF5
+  INC HL
+  LD (HL), 0x7E
+  INC HL
+  LD (HL), 0xFE
+  INC HL
+  LD (HL), 0x76
+  INC HL
+  LD (HL), 0x20
+  INC HL
+  LD (HL), 0x01
+  INC HL
+  LD (HL), 0x23
+  INC HL
+  LD (HL), 0xF1
+  INC HL
+  LD (HL), 0xE3
+  INC HL
+  LD (HL), 0xC9
   IM 1
  }
  md_sleeping = 1
@@ -161,6 +193,7 @@ fun md_reject() -> u8 {
 // tested after COMMIT only, so an element that was committed is never
 // reported as rejected.
 fun md_send(ch: u8, buf: ^u8, len: u8) -> u8 {
+    if len == 0 { return MD_REJECTED }
     md_select(ch)
     var s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
     if (s & MD_ST_TX) == 0 { return md_reject() }
@@ -174,6 +207,7 @@ fun md_send(ch: u8, buf: ^u8, len: u8) -> u8 {
 // md_post is the depth-1 buffered send: it returns once the element is
 // committed; the next send on ch waits for the receiver to take it.
 fun md_post(ch: u8, buf: ^u8, len: u8) -> u8 {
+    if len == 0 { return MD_REJECTED }
     md_select(ch)
     var s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
     if (s & MD_ST_TX) == 0 { return md_reject() }
@@ -193,6 +227,7 @@ fun md_post(ch: u8, buf: ^u8, len: u8) -> u8 {
 // MORE status bit (bytes left after a partial read). The library needs
 // TAKE: on an AutoTake channel its TAKE would be an error.
 fun md_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
+    if len == 0 { return MD_REJECTED }
     md_select(ch)
     var s: u8 = md_wait(MD_ST_RX | MD_ST_CLOSED)
     return md_take_into(s, buf, len)
@@ -200,6 +235,7 @@ fun md_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
 
 // md_try_recv is md_recv without waiting: MD_EMPTY when nothing is there.
 fun md_try_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
+    if len == 0 { return MD_REJECTED }
     md_select(ch)
     let s: u8 = md_in(MD_PORT_STAT)
     if (s & (MD_ST_RX | MD_ST_CLOSED)) == 0 { return MD_EMPTY }
@@ -209,21 +245,48 @@ fun md_try_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
 // md_take releases the element on the selected channel after its bytes
 // were read: MD_OK if exactly all of them were read; otherwise (a read past
 // the end, or bytes left) MD_REJECTED, the read is rewound with ABORT and
-// the element stays.
+// the element stays. With no element there is nothing to take: MD_EMPTY
+// (MD_EOF once closed), and no TAKE is issued.
 fun md_take() -> u8 {
-    if (md_in(MD_PORT_STAT) & (MD_ST_ERR | MD_ST_MORE)) != 0 { return md_reject() }
+    let s: u8 = md_in(MD_PORT_STAT)
+    if (s & MD_ST_RX) == 0 { return md_none(s) }
+    if (s & (MD_ST_ERR | MD_ST_MORE)) != 0 { return md_reject() }
+    // RX was just seen and only this CPU can take the element, so TAKE
+    // cannot fail here (exclusive use of the channel end is assumed).
     md_out(MD_PORT_CMD, MD_CMD_TAKE)
     return MD_OK
 }
 
+// md_none is the result when the selected channel has no element.
+fun md_none(s: u8) -> u8 {
+    if (s & MD_ST_CLOSED) != 0 { return MD_EOF }
+    return MD_EMPTY
+}
+
+// md_len is the number of unread bytes of the element waiting on ch
+// (1-256), or 0 when there is none or it was read to the end. It does not
+// wait and does not consume a byte.
+fun md_len(ch: u8) -> u16 {
+    md_select(ch)
+    if (md_in(MD_PORT_STAT) & MD_ST_UNREAD) == 0 { return 0 }
+    md_out(MD_PORT_CMD, MD_CMD_LEN)
+    let n: u8 = md_in(MD_PORT_DATA)
+    if n == 0 { return 256 }
+    return u16(n)
+}
+
 // md_discard drops the element waiting on ch without reading it (after
 // md_recv returned MD_REJECTED, say): ABORT rewinds a partial read and
-// clears ERR, TAKE releases the element. MD_EMPTY when there is none.
+// clears ERR, TAKE releases the element. With no element: MD_EMPTY, or
+// MD_EOF once the sender closed; no TAKE is issued. On a channel whose two
+// ends are this CPU, ABORT also drops bytes staged for sending.
 fun md_discard(ch: u8) -> u8 {
     md_select(ch)
-    if (md_in(MD_PORT_STAT) & MD_ST_RX) == 0 { return MD_EMPTY }
     md_out(MD_PORT_CMD, MD_CMD_ABORT)
+    let s: u8 = md_in(MD_PORT_STAT)
+    if (s & MD_ST_RX) == 0 { return md_none(s) }
     md_out(MD_PORT_CMD, MD_CMD_TAKE)
+    if (md_in(MD_PORT_STAT) & MD_ST_ERR) != 0 { return MD_REJECTED }
     return MD_OK
 }
 

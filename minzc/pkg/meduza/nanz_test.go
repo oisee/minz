@@ -497,3 +497,143 @@ fun main() -> void {
 		t.Fatalf("%d commits, %d taken", ch.Commits, ch.Taken)
 	}
 }
+
+// TestNanzZeroLenTakeLen: a length of 0 is refused before any port access
+// (the block helpers would read 0 as 256); md_take with no element issues
+// no TAKE; md_len reports 5, 256 and 0.
+func TestNanzZeroLenTakeLen(t *testing.T) {
+	send := `import meduza.chan { * }
+global big: [u8; 256]
+global small: [u8; 5] = [1, 2, 3, 4, 5]
+global res: [u8; 3]
+fun main() -> void {
+    res[0] = md_post(0, &small[0], 0)
+    res[1] = md_send(0, &small[0], 5)
+    big[0] = 0xAB
+    res[2] = md_send(0, &big[0], 0)
+    md_put_block(&big[0], 0)
+    md_out(MD_PORT_CMD, MD_CMD_COMMIT)
+    md_exit()
+}
+`
+	recv := `import meduza.chan { * }
+global buf: [u8; 8]
+global res: [u8; 8]
+global lens: [u16; 3]
+fun main() -> void {
+    md_select(1)
+    res[0] = md_take()
+    res[1] = md_recv(0, &buf[0], 0)
+    while (md_status(0) & MD_ST_RX) == 0 { }
+    lens[0] = md_len(0)
+    res[2] = md_recv(0, &buf[0], 5)
+    while (md_status(0) & MD_ST_RX) == 0 { }
+    lens[1] = md_len(0)
+    res[3] = md_discard(0)
+    lens[2] = md_len(0)
+    md_exit()
+}
+`
+	m := New(2)
+	m.Connect(0, 0, 1)
+	m.Connect(1, 0, 1)
+	syms := loadNanz(t, m, send, recv)
+	if stop := m.Run(5_000_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	if len(m.Errors) != 0 {
+		t.Fatalf("errors %v (md_take on an empty channel must not TAKE)", m.Errors)
+	}
+	s, r := m.CPUs[0].RAM[:], m.CPUs[1].RAM[:]
+	if got := s[syms[0]["res"] : syms[0]["res"]+3]; !bytes.Equal(got, []byte{2, 0, 2}) { // REJECTED, OK, REJECTED
+		t.Fatalf("sender results % X", got)
+	}
+	if got := r[syms[1]["res"] : syms[1]["res"]+4]; !bytes.Equal(got, []byte{3, 2, 0, 0}) { // EMPTY, REJECTED, OK, OK
+		t.Fatalf("receiver results % X", got)
+	}
+	l := syms[1]["lens"]
+	lens := []int{int(r[l]) | int(r[l+1])<<8, int(r[l+2]) | int(r[l+3])<<8, int(r[l+4]) | int(r[l+5])<<8}
+	if lens[0] != 5 || lens[1] != 256 || lens[2] != 0 {
+		t.Fatalf("md_len %v, want [5 256 0]", lens)
+	}
+	if ch := m.Channel(0); ch.Commits != 2 || ch.Taken != 2 {
+		t.Fatalf("%d commits, %d taken (a zero length must commit nothing)", ch.Commits, ch.Taken)
+	}
+}
+
+// TestNanzSleepNMIWindow: the receiver sleeps in md_recv (md_sleep_init)
+// and an NMI whose handler is RETN lands right after the wait's EI, before
+// its HALT, while the sender's COMMIT sweeps across the IN..EI window. With
+// a bare RET as the IM 1 handler, the INT accepted after RETN returns into
+// the HALT with interrupts off and the receiver sleeps for good; the
+// library's handler skips that HALT. No sweep point may deadlock.
+func TestNanzSleepNMIWindow(t *testing.T) {
+	send := `import meduza.chan { * }
+global b: [u8; 1] = [0x5A]
+fun main() -> void {
+    md_post(0, &b[0], 1)
+    md_exit()
+}
+`
+	recv := `import meduza.chan { * }
+global buf: [u8; 1]
+global res: [u8; 1]
+fun main() -> void {
+    md_sleep_init()
+    res[0] = md_recv(0, &buf[0], 1)
+    md_exit()
+}
+`
+	setup := func(senderDelay int) (*Machine, []map[string]int) {
+		m := New(2)
+		m.TraceInstr = true
+		m.Connect(0, 0, 1)
+		syms := loadNanz(t, m, send, recv)
+		m.CPUs[1].Load(0x66, []byte{0xED, 0x45}) // retn
+		m.CPUs[0].Core.Stall(senderDelay)
+		return m, syms
+	}
+	// the receiver's first EI inside the wait, with the sender far away
+	m, _ := setup(1 << 20)
+	m.Run(50_000)
+	eiT := int64(-1)
+	for _, e := range m.Trace {
+		if e.CPU == 1 && e.Op == OpInstr && e.Val == 0xFB {
+			eiT = e.T
+			break
+		}
+	}
+	if eiT < 0 {
+		t.Fatalf("the receiver never reached EI")
+	}
+	// the sender's COMMIT time with no delay
+	m, _ = setup(0)
+	m.Run(1 << 20)
+	var commitT int64
+	for _, e := range m.Trace {
+		if e.CPU == 0 && e.Op == OpOut && e.Port == PortCmd && e.Val == CmdCommit {
+			commitT = e.T
+		}
+	}
+	hit := 0
+	for d := int(eiT - commitT - 60); d <= int(eiT-commitT+4); d++ {
+		if d < 0 {
+			continue
+		}
+		m, syms := setup(d)
+		if err := m.NMIAt(1, int(eiT)+1); err != nil {
+			t.Fatal(err)
+		}
+		stop := m.Run(1 << 20)
+		if stop != AllDone || m.CPUs[1].RAM[syms[1]["buf"]] != 0x5A {
+			t.Fatalf("sender delay %d: %v, byte %02X", d, stop, m.CPUs[1].RAM[syms[1]["buf"]])
+		}
+		if countOps(m, 1, OpNMI) == 1 && countOps(m, 1, OpInt) > 0 {
+			hit++
+		}
+	}
+	if hit == 0 {
+		t.Fatalf("no sweep point took the INT after the NMI: the test proves nothing")
+	}
+	t.Logf("EI at %d; %d sweep points took the INT right after the NMI's RETN", eiT, hit)
+}
