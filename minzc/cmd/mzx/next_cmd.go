@@ -95,7 +95,7 @@ Headless outputs:
   --trace-unmodelled      after the run, list the NextRegs and ports the program used that
                           the model ignores (writes, reads, first frame), nonzero UART/DMA
                           interrupt enables, whether hw IM2, ULANext and the beeper were used,
-                          and the CTC channels' ZC/TO counts
+                          LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
@@ -169,12 +169,12 @@ attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
 priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen
-and ULANext, esxDOS file traps, .nex loading as the official loader does it
+and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
 (28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA, the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
 port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
-ULA+/LoRes/Timex modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
+ULA+, the Timex screen modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `

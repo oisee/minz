@@ -19,6 +19,10 @@
 //   - the ULA screen and border through the ULA palette, with its clip window
 //     and hardware scroll ($26/$27), and the ULANext attribute mode ($43
 //     bit 0, format $42; video.go ulaNextIndex);
+//   - LoRes in place of the ULA screen ($15 bit 7; video.go loresIndex):
+//     128x96 at 8 bits or Radastan 4 bits ($6A), palette offset, scroll
+//     $32/$33, the ULA clip window and palette; the Timex port $FF latch
+//     only for the Radastan display file;
 //   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp shown as the
 //     left pixel of each pair) with palette offset, scroll ($16/$17/$71),
 //     clip window, the palette priority bit and the port $123B memory
@@ -54,7 +58,7 @@
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
 // the UART (and so its interrupts), interrupting the DMA ($CC-$CE),
-// the NMI and stackless NMI, ULA+, LoRes and Timex modes,
+// the NMI and stackless NMI, ULA+, the Timex screen modes (port $FF),
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
 // flash attributes, raster effects inside a row, reading sprite attributes
@@ -144,6 +148,7 @@ type Machine struct {
 	intEnd      int  // CPU T-state at which the pulse ends
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
+	portFF      byte // Timex port $FF latch (bits 5-0 also NextReg $69 bits 5-0); only bit 0 is used, as the Radastan display file
 
 	dma     dmaState    // zxnDMA (dma.go)
 	beep    beeperState // port $FE EAR/MIC (sound.go)
@@ -421,7 +426,8 @@ func (m *Machine) SetNextReg(r, v byte) {
 		} else {
 			m.l2Port &^= 2
 		}
-		m.p7ffd = m.p7ffd&^8 | v>>3&8 // zxnext.vhd: nr_69_we sets port_7ffd_reg(3)
+		m.p7ffd = m.p7ffd&^8 | v>>3&8        // zxnext.vhd: nr_69_we sets port_7ffd_reg(3)
+		m.setPortFF(m.portFF&^0x3F | v&0x3F) // and port_ff_reg(5 downto 0)
 	}
 	m.Regs[r] = v
 }
@@ -714,6 +720,8 @@ func (m *Machine) out(a uint16, v byte) {
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
 		m.beeperWrite(v) // bits 4 (EAR) and 3 (MIC): sound.go
+	case a&0x00FF == 0xFF: // Timex port $FF (zxnext.vhd port_ff_lsb: low byte $FF)
+		m.setPortFF(v)
 	case a&0x8003 == 0x0001 && a&0xF000 != 0x1000 && a&0xF7 != 0xF1:
 		m.out7FFD(v)
 	case a&0xC002 == 0xC000: // $FFFD (ports.txt; AY clock 1.75 MHz per zxnext_top_issue5.vhd)
