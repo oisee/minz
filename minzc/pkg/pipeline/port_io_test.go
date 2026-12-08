@@ -362,3 +362,46 @@ fun main() -> void {
 		t.Fatalf("got %v want %v\n%s", got, want, st.Assembly)
 	}
 }
+
+// TestPortIORejected: a constant 8-bit port out of range and a variable port
+// wider than u8 are source diagnostics with a line number (not a Go panic,
+// not a silent truncation to the low byte), and both name the 16-bit form.
+// An explicit `as u8` and the 16-bit forms are accepted.
+func TestPortIORejected(t *testing.T) {
+	const pre = "const BANK: u16 = 0x7FFD\n"
+	bad := []struct{ body, want string }{
+		{"@out8(300, 1)", "@out16"},
+		{"@out8(0x7FFD, 1)", "@out16"},
+		{"@out8(BANK, 1)", "@out16"},
+		{"let v: u8 = @in8(0x1FF)\n  @out8(0, v)", "@in16"},
+		{"var w: u16 = 0x1234\n  @out8(w, 1)", "wider than u8"},
+		{"var w: u16 = 0x1234\n  let v: u8 = @in8(w)\n  @out8(0, v)", "wider than u8"},
+		{"@out16(0x10000, 1)", "out of range"},
+	}
+	for _, c := range bad {
+		src := pre + "fun main() -> void {\n  " + c.body + "\n}\n"
+		hm, err := nanz.ParseWithOpts(src, "ports.nanz", nanz.ParseOpts{})
+		if err != nil {
+			t.Fatalf("parse: %v\n%s", err, src)
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%q: panic %v, want a diagnostic", c.body, r)
+				}
+			}()
+			_, err := CompileHIRSteps(hm, DefaultOptions())
+			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "line ") {
+				t.Errorf("%q: error %v, want a line number and %q", c.body, err, c.want)
+			}
+		}()
+	}
+	for _, body := range []string{
+		"var w: u16 = 0x1234\n  @out8(w as u8, 1)",
+		"@out16(BANK, 1)",
+		"var w: u16 = 0x1234\n  @out16(w, 1)",
+		"@out8(255, 1)",
+	} {
+		compilePorts(t, pre+"fun main() -> void {\n  "+body+"\n}\n")
+	}
+}

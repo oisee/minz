@@ -31,6 +31,9 @@ fun page(bank: u8) {
   decodes the high byte (ZX 128 `$7FFD`, AY `$FFFD`/`$BFFD`, Next `$243B`/`$253B`)
   use `@in16`/`@out16`.
 - A constant port is a literal or a `const`; anything else is a variable port.
+- `@in8`/`@out8` reject a constant port above 255 and a variable port wider
+  than u8 (a `u16` would lose its high byte); the error names `@in16`/`@out16`.
+  `as u8` truncates on purpose and is accepted.
 - The compiler keeps live values in A and BC, and a comparison held in the
   flags, across the instruction; the "Changes" column is what the instruction
   itself does. Timing comes from the final code (cost report, `pkg/wcet`).

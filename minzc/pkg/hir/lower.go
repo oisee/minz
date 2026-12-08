@@ -5340,7 +5340,7 @@ func (l *lowerer) lowerPortIO(ex *CallExpr) mir2.Reg {
 	portReg := mir2.NoReg
 	if port, ok := l.portConstant(ex.Args[0]); ok {
 		if port < 0 || port > limit {
-			panic(fmt.Sprintf("hir/lower: %s port %d out of range 0-%d", ex.Fn, port, limit))
+			panic(fmt.Sprintf("hir/lower: %s port %d out of range 0-%d (CheckPortIO should have rejected it)", ex.Fn, port, limit))
 		}
 		inst.Imm = port
 	} else {
@@ -5361,28 +5361,8 @@ func (l *lowerer) lowerPortIO(ex *CallExpr) mir2.Reg {
 // literal (through casts) or a const global. Anything else is a variable
 // port, evaluated once by the caller.
 func (l *lowerer) portConstant(e Expr) (int64, bool) {
-	if v, ok := sliceConstant(e); ok {
-		return v, true
+	if l.m == nil {
+		return portConstantIn(nil, func(string) bool { return true }, e)
 	}
-	for {
-		c, ok := e.(*CastExpr)
-		if !ok {
-			break
-		}
-		e = c.X
-	}
-	if v, ok := e.(*VarRefExpr); ok && l.m != nil {
-		if _, local := l.env[v.Name]; !local {
-			for _, g := range l.m.Globals {
-				if g.Name == v.Name && g.IsConst && len(g.Init) > 0 {
-					val := int64(0)
-					for k := min(len(g.Init), 2) - 1; k >= 0; k-- { // little endian, u8 or u16
-						val = val<<8 | int64(g.Init[k])
-					}
-					return val, true
-				}
-			}
-		}
-	}
-	return 0, false
+	return portConstantIn(l.m.Globals, func(name string) bool { _, local := l.env[name]; return local }, e)
 }
