@@ -319,6 +319,8 @@ snapshot dump and the unmodelled-access trace:
 | `--profile-fbcrc ula\|render` | `ula` (default): CRC of the 6912 bytes of ULA bitmap + attributes of bank 5, or bank 7 when port `$7FFD` bit 3 selects the shadow screen. `render`: CRC of the rendered 320x256 RGBA frame |
 | `--snap N` | After frame N (counted from 0), dump RAM, NextRegs and CPU registers to a directory |
 | `--snap-dir DIR` | Snapshot directory (default `snap_N`) |
+| `--nrlog FILE` | One text line per NextReg write the program makes, streamed: `frame line t reg val pc src` (frame from 0; line as `$1E`/`$1F` read it; t in 3.5 MHz T from the frame interrupt; reg, val, pc in hex; src `port`, `nextreg`, `copper` with pc = the MOVE's index, or `dma`). Loader writes are not logged (`pkg/nextzx/nrlog.go`) |
+| `--nrlog-frames FROM-TO` | With `--nrlog`: only frames FROM..TO (inclusive, either end optional) |
 | `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), nonzero UART/DMA interrupt enables, whether hardware IM2, ULANext and the beeper were used, LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts: a quick first look at why a program written for the real machine misbehaves |
 
 Profile line (all T-states are CPU T-states at the frame's speed):

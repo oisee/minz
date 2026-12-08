@@ -54,7 +54,8 @@
 //     interrupts (devices 3-6) with the $C5 enables;
 //   - the machine ID and core version registers (version.go);
 //   - the Kempston mouse on ports $FADF/$FBDF/$FFDF with the $0A DPI and
-//     button swap (mouse.go; MouseMove, MouseButtons, MouseWheel).
+//     button swap (mouse.go; MouseMove, MouseButtons, MouseWheel);
+//   - a log of NextReg writes with their source, time and PC (nrlog.go).
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
 // the UART (and so its interrupts), interrupting the DMA ($CC-$CE),
@@ -157,6 +158,10 @@ type Machine struct {
 	mouse   mouseState  // Kempston mouse (mouse.go)
 	extKeys uint16      // pressed extra keys, $B1:$B0 (extkeys.go)
 	extRows [8]byte     // their matrix entries per row (1 = pressed)
+
+	nrl   *nrLog // NextReg write log, nil when off (nrlog.go)
+	insPC uint16 // PC of the instruction being run, kept while nrl is set
+	dmaIO bool   // the DMA is writing to a port (for the log's source)
 
 	coreVer [2]byte     // NextRegs $01 and $0E (version.go)
 	unm     *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
@@ -514,6 +519,9 @@ func (m *Machine) RunUntilHalt(maxFrames int) (int, bool) {
 }
 
 func (m *Machine) step() {
+	if m.nrl != nil {
+		m.insPC = m.CPU.PC()
+	}
 	if m.dmaStep() { // the DMA holds the bus (dma.go)
 		return
 	}
@@ -574,7 +582,7 @@ func (b busAdapter) Read(a uint16) byte     { return b.m.read(a) }
 func (b busAdapter) Write(a uint16, v byte) { b.m.write(a, v) }
 func (b busAdapter) In(p uint16) byte       { return b.m.in(p) }
 func (b busAdapter) Out(p uint16, v byte)   { b.m.out(p, v) }
-func (b busAdapter) NextReg(r, v byte)      { b.m.SetNextReg(r, v) }
+func (b busAdapter) NextReg(r, v byte)      { b.m.nextRegFrom(nrSrcInstr, r, v, -1, b.m.insPC) }
 
 // ---- memory with remogatto's timing callbacks ----
 
@@ -700,7 +708,11 @@ func (m *Machine) out(a uint16, v byte) {
 	case a == 0x243B:
 		m.sel = v
 	case a == 0x253B:
-		m.SetNextReg(m.sel, v)
+		src := nrSrcPort
+		if m.dmaIO {
+			src = nrSrcDMA
+		}
+		m.nextRegFrom(src, m.sel, v, -1, m.insPC)
 	case a == 0x123B:
 		if v&0x10 == 0 {
 			m.l2Port = v

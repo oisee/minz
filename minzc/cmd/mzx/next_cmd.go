@@ -44,7 +44,8 @@ const nextUsage = `mzx --model next: ZX Spectrum Next subset, headless or in a w
 Window or headless:
   The run is headless when any of --frames, --screenshot, --dump-frames, --every,
   --from, --wav, --psg, --until-halt, --profile, --profile-tag-port, --profile-fbcrc,
-  --profile-call, --profile-mark, --profile-events, --profile-summary, --profile-frames, --snap, --snap-dir, --peek, --stats, --trace-unmodelled or --headless is given;
+  --profile-call, --profile-mark, --profile-events, --profile-summary, --profile-frames, --snap, --snap-dir, --peek, --stats, --trace-unmodelled,
+  --nrlog, --nrlog-frames or --headless is given;
   otherwise the graphical mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
   --headless              run headless (50 frames unless --frames says otherwise)
   --window                open the window even with --frames N, which then quits after
@@ -101,6 +102,14 @@ Headless outputs:
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
   --mouse-click N         hold the Kempston mouse's left button during frames N to N+4
                           (repeatable; frames counted from 0)
+  --nrlog FILE            write one line per NextReg write the program makes (streamed):
+                          "frame line t reg val pc src" with frame from 0, line = the video line
+                          $1E/$1F reads, t = 3.5 MHz T from the frame interrupt, reg/val/pc hex,
+                          src port ($243B/$253B), nextreg (Z80N NEXTREG), copper (pc = index
+                          of the MOVE) or dma (a DMA transfer to $253B; pc of the stalled CPU).
+                          Loader writes (--nex and the other loaders) are not logged
+  --nrlog-frames FROM-TO  with --nrlog: only writes in frames FROM..TO (inclusive, either
+                          end may be left out)
 
 Per-frame profile:
   --profile FILE.jsonl    write one JSON line per frame and a max/mean summary to stderr:
@@ -200,6 +209,7 @@ type nextConfig struct {
 	profCalls, profMarks      multiFlag
 	profEvents, profSummary   string
 	profFrames                string
+	nrlog, nrlogFrames        string
 	snapDir                   string
 	window, headless, noAudio bool
 	scale                     int
@@ -209,7 +219,8 @@ type nextConfig struct {
 // or check only exists there. --frames is among them unless --window is given.
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
 	"until-halt", "profile", "profile-tag-port", "profile-fbcrc",
-	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click"}
+	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click",
+	"nrlog", "nrlog-frames"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -248,6 +259,8 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.profEvents, "profile-events", "", "")
 	fs.StringVar(&c.profSummary, "profile-summary", "", "")
 	fs.StringVar(&c.profFrames, "profile-frames", "", "")
+	fs.StringVar(&c.nrlog, "nrlog", "", "")
+	fs.StringVar(&c.nrlogFrames, "nrlog-frames", "", "")
 	fs.IntVar(&c.snap, "snap", -1, "")
 	fs.StringVar(&c.snapDir, "snap-dir", "", "")
 	fs.BoolVar(&c.window, "window", false, "")
@@ -440,6 +453,11 @@ func runNextHeadless(c *nextConfig) {
 	defer m.Close()
 	if c.unmod {
 		m.TrackUnmodelled(true)
+	}
+	if closeLog, err := setupNRLog(c, m); err != nil {
+		log.Fatal(err)
+	} else {
+		defer closeLog()
 	}
 	split := func(s string) (string, int) {
 		f, n, err := splitNextArg(s, 10)
@@ -674,7 +692,7 @@ func setupNextEvents(c *nextConfig, prof *nextzx.Profiler) (*nextEvents, error) 
 		}
 	}
 	if c.profFrames != "" {
-		from, to, err := parseFrameRange(c.profFrames)
+		from, to, err := parseFrameRange("--profile-frames", c.profFrames)
 		if err != nil {
 			return nil, err
 		}
@@ -691,9 +709,42 @@ func setupNextEvents(c *nextConfig, prof *nextzx.Profiler) (*nextEvents, error) 
 	return e, nil
 }
 
-// parseFrameRange reads FROM-TO, N-, -N or N (decimal, inclusive).
-func parseFrameRange(s string) (uint64, uint64, error) {
-	bad := fmt.Errorf("--profile-frames %q: want FROM-TO (decimal frame numbers, either end optional)", s)
+// setupNRLog applies --nrlog and --nrlog-frames; the returned function
+// flushes and closes the log (fatal on a write error).
+func setupNRLog(c *nextConfig, m *nextzx.Machine) (func(), error) {
+	if c.nrlog == "" {
+		if c.nrlogFrames != "" {
+			return nil, errors.New("--nrlog-frames needs --nrlog FILE")
+		}
+		return func() {}, nil
+	}
+	from, to := uint64(0), uint64(math.MaxUint64)
+	if c.nrlogFrames != "" {
+		var err error
+		if from, to, err = parseFrameRange("--nrlog-frames", c.nrlogFrames); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.Create(c.nrlog)
+	if err != nil {
+		return nil, err
+	}
+	m.LogNextRegs(f, from, to)
+	return func() {
+		err := m.FlushNextRegLog()
+		m.LogNextRegs(nil, 0, 0)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			log.Fatalf("--nrlog: %v", err)
+		}
+	}, nil
+}
+
+// parseFrameRange reads FROM-TO, N-, -N or N (decimal, inclusive) for flag.
+func parseFrameRange(flag, s string) (uint64, uint64, error) {
+	bad := fmt.Errorf("%s %q: want FROM-TO (decimal frame numbers, either end optional)", flag, s)
 	a, b, ok := strings.Cut(s, "-")
 	if !ok {
 		b = a
