@@ -85,3 +85,121 @@ func TestRunNextProfileAndSnap(t *testing.T) {
 		t.Fatalf("snapshot %+v", s.State)
 	}
 }
+
+// captureStderr runs f with os.Stderr redirected and returns what it wrote.
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	done := make(chan []byte)
+	go func() { b, _ := io.ReadAll(r); done <- b }()
+	f()
+	os.Stderr = old
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return string(<-done)
+}
+
+// --profile-call / --profile-mark stream records to --profile-events, write
+// the aggregates to --profile-summary and stderr; --profile-frames limits
+// the records; the --profile lines are unchanged by marks and gain only
+// "calls" with calls.
+func TestRunNextCallProfile(t *testing.T) {
+	dir := t.TempDir()
+	prog := []byte{
+		0xF3, 0x06, 0x00, // DI; LD B,0
+		0xCD, 0x00, 0x90, // loop: CALL f
+		0x18, 0xFB, // JR loop
+	}
+	prog = append(prog, make([]byte, 0x1000-len(prog))...)
+	prog = append(prog, 0x04, 0xC9) // f ($9000): INC B; RET
+	bin := filepath.Join(dir, "p.bin")
+	if err := os.WriteFile(bin, prog, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read := func(p string) string {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	base := []string{"--model", "next", "--run", bin + "@8000", "--frames", "3"}
+	plain, marked, called := filepath.Join(dir, "a.jsonl"), filepath.Join(dir, "b.jsonl"), filepath.Join(dir, "c.jsonl")
+	captureStderr(t, func() { runNext(append(base, "--profile", plain)) })
+	captureStderr(t, func() { runNext(append(base, "--profile", marked, "--profile-mark", "m=8003")) })
+	ev, sum := filepath.Join(dir, "ev.jsonl"), filepath.Join(dir, "sum.json")
+	stderr := captureStderr(t, func() {
+		runNext(append(base, "--profile", called, "--profile-call", "f=$9000:B", "--profile-mark", "m=8003",
+			"--profile-events", ev, "--profile-summary", sum, "--profile-frames", "1-1"))
+	})
+	if read(plain) != read(marked) {
+		t.Fatalf("marks changed the per-frame lines:\n%s\n%s", read(plain), read(marked))
+	}
+	pl, cl := strings.Split(read(plain), "\n"), strings.Split(read(called), "\n")
+	for i := range pl {
+		if pl[i] == "" {
+			continue
+		}
+		if !strings.HasPrefix(cl[i], strings.TrimSuffix(pl[i], "}")+`,"calls":{"f":{"n":`) {
+			t.Fatalf("line %d:\n%s\n%s", i, pl[i], cl[i])
+		}
+	}
+	var s nextzx.EventSummary
+	if err := json.Unmarshal([]byte(read(sum)), &s); err != nil {
+		t.Fatal(err)
+	}
+	c, mk := s.Calls[0], s.Marks[0]
+	// each loop iteration: CALL 17 + INC B 4 + RET 10 + JR 12
+	if s.Format != nextzx.SummaryFormat || c.Name != "f" || c.Excl.Min != 14 || c.Excl.Max != 14 || c.Count < 3*70908/43-2 ||
+		mk.Count != c.Count+c.Open || mk.FirstFrame != 0 || mk.LastFrame != 2 || s.Frames != 3 {
+		t.Fatalf("summary %+v", s)
+	}
+	n := 0
+	for i, l := range strings.Split(strings.TrimSpace(read(ev)), "\n") {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			continue // header
+		}
+		n++
+		if f, _ := r["frame_out"].(float64); r["type"] == "call" && f != 1 {
+			t.Fatalf("record outside the window: %s", l)
+		}
+		if f, _ := r["frame"].(float64); r["type"] == "mark" && f != 1 {
+			t.Fatalf("record outside the window: %s", l)
+		}
+		if _, ok := r["val"]; ok != (r["type"] == "call") {
+			t.Fatalf("val: %s", l)
+		}
+	}
+	if n == 0 || int64(n) != s.RecordsWritten || s.RecordsFiltered == 0 {
+		t.Fatalf("%d records, summary %+v", n, s)
+	}
+	for _, w := range []string{"call profile: 3 frames", "call f", "mark m", "filtered"} {
+		if !strings.Contains(stderr, w) {
+			t.Fatalf("stderr has no %q:\n%s", w, stderr)
+		}
+	}
+}
+
+func TestParseFrameRange(t *testing.T) {
+	for s, w := range map[string][2]uint64{"3-7": {3, 7}, "5-": {5, 1<<64 - 1}, "-9": {0, 9}, "4": {4, 4}} {
+		a, b, err := parseFrameRange(s)
+		if err != nil || a != w[0] || b != w[1] {
+			t.Fatalf("%q: %d %d %v", s, a, b, err)
+		}
+	}
+	for _, s := range []string{"", "-", "x", "9-3", "1-2-3"} {
+		if _, _, err := parseFrameRange(s); err == nil {
+			t.Fatalf("%q accepted", s)
+		}
+	}
+}

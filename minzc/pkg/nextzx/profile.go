@@ -35,6 +35,11 @@ package nextzx
 //     settable); main time is charged to the tag in effect when each
 //     instruction starts. Tag 0 is current until the first write. Handler
 //     time stays in t_isr and halt time in t_halt.
+//   - calls: only with AddCall (profile_events.go): per profiled routine,
+//     the calls that returned in this frame and their largest t_excl.
+//
+// Call profiles and marks (AddCall, AddMark, Events, Summary, Finish) are
+// described in profile_events.go; they use the handler tracking above.
 
 import (
 	"fmt"
@@ -57,13 +62,19 @@ type Profiler struct {
 	TagPort     uint16 // see DefaultTagPort; 0 means DefaultTagPort
 	RenderedCRC bool   // fbcrc over the rendered framebuffer instead of ULA memory
 
+	// Events receives the call and mark records as JSON lines
+	// (profile_events.go); nil: aggregates only. Set before the first frame.
+	Events io.Writer
+
 	Last FrameProfile // the profile of the last frame run
 
 	cur, next frameAcc
 	isrSP     []uint16 // SP after each open acknowledge, innermost last
 	tag       byte
 	tagSeen   bool
-	pulseULA  bool // the pending pulse is the frame (ULA) interrupt
+	pulseULA  bool     // the pending pulse is the frame (ULA) interrupt
+	isrT      int64    // handler T since the profiler was attached
+	ev        *evState // calls and marks; nil when none were added
 }
 
 // FrameProfile is one frame's profile (see the package comment above).
@@ -77,6 +88,7 @@ type FrameProfile struct {
 	IntLate int // -1: the frame interrupt was not taken
 	FBCRC   uint32
 	Tags    map[byte]int // main T per tag; nil until the program writes a tag
+	Calls   []FrameCall  // per profiled routine; nil without AddCall
 }
 
 type frameAcc struct {
@@ -115,6 +127,9 @@ func (p *Profiler) setTag(v byte) { p.tag, p.tagSeen = v, true }
 
 // add charges CPU T-states [t0, t1) of the current frame (length frameT).
 func (p *Profiler) add(cat int, tag byte, t0, t1, frameT int) {
+	if cat == catISR {
+		p.isrT += int64(t1 - t0)
+	}
 	if t1 > frameT {
 		p.next.charge(cat, tag, t1-max(t0, frameT))
 		t1 = frameT
@@ -155,6 +170,9 @@ func (m *Machine) runFrameProfiled() {
 	p.cur, p.next = p.next, frameAcc{}
 	f := FrameProfile{Frame: m.frames, TTotal: frameT, IntLate: -1}
 
+	if p.ev != nil {
+		p.evFrameStart()
+	}
 	leftover := m.intPending
 	m.beginFrame()
 	if m.Regs[0x22]&4 == 0 {
@@ -195,6 +213,9 @@ func (m *Machine) runFrameProfiled() {
 		if m.Trace != nil {
 			m.Trace(c.PC())
 		}
+		if p.ev != nil {
+			p.evStep(m)
+		}
 		t0, tag, cat, ret := c.Tstates, p.tag, catMain, false
 		switch {
 		case len(p.isrSP) > 0:
@@ -218,6 +239,9 @@ func (m *Machine) runFrameProfiled() {
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	m.sound(frameT)
 	m.frames++
+	if p.ev != nil {
+		p.evFrameEnd(&f, frameT)
+	}
 
 	f.TISR, f.THalt = p.cur.isr, p.cur.halt
 	for tag, n := range p.cur.tags {
@@ -264,6 +288,17 @@ func (f *FrameProfile) AppendJSON(b []byte) []byte {
 				b = append(b, ',')
 			}
 			b = fmt.Appendf(b, `"%d":%d`, t, f.Tags[t])
+		}
+		b = append(b, '}')
+	}
+	if f.Calls != nil {
+		b = append(b, `,"calls":{`...)
+		for i, c := range f.Calls {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			b = append(b, quoteName(c.Name)...)
+			b = fmt.Appendf(b, `:{"n":%d,"max_excl":%d}`, c.N, c.MaxExcl)
 		}
 		b = append(b, '}')
 	}
