@@ -9,17 +9,18 @@ package nextzx
 // host and execution continues after that byte. Errors return with carry set
 // and the error code in A; success clears carry. File names and buffers are
 // at IX, or at HL while a dot command runs (the document's rule for dot
-// commands; dotsnx.go). Names are ASCIIZ, resolved inside the host directory: a leading '/' or a drive
-// prefix "X:" refers to the SD root, and a name that leaves the directory
-// (through "..", an absolute path or a symbolic link) is refused with
-// EACCES. The directory is read-only unless writing was enabled.
+// commands; dotsnx.go). Names are ASCIIZ, resolved inside the host
+// directory: a leading '/' or a drive prefix "X:" refers to the SD root,
+// and a name that leaves the directory (through "..", an absolute path or a
+// symbolic link) is refused with EACCES. The directory is read-only unless
+// writing was enabled.
 //
 // Calls (NextZXOS_and_esxDOS_APIs.pdf, tbblue docs/nextzxos, "The
 // esxDOS-compatible API"):
 //
-//	$8D M_GETHANDLE  -> A = handle of the running dot command's file
 //	$89 M_GETSETDRV  A=0: get the default drive -> A = letter<<3 (C: = $10);
 //	                 A<>0: set it (bits 7-3) -> A with bits 2-0 cleared
+//	$8D M_GETHANDLE  -> A = handle of the running dot command's file
 //	$9A F_OPEN       A=drive (ignored), IX=name, B=mode -> A=handle
 //	$9B F_CLOSE      A=handle -> A=0
 //	$9D F_READ       A=handle, IX=buffer, BC=length -> BC=DE=read, HL=IX+BC
