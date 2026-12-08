@@ -342,8 +342,9 @@ Advice from codex astra and Fable, independently; decisions recorded in
 - **Fix first (built):** per-channel arming (§6); the library keeps the
   program's MASK, arms only the channel it waits on, and has an IM 2 sleep
   path that leaves `$0038` alone. The deadlock check counts a future frame
-  pulse as a wake (built). **Next:** periodic sources (timer, VIDEO) are
-  computed as a function of time (no growing latch).
+  pulse and future timer expiries as wakes (built). Periodic sources
+  (the timer built; VIDEO next) are computed as a function of time (no
+  growing latch).
 - **Frame timebase (built, `Options.Frame`, `frame.go`)** from a machine profile (line length, line count, pulse
   length: 128K 228 × 311 T, Scorpion 224 × 312 T), shared by the frame
   interrupt, the line interrupt and later the video.
@@ -354,8 +355,22 @@ Advice from codex astra and Fable, independently; decisions recorded in
   turns it off with bit 0 of the interrupt control object (SELECT `$FA`,
   DATA, CPU 0 only). `intVector` with no Meduza source gives `$FF`. The
   trace marks a legacy acceptance with port `$FF`.
-- **Timer per CPU:** event bit 3 TIMER (`$F6`), master-clock ticks, one-shot
-  and periodic, 32-bit, latched; built before MP-NET.
+- **Timer per CPU (built, `timer.go`):** SELECT `$F8`, reachable only by
+  its own CPU; event bit 3 EV_TIMER (`$F6`), a latched edge ACKed like the
+  others. DATA writes stage the delay in master-clock ticks, 1–4 bytes
+  little endian (1 to 2³²−1); CMD COMMIT starts a one-shot, CMD 8 PERIODIC
+  a periodic timer (expiries at start + k·d), CLOSE stops it, ABORT drops
+  the staged bytes and clears ERR. A start replaces a running timer. DATA
+  read: expiries since the start mod 256, so a handler sees missed
+  periods; expiries before the ACK merge into one pending edge. STATUS
+  bit 0 EXPIRED, bit 1 RUNNING, bit 7 ERR. A delay of 0, a fifth byte or
+  another command is an error. The schedule is a function of time (a
+  periodic timer stores nothing per period); start and stop move passed
+  expiries into the latch; the deadlock check sees future expiries;
+  `Start` clears the timer. Master ticks: the period does not change with
+  the CPU clock (tested at 1 and 2 ticks per T). Library: `md_timer_start`
+  (u32 ticks, periodic), `md_timer_stop`, `md_timer_count`,
+  `md_timer_ack`, `md_timer_wait` (polling or HALT).
 - **VIDEO, event bit 7 (`$FE`), opt-in per CPU:** causes VBLANK and RASTER
   (a line compare, line granularity, compare on the fly so a handler can
   re-arm a later line in the same frame). An arbitrary fraction of a frame

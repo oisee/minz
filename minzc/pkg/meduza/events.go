@@ -12,7 +12,7 @@ const (
 	EvSignal  = 1 << 5    // edge: another CPU signalled this one
 	EvErr     = 1 << 6    // edge: a new protocol error of this CPU (any object)
 
-	edgeBits = EvBarrier | EvSignal | EvErr
+	edgeBits = EvTimer | EvBarrier | EvSignal | EvErr
 )
 
 // The IM 2 vector is $F0 + 2b for the lowest set bit b of INT: bit 0 (RX)
@@ -97,6 +97,9 @@ func (m *Machine) latched(c *CPU, now int) byte {
 		if c.latch[b].visible(now) {
 			e |= 1 << b
 		}
+	}
+	if m.timerPending(c, now) {
+		e |= EvTimer
 	}
 	return e
 }

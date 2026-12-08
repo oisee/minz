@@ -11,7 +11,7 @@ import "fmt"
 const (
 	PortID     = 0xE1 // read: CPU ID ($FF: no Meduza, or not enabled yet)
 	PortCtl    = 0xE1 // write: CtlExit, CtlEnable
-	PortSelect = 0xE3 // read/write: channel ($00-$EF), barrier ($F0-$F7) or SelSignal
+	PortSelect = 0xE3 // read/write: channel ($00-$EF), barrier ($F0-$F7), timer ($F8), interrupt control ($FA) or SelSignal
 	PortData   = 0xE5 // write: stage a byte; read: next byte of the received element
 	PortStatus = 0xE7 // read: status of the selected object for this CPU
 	PortCmd    = 0xE9 // write: command on the selected object; read: RX source channel
@@ -230,6 +230,9 @@ func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
 	if c.sel == SelIntCtl {
 		return m.intCtl
 	}
+	if c.sel == SelTimer {
+		return m.timerRead(c, now)
+	}
 	if ch == nil || !ch.rxReady(c, now) {
 		m.fail(c, now, "DATA read on %02X with no element", c.sel)
 		return 0xFF
@@ -269,6 +272,8 @@ func (m *Machine) status(c *CPU, now int) byte {
 		s |= ch.status(c, now)
 	} else if b := m.barrier(c); b != nil {
 		s |= b.status(c, now)
+	} else if c.sel == SelTimer {
+		s |= m.timerStatus(c, now)
 	}
 	return s
 }
@@ -340,6 +345,10 @@ func (m *Machine) writeData(c *CPU, v byte, now int) {
 		m.intCtl = v
 		return
 	}
+	if c.sel == SelTimer {
+		m.timerWrite(c, v, now)
+		return
+	}
 	if c.sel == SelSignal {
 		if len(c.sig) >= 2 {
 			m.fail(c, now, "signal element longer than 2 bytes")
@@ -380,6 +389,9 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		if c.sel == SelSignal {
 			c.sig = nil
 		}
+		if c.sel == SelTimer {
+			c.tmr.stage = nil
+		}
 		c.err[c.sel] = false
 		if int(c.sel) < NumChannels {
 			c.lenQ[c.sel] = false
@@ -389,6 +401,10 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		return
 	}
 	if m.refused(c) {
+		return
+	}
+	if c.sel == SelTimer {
+		m.timerCmd(c, v, now)
 		return
 	}
 	if b := m.barrier(c); b != nil {

@@ -71,6 +71,8 @@ type CPU struct {
 	lenQ     [NumChannels]bool // CMD LEN armed: the next DATA read on the channel is the length
 	interest [NumChannels]byte // per channel: which levels raise INT (CmdArm; all after reset)
 	legacy   bool              // the INT presented for this step is the legacy frame pulse
+	tmr      timer             // the CPU's timer (timer.go)
+	count    int               // expiries of the last stopped timer
 	tx       [][]byte          // staged, uncommitted element per channel this CPU sends on
 	sig      []byte            // staged signal mask (events.go)
 	latch    [8]latch          // edge events (events.go)
@@ -225,6 +227,7 @@ func (m *Machine) Start(n int, entry uint16) {
 	c.tx, c.sig, c.latch = make([][]byte, NumChannels), nil, [8]latch{}
 	c.lenQ = [NumChannels]bool{}
 	c.resetInterest()
+	c.tmr, c.count = timer{}, 0
 	// What the restarted program had half done in shared objects goes too:
 	// its arrival in a barrier's current generation (it will arrive again)
 	// and a partial read of an element it receives (it will read it again).

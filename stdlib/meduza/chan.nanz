@@ -53,6 +53,7 @@ const MD_PORT_PEND: u8 = 0xED
 const MD_EV_RX: u8 = 0x01
 const MD_EV_TX: u8 = 0x02
 const MD_EV_CLOSED: u8 = 0x04
+const MD_EV_TIMER: u8 = 0x08
 const MD_EV_ERR: u8 = 0x40
 
 const MD_ST_RX: u8 = 0x01
@@ -69,6 +70,11 @@ const MD_CMD_ABORT: u8 = 4
 const MD_CMD_TAKE: u8 = 5
 const MD_CMD_LEN: u8 = 7
 const MD_CMD_ARM: u8 = 0x10
+const MD_CMD_PERIODIC: u8 = 8
+
+const MD_SEL_TIMER: u8 = 0xF8
+const MD_TIMER_EXPIRED: u8 = 0x01
+const MD_TIMER_RUNNING: u8 = 0x02
 
 const MD_CTL_EXIT: u8 = 1
 
@@ -416,4 +422,75 @@ fun md_close(ch: u8) -> u8 {
     let s: u8 = md_in(MD_PORT_STAT)
     if (s & MD_ST_ERR) != 0 { return md_reject(s) }
     return MD_OK
+}
+
+// ---- timer (SELECT $F8, one per CPU, master-clock ticks) ----
+//
+// md_timer_start starts the CPU's timer: the first expiry after ticks
+// (1 to 2^32-1), then every ticks if periodic is not 0. It replaces a
+// running timer. Each expiry raises EV_TIMER (event bit 3, IM 2 vector
+// $F6); expiries before the acknowledgement merge, and md_timer_count says
+// how many there were since the start (mod 256). MD_REJECTED for 0 ticks
+// or when an error is set on the timer.
+fun md_timer_start(ticks: u32, periodic: u8) -> u8 {
+    if ticks == u32(0) { return MD_REJECTED }
+    if md_begin(MD_SEL_TIMER) != 0 { return MD_REJECTED }
+    md_out(MD_PORT_DATA, u8(ticks))
+    md_out(MD_PORT_DATA, u8(ticks >> 8))
+    md_out(MD_PORT_DATA, u8(ticks >> 16))
+    md_out(MD_PORT_DATA, u8(ticks >> 24))
+    if periodic != 0 {
+        md_out(MD_PORT_CMD, MD_CMD_PERIODIC)
+    } else {
+        md_out(MD_PORT_CMD, MD_CMD_COMMIT)
+    }
+    return MD_OK
+}
+
+// md_timer_stop stops the timer; an expiry already pending stays pending.
+fun md_timer_stop() -> void {
+    md_select(MD_SEL_TIMER)
+    md_out(MD_PORT_CMD, MD_CMD_CLOSE)
+}
+
+// md_timer_count is the number of expiries since the last start, mod 256.
+fun md_timer_count() -> u8 {
+    md_select(MD_SEL_TIMER)
+    return md_in(MD_PORT_DATA)
+}
+
+// md_timer_ack acknowledges EV_TIMER; true (1) if an expiry was pending.
+fun md_timer_ack() -> u8 {
+    let p: u8 = md_in(MD_PORT_PEND) & MD_EV_TIMER
+    md_out(MD_PORT_PEND, MD_EV_TIMER)
+    if p != 0 { return 1 }
+    return 0
+}
+
+// md_timer_wait waits for the next expiry and acknowledges it (polling, or
+// sleeping in HALT after md_sleep_init with MASK = EV_TIMER; the program's
+// MASK is restored).
+fun md_timer_wait() -> void {
+    if md_sleeping != 0 {
+        let saved: u8 = md_in(MD_PORT_MASK)
+        md_out(MD_PORT_MASK, MD_EV_TIMER)
+        md_timer_halt()
+        md_out(MD_PORT_MASK, saved)
+    }
+    while (md_in(MD_PORT_PEND) & MD_EV_TIMER) == 0 { }
+    md_out(MD_PORT_PEND, MD_EV_TIMER)
+}
+
+// md_timer_halt sleeps until PENDING has EV_TIMER (interrupts off after).
+fun md_timer_halt() -> void {
+ asm z80 (clob A, F, BC) {
+  LD BC, 0x00ED
+  DI
+  IN A, (C)
+  AND 0x08
+  JR NZ, $+6
+  EI
+  HALT
+  JR $-9
+ }
 }
