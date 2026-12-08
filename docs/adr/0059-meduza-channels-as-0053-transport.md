@@ -59,8 +59,8 @@ of borrowed pointers open.
    until that CPU issues ABORT on the object (or is restarted); the start of
    a new operation does not clear it. While it is set the object refuses
    the CPU's operations (**fail-stop**): DATA writes are dropped, DATA reads
-   return `$FF` without consuming, COMMIT, TAKE, LEN, CLOSE, ARRIVE and a
-   signal COMMIT do nothing, and none of them logs a new error. Each new
+   return `$FF` without consuming (a barrier's generation read too), COMMIT,
+   TAKE, LEN, CLOSE, ARRIVE and a signal COMMIT do nothing, and none of them logs a new error. Each new
    error raises the edge event **EV_ERR** (bit 6 of PENDING/MASK, IM 2
    vector `$FC`), acknowledged like the other edges. Both ends of a channel
    on one CPU share its ERR.
@@ -116,8 +116,9 @@ of borrowed pointers open.
      UNREAD). The query survives SELECT changes (a handler on another
      channel neither steals nor cancels it), is cleared by TAKE, ABORT and
      Start, and LEN with no element for this CPU is an error that leaves no
-     query behind. LEN at the start of a receive starts it (clears ERR once);
-     a LEN in the middle keeps the receive's ERR. Read the length with a
+     query behind. LEN does not clear ERR: with ERR set it is refused like
+     every other operation (§2), so check ERR in the same STATUS read that
+     looks at UNREAD. Read the length with a
      single IN, then set B and run INIR: an INIR started with LEN armed
      would store the length as the first byte. A length prefix in the
      protocol (as in the ADR 0053 binding) remains a good wire format but
@@ -125,8 +126,8 @@ of borrowed pointers open.
    - A channel may have a fixed **width**: a COMMIT of any other size is an
      error, the staged bytes are dropped and the receiver sees no event.
    - An element holds at most 256 bytes (a signal 2). A byte past the limit
-     is an error and poisons the staged element: the COMMIT that follows
-     is an error too and publishes nothing.
+     is an error and sets ERR, so the COMMIT that follows is refused
+     (fail-stop, §2) and publishes nothing; ABORT drops the staged bytes.
    - Only the sender stages (DATA write), COMMITs and CLOSEs; only the
      receiver reads and TAKEs; anything else, and a COMMIT after CLOSE, is
      an error with no effect on the channel. Both ends may be on one CPU
@@ -150,7 +151,7 @@ of borrowed pointers open.
    MASK hides, never loses. Levels follow channel state and cannot be ACKed: RX
    and CLOSED over the channels to the CPU, TX_FREE over the channels from
    it (a sender does not get a CLOSED level for its own CLOSE). Edges (bit 4 BARRIER,
-   bit 5 SIGNAL) are latched until a write-one-to-clear ACK; a set and an ACK
+   bit 5 SIGNAL, bit 6 EV_ERR) are latched until a write-one-to-clear ACK; a set and an ACK
    with the same stamp: the set wins. The latch is a function of time, not
    of the order in which the emulator steps CPUs. IM 2 vector: `$F0 + 2·b`
    for the lowest set bit b of INT (bit 0 RX has the highest priority); the
@@ -258,7 +259,7 @@ TAKE costs 18–22 T per round trip (3–4 %): one `LD A,n; OUT (n),A` on the
 reply path. The estimate before measuring was ~12 T.
 
 **MP4 library** (`stdlib/meduza/chan.nanz`: `md_send` rendezvous, `md_post`
-depth-1, `md_recv`, `md_try_recv`, `md_close`, `md_exit`, `md_sleep_init`;
+depth-1, `md_recv`, `md_try_recv`, `md_close` (returns a result), `md_exit`, `md_sleep_init`;
 ports through `OUT (C),r`/`IN r,(C)` with B = 0, blocks with OTIR/INIR). The
 same ping-pong written in Nanz with it: round trip min 1505 / avg 1573 / max
 1605 T polling, 2227 / 2229 / 2231 T sleeping in HALT, i.e. 2.8–3.5× the
@@ -283,8 +284,16 @@ that finds ERR already set on its channel does nothing and returns
 `MD_REJECTED`; the error belongs to whoever caused it and `md_clear(ch)`
 (ABORT, EV_ERR acknowledged) is the explicit way back. An error raised by
 the call's own steps is returned as `MD_REJECTED` and cleaned up by the
-call (ABORT, EV_ERR acknowledged), so the next call starts clean; waits
-after the call's own COMMIT include ERR and, when sleeping, EV_ERR. A receive
+call (ABORT, and EV_ERR acknowledged when an ERR was cleared), so the next
+call starts clean; waits after the call's own COMMIT include ERR in the
+STATUS test but never put EV_ERR in MASK: that error is in STATUS before
+the wait, and EV_ERR is one bit per CPU, so a latch left by another
+object would wake every HALT (732 interrupts instead of 1 in the
+reviewer's repro). The library acknowledges EV_ERR only when it clears an
+ERR (`md_clear`, `md_discard`, a rejected call). `md_close` returns
+`MD_REJECTED` when ERR is set on the channel (CLOSE is refused: the
+receiver would wait for ever) and `MD_OK` once closed; `md_len` returns
+`MD_LEN_REJECTED` (`$FFFF`) under ERR. A receive
 whose length does not match the element (shorter or longer) returns
 `MD_REJECTED` and does not take it: the read is rewound and the element
 stays in the channel; `md_discard(ch)` drops it (ABORT, then TAKE only if

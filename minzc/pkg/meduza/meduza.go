@@ -69,7 +69,6 @@ type CPU struct {
 	mask    byte              // event mask (port $EB)
 	err     [256]bool         // protocol error per object, indexed by SELECT (STATUS bit 7)
 	lenQ    [NumChannels]bool // CMD LEN armed: the next DATA read on the channel is the length
-	rxOp    [NumChannels]int  // commit number of the element whose receive is in progress (0: none)
 	tx      [][]byte          // staged, uncommitted element per channel this CPU sends on
 	sig     []byte            // staged signal mask (events.go)
 	latch   [8]latch          // edge events (events.go)
@@ -198,15 +197,17 @@ func (m *Machine) Enabled() bool { return m.enabled }
 // Start starts (or restarts) CPU n at entry, at the machine's current time:
 // the earliest time of the other running CPUs, or its own if later. It is a
 // reset of the CPU and of its state in the device: SELECT, MASK, errors,
-// staged bytes, latched edges and scheduled NMIs are cleared. Channel and
-// barrier state is not the CPU's and stays.
+// staged bytes, a pending LEN, latched edges (EV_ERR included) and
+// scheduled NMIs are cleared, and so is what the CPU had half done in
+// shared objects (see below). Committed elements, CLOSE and completed
+// barrier generations stay.
 func (m *Machine) Start(n int, entry uint16) {
 	c := m.CPUs[n]
 	c.Core.Reset(entry)
 	c.started, c.exited = true, false
 	c.nmiAt, c.src, c.sel, c.mask, c.err = nil, 0, 0, 0, [256]bool{}
 	c.tx, c.sig, c.latch = make([][]byte, NumChannels), nil, [8]latch{}
-	c.lenQ, c.rxOp = [NumChannels]bool{}, [NumChannels]int{}
+	c.lenQ = [NumChannels]bool{}
 	// What the restarted program had half done in shared objects goes too:
 	// its arrival in a barrier's current generation (it will arrive again)
 	// and a partial read of an element it receives (it will read it again).

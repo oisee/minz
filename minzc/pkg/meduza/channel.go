@@ -153,12 +153,6 @@ func (ch *Channel) take(now int) {
 	ch.Taken++
 }
 
-// fail records a protocol error of c on the selected object: every device
-// operation acts on the object SELECT names, so ERR is per object (and per
-// CPU), not global. It stays set until the next operation on that object
-// starts (a DATA write that starts an element or a signal, an ARRIVE) or
-// until ABORT, so an error left by an earlier operation does not show on
-// later, unrelated ones.
 // fail records a protocol error of CPU c on the selected object. ERR is
 // sticky: only ABORT on that object (or Start) clears it, and until then
 // the object refuses c's operations (refused). Every new error raises the
@@ -225,17 +219,16 @@ func (m *Machine) in(c *CPU, a uint16) byte {
 }
 
 func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
+	if m.refused(c) { // sticky ERR: barrier reads too (ADR 0059 §2)
+		return 0xFF
+	}
 	if b := m.barrier(c); b != nil {
 		return b.seenGen(now)
-	}
-	if m.refused(c) {
-		return 0xFF
 	}
 	if ch == nil || !ch.rxReady(c, now) {
 		m.fail(c, now, "DATA read on %02X with no element", c.sel)
 		return 0xFF
 	}
-	m.startRx(c, ch)
 	if c.lenQ[c.sel] { // CMD LEN: this read is the unread length
 		c.lenQ[c.sel] = false
 		return byte(len(ch.slot) - ch.rd)
@@ -368,7 +361,7 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		}
 		c.err[c.sel] = false
 		if int(c.sel) < NumChannels {
-			c.lenQ[c.sel], c.rxOp[c.sel] = false, 0
+			c.lenQ[c.sel] = false
 		}
 		return
 	case CmdWait:
@@ -425,7 +418,6 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 			m.fail(c, now, "LEN on channel %d with no element for this CPU", n)
 			return
 		}
-		m.startRx(c, ch)
 		c.lenQ[n] = true
 	case CmdTake:
 		c.lenQ[n] = false
@@ -445,14 +437,5 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		c.tx[n] = nil // staged bytes could never be published
 	default:
 		m.fail(c, now, "command %d on channel %d", v, n)
-	}
-}
-
-// startRx marks the start of a receive operation on the selected channel
-// (the first DATA read or LEN of an element). ERR is sticky, so it does
-// not clear it; the commit number tells elements apart for the LEN query.
-func (m *Machine) startRx(c *CPU, ch *Channel) {
-	if c.rxOp[c.sel] != ch.Commits {
-		c.rxOp[c.sel] = ch.Commits
 	}
 }

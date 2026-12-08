@@ -39,7 +39,7 @@ fun write_chunk(count:u16)->u32 {
     md_select(md_output_channel)
     var s:u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
     if (s & MD_ST_TX) == 0 {
-        md_reject()
+        md_reject(s)
         return u32(131072)
     }
     md_out(MD_PORT_DATA, u8(count))
@@ -47,12 +47,12 @@ fun write_chunk(count:u16)->u32 {
     md_out(MD_PORT_CMD, MD_CMD_COMMIT)
     s = md_wait(MD_ST_TX | MD_ST_CLOSED | MD_ST_ERR)
     if (s & MD_ST_ERR) != 0 {
-        md_reject()
+        md_reject(s)
         return u32(131072)
     }
     return u32(count)
 }
 fun finish(direction:u8)->u8 {
-    if direction == 1 { md_close(md_output_channel) }
+    if direction == 1 { if md_close(md_output_channel) != MD_OK { return 1 } }
     return 0
 }
