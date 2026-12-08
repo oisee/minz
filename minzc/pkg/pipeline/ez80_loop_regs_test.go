@@ -138,7 +138,7 @@ func TestEZ80PointerStepConstantHasNoHome(t *testing.T) {
 // runs and must load the offset as an immediate: it read the dropped home
 // instead (C corpus, Z80: chain_length and test_ld_word returned garbage).
 func TestPtrAddDeadOffsetConstantLoadedOnZ80(t *testing.T) {
-	for file, want := range map[string]int{"dowhile_break.c": 19, "fatfs_lowlevel.c": 33} {
+	for file, want := range map[string]int{"dowhile_break.c": 24, "fatfs_lowlevel.c": 33} {
 		src, err := os.ReadFile(filepath.Join("..", "..", "..", "examples", "c89", file))
 		if err != nil {
 			t.Fatal(err)

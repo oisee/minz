@@ -1298,6 +1298,12 @@ func (g *z80cg) saveAccOperandIfLive(src Reg, inst *Inst) {
 	if src == NoReg || src == inst.Dst || !g.regsLiveAfterInst(inst)[src] {
 		return
 	}
+	// Already relocated off A (materializePendingAcc, an earlier save): the
+	// value is safe in its scratch home, and a second copy would only take
+	// another register.
+	if loc, ok := g.physOverride[src]; ok && loc != "A" {
+		return
+	}
 	scratch := g.freeScratch8(inst)
 	if scratch == "" {
 		scratch = g.spillLabel(src)
