@@ -1,0 +1,91 @@
+# Meduza interrupt recommendations
+
+Recommendation: implement the CPU 0 legacy frame interrupt first, then one deadline timer per CPU and a shared wait/interrupt dispatcher; add opt-in frame notifications next. Keep fixed IM 2 vectors and payload-free SIGNAL. Defer device-specific interrupt machinery until an actual device needs it.
+
+This is a design recommendation, not an implementation. References such as `events.go:8` are relative to `src/minzc/pkg/meduza/`; `chan.nanz` means `src/stdlib/meduza/chan.nanz`. New register names and encodings below are proposals.
+
+## Do now — in this order
+
+**1. Preserve the existing contract and distinguish legacy INT from Meduza INT.**
+
+The question's interrupt summary is correct: RX/TX_FREE/CLOSED are aggregate levels; BARRIER/SIGNAL/EV_ERR are latched edges; MASK filters delivery, and ACK clears only edges (`events.go:8–29`, `events.go:71–112`). CLOSED is receiver-only in PENDING, although both endpoints see it in STATUS (`events.go:83–85`, `channel.go:136–138`). SIGNAL accepts a little-endian 1–2-byte target mask, including self-targeting; nonexistent target bits are silently ignored (`events.go:214–235`).
+
+Keep those bit numbers and W1C semantics. Allocate **bit 3 = TIMER**, **bit 7 = VBLANK**, both latched edges, and add both to `edgeBits`. This fills the byte; it does not conflict with STATUS.DELIVERED or STATUS.ERR because STATUS and PENDING are separate registers (`channel.go:18–38`). Never derive all new event masks from STATUS bit positions.
+
+**2. CPU 0: a real legacy frame pulse, independent of MASK and ENABLE.**
+
+Currently `events()` returns zero before ENABLE and `step()` drives INT solely from those events; there is no legacy interrupt path (`events.go:71–74`, `meduza.go:332–340`). Also, this is only a compatibility scaffold: RAM is flat, ROM/MMU/contention are absent, and `New()` defaults to enabled Meduza, while `Options.Compat` must be requested (`meduza.go:45–48`, `meduza.go:97–100`, `meduza.go:169–189`). Make the eventual machine's normal reset choose the compatibility profile; retain an explicit native test constructor.
+
+Add a video clock with a configured reset phase, frame period, and INT pulse width. In compatibility mode, `INT0 = legacy_frame_active(now)` regardless of Meduza MASK; workers receive nothing. The pulse is a time interval, **not** a sticky edge: DI across the whole interval misses that frame, ACK cannot shorten it, and interrupt acceptance does not clear it. At each instruction/HALT boundary sample whether the interval is still active; do not queue missed legacy pulses.
+
+Use the selected machine's raster timing, not a host 20 ms ticker. As a concrete baseline, Fuse's profiles give original 128K **228 × 311 = 70,908 video T-states/frame**, with a **36-T pulse**; its Scorpion profile uses **224 × 312 = 69,888**, also 36 T. These are separate compatibility profiles, not one exact 50.000 Hz clock. Convert video time to master ticks with integer/rational phase accumulation, independently of CPU turbo. [Primary implementation: libspectrum timings](https://raw.githubusercontent.com/fuse-emulator/libspectrum/master/timings.c).
+
+Legacy acknowledge supplies **$FF**, including when legacy software selects IM 2; IM 1 still enters $0038. Preserve the IM 2 table read crossing from `I:$FF` to the next address. The existing core already reads `a` and `a+1` without forcing the low bit to zero (`core.go:184–205`). [Fuse's legacy interrupt implementation](https://raw.githubusercontent.com/fuse-emulator/fuse/master/z80/z80.c) documents the pulled-high bus and finite pulse.
+
+ENABLE should expose Meduza without silently stopping the display or its legacy IRQ. Add CPU-0-only `LEGACY_FRAME_EN`, reset to 1 in the compatibility profile, writable only after ENABLE. Native software does `DI`, installs its dispatcher/table, disables legacy IRQ, selects native subscriptions, then enables interrupts. If legacy and native sources coincide, grant legacy first and drive $FF; leave native requests pending. Track legacy separately in the trace rather than pretending it is a PENDING bit.
+
+**3. One timer per CPU, driven by one global timebase. Bring this part of MP7 forward.**
+
+Use one programmable comparator per CPU, with one-shot and periodic modes; software multiplexes task deadlines through its earliest outstanding deadline. CPU-local ownership avoids a shared timer becoming a scheduling bottleneck. All comparators use a **64-bit monotonic master-tick epoch** and a documented/readable master frequency. They continue through DI, MASK=0, HALT and arbitration stalls; CPU speed changes do not change deadline duration. Existing `Core.Time()` already uses master ticks and `TicksPerT` converts CPU T-states (`core.go:21–27`, `core.go:92–94`, `core.go:132–133`).
+
+Proposed minimal register transport: reserve SELECT **$F8 = local timer**, **$F9 = frame subscription**, **$FA = interrupt controls**. These fall between barriers $F0–$F7 and SIGNAL $FF (`channel.go:54–57`). Use existing DATA staging plus COMMIT, without adding ports or repurposing reserved DMA $EF. Dispatch these objects before the generic unconnected-channel failure (`channel.go:355–400`).
+
+For $F8, define COMMIT records `[0]` = DISARM, `[1, deadline:u64le]` = ARM_ONCE, `[2, deadline:u64le, period:u64le]` = ARM_PERIODIC. Reject malformed records and zero periods atomically through sticky object ERR/EV_ERR; leave the active timer unchanged. ABORT discards staging and clears that object's ERR, not its active deadline. Add command **SNAP=8** to capture an immutable DATA-readable tuple `(now, deadline, period, expirations:u64le each; armed:u8)`; reading consumes only the snapshot cursor. Expose the master frequency through the control object's snapshot.
+
+ARM replaces the previous timer generation, resets its expiration count and clears its old pending edge; an already-due deadline expires at COMMIT time, after that clear. DISARM stops future expirations but leaves any existing pending edge/count available for inspection and ACK. Restart cancels the comparator and clears local state, following the existing `Start` lifecycle (`meduza.go:198–209`); stale scheduled callbacks must carry a generation and be discarded.
+
+On expiration, latch TIMER regardless of MASK; W1C acknowledges it, with a same-tick expiration winning over ACK, as existing latches require (`events.go:40–66`). A periodic timer advances from its previous deadline, **never from handler time**: for `now >= D`, count `1 + floor((now-D)/P)` expirations and advance D by that many periods. Coalesce pending notifications, retain the expiration count, and use checked arithmetic. A late first periodic ARM catches up by that rule at COMMIT time; it does not inject events into the past.
+
+**4. Make future events part of scheduling and sleep correctness.**
+
+Replace `deadlocked()`'s `intLine(c, math.MaxInt)` shortcut with explicit queries for pending requests and future wake-capable deadlines (`meduza.go:314–327`). Asking a timer/video device to evaluate at infinity would either fabricate events or expand periodic events indefinitely. A running CPU in HALT with IFF1 set and an enabled TIMER/VBLANK route, or CPU 0 with legacy frame IRQ enabled, has a future wake source. DI+HALT with no eligible NMI remains deadlocked even if a masked timer is ticking. A CPU not started, or exited, is not awakened by these sources.
+
+Before sampling INT, and before timestamped device reads/writes, catch devices up to that CPU/access time. Preserve visibility by timestamp: an advanced CPU must not make a lagging CPU see a future frame or expiration. Specify same-tick ordering explicitly: due events occur at their deadline, ACK loses to a simultaneous set, and timer reprogramming follows the ARM rule above. Keep CPU tie-breaking/seeded perturbation deterministic; use no wall clock or goroutines (`meduza.go:291–310`, `events.go:31–38`).
+
+Initially retain the existing 4-T HALT stepping (`core.go:160–164`). Later fast-forward only when every runnable CPU sleeps, preserving HALT-cycle phase, refresh-register effects, the next observable event and the run budget. A periodic video source means some old “deadlock” runs correctly become budget-limited. Host pause stops virtual time; replay explicitly timestamps external input.
+
+Do not append one latch timestamp per missed periodic tick forever: `latch.sets` is an unbounded slice until ACK (`events.go:35–44`). For autonomous sources compute elapsed periods arithmetically and retain count/ACK-time information sufficient for each CPU's temporal view. Cross-CPU instruction timing remains approximate; do not claim cycle accuracy merely because the timer is deterministic (`meduza.go:36–43`).
+
+**5. Fix the wait runtime before enabling asynchronous timer/frame clients.**
+
+`md_wait` currently overwrites MASK and finally writes zero, while its condition checks only selected-channel STATUS (`chan.nanz:101–112`, `chan.nanz:174–188`). Simply OR-ing TIMER into its mask would repeatedly wake without completing a timed wait. Provide `wait(channel conditions, optional deadline)` with a shared dispatcher: under DI register interest, program the deadline, inspect channel state and timer count/pending, then execute EI;HALT only if neither is ready. Return an explicit timeout result; recheck after every wake. The dispatcher owns MASK for all active waits, rather than saving/restoring stale masks independently.
+
+The dispatcher must ACK timer/frame edges before reading their authoritative count/state, then recheck before sleeping; a concurrent event can cause an extra wake but cannot erase work silently. Save/restore SELECT in handlers and never interleave operations on the same staged object. Keep the NMI-safe return-around-HALT behavior already implemented at `chan.nanz:129–164`. Replace `md_sleep_init`'s RAM patch at $0038 with a native runtime installation path; it cannot overwrite a real Spectrum ROM or serve as its ROM ISR.
+
+Also address aggregate-level storms: any idle sending channel holds TX_FREE, and an observed closed input holds CLOSED forever; unrelated RX can repeatedly wake a wait (`events.go:76–85`, `channel.go:116–126`). Add per-CPU, per-channel RX/TX/CLOSED **interrupt-interest bitmaps**, reset to all ones for existing behavior. Apply them to INT aggregation only; preserve raw PENDING and STATUS. Through $FA COMMIT use `[interest-op, channel:u8, enable-bits:u8]`, low three bits selecting RX/TX/CLOSED interest. Register/recheck interest under DI; suppress idle TX and already-consumed EOF notifications. Document INT as `eligible_pending & MASK` once these filters exist, and select vectors from that same eligible set.
+
+**6. Keep IM 2 vectors fixed; make bus behavior explicit.**
+
+Retain lowest-bit priority and `$F0 + 2*b`: RX=$F0, TX=$F2, CLOSED=$F4, TIMER=$F6, BARRIER=$F8, SIGNAL=$FA, ERR=$FC, VBLANK=$FE. These are eight even table slots; I already relocates the table's high byte (`events.go:18–29`, `core.go:201–204`). Snapshot the winning source/vector for the acknowledge transaction; merely acknowledging the CPU must not clear a device latch. Centralize bus ownership so two sources never drive it together.
+
+Keep IM 1 at $0038 and IM 0 at **$FF / RST $38**; there is no use case for arbitrary injected instructions. However, the current adapter treats IM 0 differently from the provided vector internally (`core.go:184–191`). A pin-level router cannot infer IM from M1+IORQ alone. For this FPGA-only machine, explicitly export the soft core's interrupt-mode state to its local acknowledge mux: IM0 → $FF, IM2 → winning vector, IM1 → $FF (ignored). If a core cannot expose it, require a synchronized software bus-mode register instead; do not silently assume external hardware knows IM. [Zilog manual, interrupt response and pin definitions](https://map.grauw.nl/resources/cpu/z80.pdf).
+
+Fixed priority can starve TIMER behind persistent RX/TX/CLOSED. Each vector should enter a common dispatcher that examines all eligible pending sources, services elapsed deadlines first, gives channels bounded work quotas, and ACKs/masks handled sources before EI. Interest filtering prevents the most obvious permanent levels. A priority register alone would not fix a handler that leaves its source asserted.
+
+**7. Native frame/VBlank notifications: opt in, never broadcast by default.**
+
+Use the same global video phase for all CPUs. Define VBLANK precisely as the configured start of vertical blank; its phase relative to the legacy INT pulse belongs to the video profile. Each running CPU may subscribe through $F9 COMMIT `[enable:u8]`; subscriptions reset off. Subscription begins with the next boundary, without replaying compatibility-era frames. Disabling stops new edges; W1C clears any pending edge. SNAP returns `(frame_sequence:u64le, boundary_tick:u64le)` coherently. Interested workers receive bit 7; uninterested or unstarted workers do not wake. MASK affects interrupt delivery, not counting/latching for subscribed CPUs.
+
+This is separate from CPU 0's legacy pulse even when their timestamps coincide. Native CPU 0 normally disables the legacy route and subscribes to VBLANK, avoiding duplicate notifications. Frame timing belongs to video, not to one CPU's general-purpose timer.
+
+**8. Keep SIGNAL as one coalescing doorbell.**
+
+The 16-bit target mask already handles one target, arbitrary groups, broadcast and CPU 8. Keep zero mask as a no-op and ignore nonexistent CPU bits, documenting current behavior; enforce machine size 1–9 at construction, which `NewWith` currently does not validate (`events.go:227–235`, `meduza.go:174–192`). SIGNAL does not start workers; `Start` clears pending signals anyway (`meduza.go:198–209`).
+
+Do not add an overwrite-prone payload/reason register to SIGNAL. Send `{kind, sequence, payload}` through an ordinary channel, whose RX level already notifies the receiver. For an independent mailbox/state predicate, publish first, then SIGNAL; receiver ACKs the doorbell **before** draining/rechecking the predicate. SIGNAL is neither a message count nor a reliable queue: the existing ACK-window test explicitly expects pre-ACK signals to coalesce (`mp3_test.go:49–51`, `mp3_test.go:85–101`). No extra signal lines are justified yet.
+
+**9. Gate completion with focused emulator regressions.**
+
+Add tests for legacy pulse start/end and DI across a pulse; IM2 legacy $FF versus native $F0–$FE; simultaneous legacy/native arbitration; TIMER masked/unmasked, periodic catch-up, ACK-at-expiry, rearm/cancel/restart; EI/HALT/NMI windows; all-CPUs-HALT future wake; differing TicksPerT; and repeatable traces with fixed perturbation seeds. Update compatibility assertions to forbid *Meduza* interrupts before ENABLE, not legitimate ULA interrupts: the present test counts every INT as a failure (`compat_test.go:101–103`). Keep native channel-only golden tests isolated from optional video timing.
+
+## Later
+
+- **TimerEvent/VBlankEvent channels:** expose typed runtime adapters over the timer/frame sources above, so select/ADR 0053 users can consume `{source, sequence, deadline_or_frame_tick, elapsed_count}`. Implement these as software event streams first; the supplied snapshot does not contain the referenced HTML brief, so no additional wire ABI is assumed. Use a one-slot immutable record plus an accumulated count while full; on TAKE publish the accumulated successor. Never block the video clock or silently overwrite a partially read record. For any future hardware producer, generalize `Channel.From`/`Connect`, which currently require a CPU sender (`channel.go:67–71`, `channel.go:89–99`). Choose one delivery route per subscription: direct event bit or channel RX, avoiding duplicate notifications. A runtime may use the direct bit internally while presenting a channel API to its caller.
+- **MP6 sources:** DMA completion should publish a completion record/RX; DMA/link errors retain inspectable cause and raise EV_ERR. For MMU ownership violations, suppress the forbidden write, latch CPU/address/cause, then issue one NMI to the offending CPU. Gate on native mode and a running CPU; latch the first fault until explicit fault ACK, retain a sticky overflow indication for further faults, and prevent recursive NMI storms. The instruction is not rolled back; the handler diagnoses, redirects or terminates rather than blindly retrying (`src/docs/adr/0059-meduza-channels-as-0053-transport.md:189–194`).
+- **Optional vector base:** only if software needs the low-byte table area elsewhere, add per-CPU `VBASE`, reset $F0, writable under DI, restricted to multiples of $10; bus byte is `(VBASE & $F0) | (b << 1)`. It moves table slots, not priorities. Add a versioned indexed extension bank if eight source classes genuinely become insufficient; preserve the original MASK/PENDING ports and reserve $EF for DMA (`channel.go:18–20`).
+- **Per-device vectors, programmable priority and daisy chains:** defer until real peripherals or measured latency require them. Daisy-chain compatibility also requires in-service state and RETI end-of-service handling, not just another vector table; current `Core`/`Bus` expose no peripheral RETI callback (`core.go:17–39`, `core.go:65–70`). Z80N instruction support alone is not ZX Next interrupt-controller compatibility (`core.go:73–80`, `core.go:112–116`).
+
+## Don't
+
+- **No CPU→CPU NMI, including a nominal “CPU 0 supervisor” escape hatch, and no watchdog NMI now.** CPU identity is not a privilege boundary. Maskable SIGNAL/channels cover ordinary coordination; NMI would violate DI-protected runtime operations and exacerbate the already documented EI/HALT window. Preserve the host/debugger path and the planned tightly gated MMU trap. Existing host NMI is refused before ENABLE and for non-running CPUs, then sampled ahead of INT (`meduza.go:238–248`, `core.go:149–159`). A future operational watchdog needs a separate recovery specification, not an overloaded message mechanism.
+- Do not turn the legacy pulse into a W1C event, broadcast frame interrupts to every worker, use wall-clock timers, add arbitrary IM0 bus instructions, or widen the ISA to eZ80. Fix event eligibility, lifecycle and sleep composition before adding interrupt-controller features.
