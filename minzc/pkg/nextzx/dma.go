@@ -419,7 +419,9 @@ func (m *Machine) dmaStep() bool {
 	}
 	if dstIO {
 		if !isDMAPort(d.dst) {
+			m.dmaIO = true
 			m.out(d.dst, v)
+			m.dmaIO = false
 		}
 	} else {
 		m.write(d.dst, v)
