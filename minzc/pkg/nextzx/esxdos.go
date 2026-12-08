@@ -2,22 +2,25 @@ package nextzx
 
 // esxDOS / NextZXOS file traps for headless runs.
 //
-// When a file system is attached (AttachSD, or a .nex that asks for its
-// file handle) and slot 0 holds the ROM page, executing RST $08 is trapped:
+// When a file system is attached (AttachSD, a .nex that asks for its file
+// handle, a dot command or a .snx) and slot 0 holds the ROM page, executing
+// RST $08 is trapped:
 // the byte after the RST is the call number, the call is carried out on the
 // host and execution continues after that byte. Errors return with carry set
-// and the error code in A; success clears carry. File names are ASCIIZ at IX
-// (the convention for programs; dot commands, which pass HL, are not
-// supported), resolved inside the host directory: a leading '/' or a drive
-// prefix "X:" refers to the SD root, and a name that leaves the directory
-// (through "..", an absolute path or a symbolic link) is refused with
-// EACCES. The directory is read-only unless writing was enabled.
+// and the error code in A; success clears carry. File names and buffers are
+// at IX, or at HL while a dot command runs (the document's rule for dot
+// commands; dotsnx.go). Names are ASCIIZ, resolved inside the host
+// directory: a leading '/' or a drive prefix "X:" refers to the SD root,
+// and a name that leaves the directory (through "..", an absolute path or a
+// symbolic link) is refused with EACCES. The directory is read-only unless
+// writing was enabled.
 //
 // Calls (NextZXOS_and_esxDOS_APIs.pdf, tbblue docs/nextzxos, "The
 // esxDOS-compatible API"):
 //
 //	$89 M_GETSETDRV  A=0: get the default drive -> A = letter<<3 (C: = $10);
 //	                 A<>0: set it (bits 7-3) -> A with bits 2-0 cleared
+//	$8D M_GETHANDLE  -> A = handle of the running dot command's file
 //	$9A F_OPEN       A=drive (ignored), IX=name, B=mode -> A=handle
 //	$9B F_CLOSE      A=handle -> A=0
 //	$9D F_READ       A=handle, IX=buffer, BC=length -> BC=DE=read, HL=IX+BC
@@ -30,7 +33,8 @@ package nextzx
 //
 // Open modes (B): bit 0 read, bit 1 write, bits 3-2: 00 open existing,
 // 10 open or create, 01 create new (fails if it exists), 11 create or
-// truncate. Bit 6 (+3DOS header, DE = 8-byte buffer) is ignored. EOF on
+// truncate. Bit 6 (+3DOS header, DE = 8-byte buffer) is ignored. Handle 0
+// exists only after a .snx was loaded (the snapshot file, read-only). EOF on
 // read is not an error (BC < length). Error codes (A, carry set): 5 no such
 // file, 6 I/O error, 7 invalid, 8 access denied, 12 too many files open,
 // 13 bad file number, 16 is a directory, 18 already exists, 22 no such
@@ -88,6 +92,7 @@ type fileSys struct {
 	rate     float64 // bytes per second, 0 = unlimited
 	drive    byte    // default drive letter (0 = A), M_GETSETDRV
 	h        [16]*sdHandle
+	h0       *sdHandle // handle 0: the .snx file (dotsnx.go)
 }
 
 // AttachSD maps the esxDOS file calls to directory dir.
@@ -180,12 +185,25 @@ func (m *Machine) esxCall() {
 	fs := m.fs
 	ok := func() { c.F &^= 1 }
 	fail := func(code byte) { c.A = code; c.F |= 1 }
-	handle := func() *sdHandle {
-		i := int(c.A) - 1
-		if i < 0 || i >= len(fs.h) || fs.h[i] == nil {
+	slot := func() **sdHandle {
+		if c.A == 0 {
+			return &fs.h0
+		}
+		if int(c.A) > len(fs.h) {
 			return nil
 		}
-		return fs.h[i]
+		return &fs.h[c.A-1]
+	}
+	handle := func() *sdHandle {
+		if s := slot(); s != nil {
+			return *s
+		}
+		return nil
+	}
+	// Addresses come in IX, or in HL while a dot command runs (dotsnx.go).
+	addr := c.IX
+	if m.dot != nil && m.dot.on {
+		addr = c.HL
 	}
 	charge := func(n int) {
 		if fs.rate > 0 && n > 0 {
@@ -201,9 +219,16 @@ func (m *Machine) esxCall() {
 			c.A &^= 7
 		}
 		ok()
+	case 0x8D: // M_GETHANDLE: the running dot command's file
+		if m.dot == nil {
+			fail(esxENOCMD)
+			return
+		}
+		c.A = m.dot.handle
+		ok()
 	case 0x9A: // F_OPEN
 		mode := c.B
-		name := sdPath(m.cstring(c.IX()))
+		name := sdPath(m.cstring(addr()))
 		if fs.root == nil || name == "" {
 			fail(esxENOENT)
 			return
@@ -229,14 +254,14 @@ func (m *Machine) esxCall() {
 		case 0x0C:
 			flag |= os.O_CREATE | os.O_TRUNC
 		}
-		slot := -1
+		free := -1
 		for i := range fs.h {
 			if fs.h[i] == nil {
-				slot = i
+				free = i
 				break
 			}
 		}
-		if slot < 0 {
+		if free < 0 {
 			fail(esxENFILE)
 			return
 		}
@@ -250,8 +275,8 @@ func (m *Machine) esxCall() {
 			fail(esxEISDIR)
 			return
 		}
-		fs.h[slot] = &sdHandle{f: f, read: mode&1 != 0 || !wr, wr: wr}
-		c.A = byte(slot + 1)
+		fs.h[free] = &sdHandle{f: f, read: mode&1 != 0 || !wr, wr: wr}
+		c.A = byte(free + 1)
 		ok()
 	case 0x9B: // F_CLOSE
 		h := handle()
@@ -262,7 +287,7 @@ func (m *Machine) esxCall() {
 		if h.f != nil {
 			h.f.Close()
 		}
-		fs.h[c.A-1] = nil
+		*slot() = nil
 		c.A = 0
 		ok()
 	case 0x9D, 0x9E: // F_READ, F_WRITE
@@ -271,7 +296,7 @@ func (m *Machine) esxCall() {
 			fail(esxEBADF)
 			return
 		}
-		buf, n := c.IX(), int(c.BC())
+		buf, n := addr(), int(c.BC())
 		done := 0
 		if fn == 0x9D {
 			data := make([]byte, n)
@@ -317,7 +342,7 @@ func (m *Machine) esxCall() {
 			return
 		}
 		off := int64(c.BC())<<16 | int64(c.DE())
-		switch byte(c.IX()) { // seek mode in IXL (HL's L only for dot commands)
+		switch byte(addr()) { // seek mode in IXL (L for dot commands)
 		case 0:
 			h.pos = off
 		case 1:
@@ -354,7 +379,7 @@ func (m *Machine) esxCall() {
 		sz := h.size()
 		st := []byte{'*', 0x81, attr, 0, 0, 0, 0, byte(sz), byte(sz >> 8), byte(sz >> 16), byte(sz >> 24)}
 		for i, b := range st {
-			m.write(c.IX()+uint16(i), b)
+			m.write(addr()+uint16(i), b)
 		}
 		ok()
 	default:

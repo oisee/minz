@@ -44,7 +44,8 @@ const nextUsage = `mzx --model next: ZX Spectrum Next subset, headless or in a w
 Window or headless:
   The run is headless when any of --frames, --screenshot, --dump-frames, --every,
   --from, --wav, --psg, --until-halt, --profile, --profile-tag-port, --profile-fbcrc,
-  --profile-call, --profile-mark, --profile-events, --profile-summary, --profile-frames, --snap, --snap-dir, --peek, --stats, --trace-unmodelled or --headless is given;
+  --profile-call, --profile-mark, --profile-events, --profile-summary, --profile-frames, --snap, --snap-dir, --peek, --stats, --trace-unmodelled,
+  --nrlog, --nrlog-frames or --headless is given;
   otherwise the graphical mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
   --headless              run headless (50 frames unless --frames says otherwise)
   --window                open the window even with --frames N, which then quits after
@@ -65,7 +66,16 @@ Window or headless:
   frame, CPU speed and PAUSED/TURBO.
 
 Loading (both modes):
-  --nex FILE              load a .nex (Layer 2 / ULA loading screens, file handle option) and start it
+  --nex FILE              load a .nex (Layer 2 / ULA / LoRes loading screens, file handle option) and start it
+  --dot FILE              start a NextZXOS dot command as the system does: its first 8 KB at $2000
+                          in DivMMC RAM (the overlay hides MMU0/1 writes), PC = $2000, HL = the
+                          arguments or 0, BC = the command line, IM 1 with interrupts on, the
+                          file open after 8 KB (M_GETHANDLE), esxDOS addresses in HL; RST $10/$18
+                          call the --rom image (give the 48K ROM), RST $20 continues at HL, and
+                          the command's return ends the run (its result is printed)
+  --dot-args "TEXT"       the argument string for --dot (default none: HL = 0)
+  --snx FILE              load a .snx (a .sna snapshot started in Next mode; 64 KB or more = 128K)
+                          and open file handle 0 on it for esxDOS reads
   --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE);
                           ADDR is hex, with or without $ or 0x: code.bin@8000 = code.bin@$8000
   --load FILE@ADDR        load a binary through the current MMU (repeatable); ADDR is hex
@@ -95,12 +105,20 @@ Headless outputs:
   --trace-unmodelled      after the run, list the NextRegs and ports the program used that
                           the model ignores (writes, reads, first frame), nonzero UART/DMA
                           interrupt enables, whether hw IM2, ULANext and the beeper were used,
-                          and the CTC channels' ZC/TO counts
+                          LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
   --mouse-click N         hold the Kempston mouse's left button during frames N to N+4
                           (repeatable; frames counted from 0)
+  --nrlog FILE            write one line per NextReg write the program makes (streamed):
+                          "frame line t reg val pc src" with frame from 0, line = the video line
+                          $1E/$1F reads, t = 3.5 MHz T from the frame interrupt, reg/val/pc hex,
+                          src port ($243B/$253B), nextreg (Z80N NEXTREG), copper (pc = index
+                          of the MOVE) or dma (a DMA transfer to $253B; pc of the stalled CPU).
+                          Loader writes (--nex and the other loaders) are not logged
+  --nrlog-frames FROM-TO  with --nrlog: only writes in frames FROM..TO (inclusive, either
+                          end may be left out)
 
 Per-frame profile:
   --profile FILE.jsonl    write one JSON line per frame and a max/mean summary to stderr:
@@ -169,12 +187,12 @@ attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
 priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen
-and ULANext, esxDOS file traps, .nex loading as the official loader does it
-(28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
+and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
+(28 MHz, register reset), dot commands and .snx snapshots started as NextZXOS starts them, TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA, the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
 port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
-ULA+/LoRes/Timex modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
+ULA+, the Timex screen modes, NextZXOS beyond the file calls and the dot/.snx start, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
@@ -187,6 +205,7 @@ type nextConfig struct {
 	fs                        *flag.FlagSet
 	set                       map[string]bool // flags given explicitly
 	nex, runF, rom, video, sd string
+	dot, dotArgs, snx         string
 	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
 	clicks                    multiFlag
@@ -200,6 +219,7 @@ type nextConfig struct {
 	profCalls, profMarks      multiFlag
 	profEvents, profSummary   string
 	profFrames                string
+	nrlog, nrlogFrames        string
 	snapDir                   string
 	window, headless, noAudio bool
 	scale                     int
@@ -209,7 +229,8 @@ type nextConfig struct {
 // or check only exists there. --frames is among them unless --window is given.
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
 	"until-halt", "profile", "profile-tag-port", "profile-fbcrc",
-	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click"}
+	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click",
+	"nrlog", "nrlog-frames"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -219,6 +240,9 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.String("model", "next", "")
 	fs.StringVar(&c.nex, "nex", "", "")
 	fs.StringVar(&c.runF, "run", "", "")
+	fs.StringVar(&c.dot, "dot", "", "")
+	fs.StringVar(&c.dotArgs, "dot-args", "", "")
+	fs.StringVar(&c.snx, "snx", "", "")
 	fs.Var(&c.loads, "load", "")
 	fs.Var(&c.pageLoads, "load-page", "")
 	fs.StringVar(&c.rom, "rom", "", "")
@@ -248,6 +272,8 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.profEvents, "profile-events", "", "")
 	fs.StringVar(&c.profSummary, "profile-summary", "", "")
 	fs.StringVar(&c.profFrames, "profile-frames", "", "")
+	fs.StringVar(&c.nrlog, "nrlog", "", "")
+	fs.StringVar(&c.nrlogFrames, "nrlog-frames", "", "")
 	fs.IntVar(&c.snap, "snap", -1, "")
 	fs.StringVar(&c.snapDir, "snap-dir", "", "")
 	fs.BoolVar(&c.window, "window", false, "")
@@ -295,8 +321,8 @@ func (c *nextConfig) wantsWindow(windowBuild bool) (bool, error) {
 	return true, nil
 }
 
-// errNoProgram: neither --nex nor --run was given.
-var errNoProgram = errors.New("no program: give --nex FILE or --run FILE@ADDR")
+// errNoProgram: no program to start was given.
+var errNoProgram = errors.New("no program: give --nex FILE, --dot FILE, --snx FILE or --run FILE@ADDR")
 
 // splitNextArg splits FILE@NUMBER. A number with $, 0x or # is hex; a bare
 // number is read in bareBase: 16 for addresses (as --run and --load of the
@@ -379,7 +405,36 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 		}
 		m.Load(uint16(a), b)
 	}
+	n := 0
+	for _, s := range []string{c.nex, c.dot, c.snx, c.runF} {
+		if s != "" {
+			n++
+		}
+	}
+	if n > 1 {
+		return fail(errors.New("give only one of --nex, --dot, --snx and --run"))
+	}
+	if c.dotArgs != "" && c.dot == "" {
+		return fail(errors.New("--dot-args needs --dot FILE"))
+	}
 	switch {
+	case c.dot != "":
+		b, err := os.ReadFile(c.dot)
+		if err != nil {
+			return fail(err)
+		}
+		name := strings.ToLower(strings.TrimSuffix(filepath.Base(c.dot), filepath.Ext(c.dot)))
+		if err := m.LoadDot(name, b, c.dotArgs); err != nil {
+			return fail(err)
+		}
+	case c.snx != "":
+		b, err := os.ReadFile(c.snx)
+		if err != nil {
+			return fail(err)
+		}
+		if err := m.LoadSNX(b); err != nil {
+			return fail(err)
+		}
 	case c.nex != "":
 		b, err := os.ReadFile(c.nex)
 		if err != nil {
@@ -440,6 +495,11 @@ func runNextHeadless(c *nextConfig) {
 	defer m.Close()
 	if c.unmod {
 		m.TrackUnmodelled(true)
+	}
+	if closeLog, err := setupNRLog(c, m); err != nil {
+		log.Fatal(err)
+	} else {
+		defer closeLog()
 	}
 	split := func(s string) (string, int) {
 		f, n, err := splitNextArg(s, 10)
@@ -532,6 +592,10 @@ func runNextHeadless(c *nextConfig) {
 			m.MouseButtons(b)
 		}
 		m.RunFrame()
+		if done, how := m.DotExit(); done {
+			fmt.Printf("dot command returned in frame %d: %s\n", i, how)
+			*frames = i + 1
+		}
 		if ev != nil {
 			if err := prof.Err(); err != nil {
 				log.Fatal(err)
@@ -674,7 +738,7 @@ func setupNextEvents(c *nextConfig, prof *nextzx.Profiler) (*nextEvents, error) 
 		}
 	}
 	if c.profFrames != "" {
-		from, to, err := parseFrameRange(c.profFrames)
+		from, to, err := parseFrameRange("--profile-frames", c.profFrames)
 		if err != nil {
 			return nil, err
 		}
@@ -691,9 +755,42 @@ func setupNextEvents(c *nextConfig, prof *nextzx.Profiler) (*nextEvents, error) 
 	return e, nil
 }
 
-// parseFrameRange reads FROM-TO, N-, -N or N (decimal, inclusive).
-func parseFrameRange(s string) (uint64, uint64, error) {
-	bad := fmt.Errorf("--profile-frames %q: want FROM-TO (decimal frame numbers, either end optional)", s)
+// setupNRLog applies --nrlog and --nrlog-frames; the returned function
+// flushes and closes the log (fatal on a write error).
+func setupNRLog(c *nextConfig, m *nextzx.Machine) (func(), error) {
+	if c.nrlog == "" {
+		if c.nrlogFrames != "" {
+			return nil, errors.New("--nrlog-frames needs --nrlog FILE")
+		}
+		return func() {}, nil
+	}
+	from, to := uint64(0), uint64(math.MaxUint64)
+	if c.nrlogFrames != "" {
+		var err error
+		if from, to, err = parseFrameRange("--nrlog-frames", c.nrlogFrames); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.Create(c.nrlog)
+	if err != nil {
+		return nil, err
+	}
+	m.LogNextRegs(f, from, to)
+	return func() {
+		err := m.FlushNextRegLog()
+		m.LogNextRegs(nil, 0, 0)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			log.Fatalf("--nrlog: %v", err)
+		}
+	}, nil
+}
+
+// parseFrameRange reads FROM-TO, N-, -N or N (decimal, inclusive) for flag.
+func parseFrameRange(flag, s string) (uint64, uint64, error) {
+	bad := fmt.Errorf("%s %q: want FROM-TO (decimal frame numbers, either end optional)", flag, s)
 	a, b, ok := strings.Cut(s, "-")
 	if !ok {
 		b = a

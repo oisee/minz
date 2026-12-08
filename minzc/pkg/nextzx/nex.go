@@ -30,17 +30,35 @@ import (
 // reads it only then), Layer 2 256x192 49152 bytes, ULA 6912, LoRes / HiRes /
 // HiColour 12288 each, Layer 2 320x256 / 640x256 81920, tilemap no data
 // (its map is in bank 5). The loader shows a Layer 2 screen from banks 9-11
-// (9-13 for 320x256 / 640x256) and the ULA screen from bank 5; the palette
-// goes to the first Layer 2 palette (the tilemap palette for a tilemap
-// screen). LoRes and Timex screens are refused (those modes are not
-// modelled).
+// (9-13 for 320x256 / 640x256), the ULA screen from bank 5 and the LoRes
+// screen from bank 5 ($4000 and $6000, 6144 bytes each); the palette goes
+// to the first Layer 2 palette, or with a LoRes screen to the first ULA
+// palette with ULANext on ($43 = $01, nexload.asm line 430), or (V1.3, not
+// in the official loader, which refuses V1.3 files) to the tilemap palette
+// for a tilemap screen. Each screen sets port $123B (Layer 2 on for the
+// Layer 2 screen, off otherwise), $15 (1, or $81 for LoRes) and port $FF
+// (0, or 3 for LoRes) as nexload.asm lines 440-477 do; the last one loaded
+// wins. Timex HiRes / HiColour screens are refused (not modelled). The
+// border is the header's (byte 11) only when a loading screen is present,
+// else 0 (nexload.asm lines 319 and 512).
 //
-// Unless byte 134 asks to preserve them, the registers are reset as
-// nexload.asm does: CPU 28 MHz ($07 = 3), Layer 2 banks 9 / 12, global
-// transparency $E3, $15 = 1 (sprites on, SLU), Layer 2 scroll 0, all four
-// clip windows reset, the ULA palette set to the loader's 16 colours
-// repeated, Layer 2 and sprite palettes RRRGGGBB = index, fallback colour 0,
-// sprite transparency $E3, copper stopped, MMU0-1 = ROM.
+// For every file nexload.asm first (loadbig, lines 249-284 and 319-320)
+// sets 14 MHz, $42 = 15, $43 = 0, ULA palette entry $18 = $E3 through
+// $40/$41, port $123B = 0, $15 = 1, MMU2-7 = banks 5, 2, 0, the border to 0
+// and the attributes $5800-$5AFF to 0. Unless byte 134 asks to preserve
+// them, the registers are then reset (lines 326-407): copper stopped, $06
+// DivMMC automatic paging off and Multiface on, $08 bits 7, 6, 3, 2, 1 set
+// and 5, 0 clear (bit 4, the speaker, kept), CPU 28 MHz ($07 = 3), Layer 2
+// banks 9 / 12, global transparency $E3, $15 = 1 (sprites on, SLU), Layer 2
+// scroll 0, all four clip windows reset, LoRes scroll 0, $42 = 15, the ULA
+// palette set to the loader's 16 colours repeated, Layer 2 and sprite
+// palettes RRRGGGBB = index, fallback colour 0, sprite transparency $E3,
+// MMU0-1 = ROM. The palette writes leave $43 = $20 (the first sprite
+// palette selected for writing, auto-increment on, ULANext off) and the
+// index $40 at 0 after its wrap; nothing later in the loader writes $43
+// unless a loading-screen palette follows ($43 = $10, or $01 for LoRes).
+// So a program that writes $40/$41 without setting $43 changes the sprite
+// palette, on the machine as here (lines 400-403).
 //
 // File handle (140-141): 0 = no handle; 1-$3FFF = BC holds the handle of
 // the .nex file (B = 0), open for reading just after the last bank; $4000
@@ -53,8 +71,9 @@ import (
 // line buffer, 158 loading bar position.
 //
 // UNVERIFIED: the interrupt state at entry (the loader jumps through RST
-// $20 into NextZXOS; here DI) and the machine state beyond the registers
-// the loader resets (here the state New gives).
+// $20 into NextZXOS; here DI), whether NextZXOS's RST $20 changes any
+// register on the way, and the machine state beyond the registers the
+// loader sets (here the state New gives).
 
 // nexLoaderULA is the ULA palette nexload.asm programs (RRRGGGBB, written
 // through NextReg $41): black, blue, red, magenta, green, cyan, yellow,
@@ -67,14 +86,14 @@ var nexLoaderULA = [16]byte{
 type nexScreen struct {
 	bit, flags2 byte
 	size        int
-	l2mode      int // -1: not Layer 2
+	l2mode      int // -1: ULA, Timex or tilemap, -2: LoRes
 	name        string
 }
 
 var nexScreens = []nexScreen{
 	{bit: 0x01, size: 49152, l2mode: 0, name: "Layer 2 256x192"},
 	{bit: 0x02, size: 6912, l2mode: -1, name: "ULA"},
-	{bit: 0x04, size: 12288, l2mode: -1, name: "LoRes"},
+	{bit: 0x04, size: 12288, l2mode: -2, name: "LoRes"},
 	{bit: 0x08, size: 12288, l2mode: -1, name: "Timex HiRes"},
 	{bit: 0x10, size: 12288, l2mode: -1, name: "Timex HiColour"},
 	{bit: 0x40, flags2: 1, size: 81920, l2mode: 1, name: "Layer 2 320x256"},
@@ -82,15 +101,35 @@ var nexScreens = []nexScreen{
 	{bit: 0x40, flags2: 3, size: 0, l2mode: -1, name: "tilemap"},
 }
 
+// nexPreamble is what nexload.asm does for every file before the register
+// reset (loadbig, lines 249-284; Set14mhz is NextReg $07 = 2).
+func (m *Machine) nexPreamble() {
+	for _, rv := range [][2]byte{
+		{0x07, 2}, {0x42, 15}, {0x43, 0}, {0x43, 0}, {0x40, 0x18}, {0x41, 0xE3},
+	} {
+		m.SetNextReg(rv[0], rv[1])
+	}
+	m.out(0x123B, 0)
+	m.SetNextReg(0x15, 1)
+	for i, p := range []byte{10, 11, 4, 5, 0, 1} {
+		m.SetNextReg(byte(0x52+i), p)
+	}
+}
+
 // nexResetRegs is the register reset of nexload.asm (byte 134 = 0).
 func (m *Machine) nexResetRegs() {
+	m.SetNextReg(0x62, 0)
+	m.SetNextReg(0x61, 0)
+	m.SetNextReg(0x06, m.Regs[0x06]&^0x10|0x08) // lines 333-347: DivMMC automap off, Multiface on
+	m.SetNextReg(0x08, m.Regs[0x08]&^0x21|0xCE) // lines 351-361
 	for _, rv := range [][2]byte{
-		{0x62, 0}, {0x61, 0}, {0x07, 3}, {0x12, 9}, {0x13, 12}, {0x14, 0xE3}, {0x15, 1},
+		{0x07, 3}, {0x12, 9}, {0x13, 12}, {0x14, 0xE3}, {0x15, 1},
 		{0x16, 0}, {0x17, 0}, {0x1C, 0x0F},
 		{0x18, 0}, {0x18, 255}, {0x18, 0}, {0x18, 191},
 		{0x19, 0}, {0x19, 255}, {0x19, 0}, {0x19, 191},
 		{0x1A, 0}, {0x1A, 255}, {0x1A, 0}, {0x1A, 191},
 		{0x1B, 0}, {0x1B, 159}, {0x1B, 0}, {0x1B, 255},
+		{0x2D, 0}, {0x32, 0}, {0x33, 0},
 		{0x43, 0}, {0x42, 15}, {0x40, 0},
 	} {
 		m.SetNextReg(rv[0], rv[1])
@@ -128,7 +167,7 @@ func (m *Machine) LoadNEX(b []byte) error {
 		if flags&s.bit == 0 || s.flags2 != 0 && s.flags2 != b[152] {
 			continue
 		}
-		if s.l2mode < 0 && s.bit != 0x02 && s.flags2 != 3 {
+		if s.l2mode == -1 && s.bit != 0x02 && s.flags2 != 3 {
 			return fmt.Errorf("nex: %s loading screen not supported", s.name)
 		}
 		screens = append(screens, s)
@@ -136,6 +175,9 @@ func (m *Machine) LoadNEX(b []byte) error {
 	if flags&0x40 != 0 && len(screens) == 0 || flags&0x20 != 0 {
 		return fmt.Errorf("nex: unknown loading-screen flags %02X/%02X", flags, b[152])
 	}
+	m.nexPreamble()
+	m.border = 0 // lines 319-320: border 0, attributes cleared
+	clear(m.pages[10][0x1800:0x1B00])
 	if b[134] == 0 {
 		m.nexResetRegs()
 	}
@@ -144,7 +186,10 @@ func (m *Machine) LoadNEX(b []byte) error {
 			return errors.New("nex: palette truncated")
 		}
 		sel := byte(0x10) // first Layer 2 palette
-		if flags&0x40 != 0 && b[152] == 3 {
+		switch {
+		case flags&0x04 != 0:
+			sel = 0x01 // line 430: first ULA palette, ULANext on
+		case flags&0x40 != 0 && b[152] == 3:
 			sel = 0x30 // first tilemap palette
 		}
 		m.SetNextReg(0x43, sel)
@@ -165,9 +210,18 @@ func (m *Machine) LoadNEX(b []byte) error {
 			for i, r := range []byte{0x6B, 0x6C, 0x6E, 0x6F} {
 				m.SetNextReg(r, b[154+i])
 			}
-		case s.l2mode < 0: // ULA
+		case s.l2mode == -1: // ULA (lines 448-461)
 			copy(m.pages[10][:], data)
-		default:
+			m.out(0x123B, 0)
+			m.SetNextReg(0x15, 1)
+			m.setPortFF(0)
+		case s.l2mode == -2: // LoRes (lines 462-477): $4000 and $6000 of bank 5
+			copy(m.pages[10][:], data[:6144])
+			copy(m.pages[11][:], data[6144:])
+			m.out(0x123B, 0)
+			m.SetNextReg(0x15, 0x81)
+			m.setPortFF(3)
+		default: // Layer 2 (lines 440-447)
 			m.SetNextReg(0x12, 9)
 			m.LoadPages(18, data)
 			l2 := m.Regs[0x70]&0xC0 | byte(s.l2mode)<<4
@@ -175,8 +229,13 @@ func (m *Machine) LoadNEX(b []byte) error {
 				l2 |= b[138] & 15 // palette offset
 			}
 			m.SetNextReg(0x70, l2)
-			m.SetNextReg(0x69, 0x80)
+			m.out(0x123B, 2)
+			m.SetNextReg(0x15, 1)
+			m.setPortFF(0)
 		}
+	}
+	if len(screens) > 0 {
+		m.border = b[11] & 7 // line 512: the header's border only with a loading screen
 	}
 	if v13 && b[153] == 1 { // copper block: loaded and started with mode 01
 		if off+2048 > len(b) {
@@ -213,7 +272,6 @@ func (m *Machine) LoadNEX(b []byte) error {
 	for i, p := range []byte{ROMPage, ROMPage, 10, 11, 4, 5, 2 * entry, 2*entry + 1} {
 		m.SetNextReg(byte(0x50+i), p)
 	}
-	m.border = b[11] & 7
 	m.CPU.SetSP(uint16(b[12]) | uint16(b[13])<<8)
 	m.CPU.SetPC(uint16(b[14]) | uint16(b[15])<<8)
 	m.CPU.IFF1, m.CPU.IFF2 = 0, 0

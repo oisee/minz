@@ -152,10 +152,11 @@ func (m *Machine) copperExec(now int) {
 			c.sub = 0
 			return
 		}
+		at := c.pc
 		c.pc = (c.pc + 1) & 1023
 		if r := byte(ins >> 8); r != 0 {
 			c.sub += 2
-			m.SetNextReg(r, byte(ins))
+			m.nextRegFrom(nrSrcCopper, r, byte(ins), now, uint16(at))
 			if c.mode == 0 { // the copper stopped itself
 				return
 			}

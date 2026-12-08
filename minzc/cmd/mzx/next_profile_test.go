@@ -192,13 +192,13 @@ func TestRunNextCallProfile(t *testing.T) {
 
 func TestParseFrameRange(t *testing.T) {
 	for s, w := range map[string][2]uint64{"3-7": {3, 7}, "5-": {5, 1<<64 - 1}, "-9": {0, 9}, "4": {4, 4}} {
-		a, b, err := parseFrameRange(s)
+		a, b, err := parseFrameRange("--profile-frames", s)
 		if err != nil || a != w[0] || b != w[1] {
 			t.Fatalf("%q: %d %d %v", s, a, b, err)
 		}
 	}
 	for _, s := range []string{"", "-", "x", "9-3", "1-2-3"} {
-		if _, _, err := parseFrameRange(s); err == nil {
+		if _, _, err := parseFrameRange("--profile-frames", s); err == nil {
 			t.Fatalf("%q accepted", s)
 		}
 	}
