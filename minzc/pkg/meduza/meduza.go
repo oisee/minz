@@ -70,6 +70,7 @@ type CPU struct {
 	err      [256]bool         // protocol error per object, indexed by SELECT (STATUS bit 7)
 	lenQ     [NumChannels]bool // CMD LEN armed: the next DATA read on the channel is the length
 	interest [NumChannels]byte // per channel: which levels raise INT (CmdArm; all after reset)
+	legacy   bool              // the INT presented for this step is the legacy frame pulse
 	tx       [][]byte          // staged, uncommitted element per channel this CPU sends on
 	sig      []byte            // staged signal mask (events.go)
 	latch    [8]latch          // edge events (events.go)
@@ -104,7 +105,11 @@ func (b cpuBus) Begin(k StepKind, pc uint16, op byte) {
 	now := c.Core.Time()
 	switch k {
 	case StepInt:
-		m.event(now, c, pc, OpInt, 0, c.src)
+		if c.legacy {
+			m.event(now, c, pc, OpInt, 0xFF, 0) // port $FF marks the legacy frame pulse
+		} else {
+			m.event(now, c, pc, OpInt, 0, c.src)
+		}
 	case StepNMI:
 		m.event(now, c, pc, OpNMI, 0, 0)
 	case StepInstr:
@@ -121,7 +126,9 @@ type Machine struct {
 	used []*Channel // connected channels in channel number order
 	bar  [NumBarriers]*Barrier
 
-	enabled bool // Meduza ports and events visible (false only in compat mode before the key)
+	enabled bool   // Meduza ports and events visible (false only in compat mode before the key)
+	frame   *Frame // frame timebase, nil when off
+	intCtl  byte   // interrupt control (SELECT $FA)
 
 	portHighMask, portHigh byte
 	rng                    *rng // permutation mode, nil when off
@@ -149,6 +156,9 @@ type Options struct {
 	ISA []ISA
 	// Perturb, when not nil, turns on the permutation mode.
 	Perturb *Perturb
+	// Frame, when not nil, runs the frame timebase and CPU 0's legacy frame
+	// interrupt (frame.go). Off by default.
+	Frame *Frame
 	// PortHighMask and PortHigh decode the high address byte of Meduza
 	// ports: a port answers when (A15-A8 xor PortHigh) & PortHighMask == 0.
 	// The default 0 ignores the high byte (needed for OTIR/INIR blocks).
@@ -173,6 +183,10 @@ func New(n int) *Machine { return NewWith(n, Options{}) }
 // NewWith is New with options.
 func NewWith(n int, opt Options) *Machine {
 	m := &Machine{enabled: !opt.Compat, portHighMask: opt.PortHighMask, portHigh: opt.PortHigh}
+	if opt.Frame != nil {
+		f := *opt.Frame
+		m.frame, m.intCtl = &f, IntCtlLegacyFrame
+	}
 	if p := opt.Perturb; p != nil {
 		m.rng, m.maxD = &rng{p.Seed}, p.MaxDelay
 	}
@@ -245,8 +259,6 @@ func (m *Machine) NMI(n int) error { return m.NMIAt(n, m.CPUs[n].Time()) }
 func (m *Machine) NMIAt(n, t int) error {
 	c := m.CPUs[n]
 	switch {
-	case !m.enabled:
-		return fmt.Errorf("cpu%d: NMI refused: Meduza not enabled", n)
 	case !c.Running():
 		return fmt.Errorf("cpu%d: NMI refused: CPU not running", n)
 	}
@@ -324,7 +336,7 @@ func (m *Machine) deadlocked() bool {
 			continue
 		}
 		s := c.Core.State()
-		if !s.Halted || len(c.nmiAt) > 0 || s.IFF1 && m.intLine(c, math.MaxInt) != 0 {
+		if !s.Halted || len(c.nmiAt) > 0 || s.IFF1 && (m.intLine(c, math.MaxInt) != 0 || m.timedWake(c)) {
 			return false
 		}
 	}
@@ -340,7 +352,13 @@ func (m *Machine) step(c *CPU) bool {
 		c.Core.PulseNMI()
 	}
 	c.src = m.intLine(c, now)
-	c.Core.SetINT(c.src != 0, intVector(c.src))
+	c.legacy = m.legacyPulse(c, now)
+	switch {
+	case c.legacy: // the frame pulse first; a Meduza request stays pending
+		c.Core.SetINT(true, 0xFF)
+	default:
+		c.Core.SetINT(c.src != 0, intVector(c.src))
+	}
 	if _, err := c.Core.Step(); err != nil {
 		m.Errors = append(m.Errors, fmt.Sprintf("t=%d cpu%d %v", now, c.ID, err))
 		return false

@@ -20,6 +20,9 @@ const (
 const vectorBase = 0xF0
 
 func intVector(src byte) byte {
+	if src == 0 {
+		return 0xFF // no Meduza source: the floating bus
+	}
 	b := byte(0)
 	for src != 0 && src&1 == 0 {
 		src >>= 1

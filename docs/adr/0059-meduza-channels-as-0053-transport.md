@@ -152,7 +152,7 @@ of borrowed pointers open.
    for it: CMD `$10|bits` on a channel (bits: RX, TX_FREE, CLOSED) sets what
    it raises on INT, per CPU, by channel number (connected or not); after
    reset every channel is armed for all three. Arming filters INT only:
-   PENDING and STATUS show every level. `$E9` reads the lowest channel
+   PENDING and STATUS show every level (built). `$E9` reads the lowest channel
    raising the highest-priority armed level (RX, then TX_FREE, then CLOSED,
    the vector order). Without it a CPU waiting for RX on one channel was
    woken over and over by an idle sender's TX_FREE or a closed input's
@@ -341,26 +341,28 @@ Advice from codex astra and Fable, independently; decisions recorded in
 
 - **Fix first (built):** per-channel arming (§6); the library keeps the
   program's MASK, arms only the channel it waits on, and has an IM 2 sleep
-  path that leaves `$0038` alone. **Next:** the deadlock check learns future
-  timed wakes; periodic sources are computed as a function of time (no
-  growing latch); the CPU 0 compatibility test allows the legacy frame INT
-  and forbids only Meduza INT.
-- **Frame timebase** from a machine profile (line length, line count, pulse
+  path that leaves `$0038` alone. The deadlock check counts a future frame
+  pulse as a wake (built). **Next:** periodic sources (timer, VIDEO) are
+  computed as a function of time (no growing latch).
+- **Frame timebase (built, `Options.Frame`, `frame.go`)** from a machine profile (line length, line count, pulse
   length: 128K 228 × 311 T, Scorpion 224 × 312 T), shared by the frame
   interrupt, the line interrupt and later the video.
-- **CPU 0 legacy frame INT:** a ~36 T pulse, not latched (lost under DI as on
-  a Spectrum), `$FF` on the bus, outside ENABLE and MASK; off by default in
-  the emulator so golden traces stay; after ENABLE on, with a CPU 0 control
-  bit to turn it off. `intVector` with no Meduza source gives `$FF`.
+- **CPU 0 legacy frame INT (built):** a 36 T pulse, not latched (lost under
+  DI as on a Spectrum), `$FF` on the bus, outside ENABLE and MASK; taken
+  before a coinciding Meduza request, which stays pending; off unless the
+  machine has a frame profile, so golden traces stay; after ENABLE CPU 0
+  turns it off with bit 0 of the interrupt control object (SELECT `$FA`,
+  DATA, CPU 0 only). `intVector` with no Meduza source gives `$FF`. The
+  trace marks a legacy acceptance with port `$FF`.
 - **Timer per CPU:** event bit 3 TIMER (`$F6`), master-clock ticks, one-shot
   and periodic, 32-bit, latched; built before MP-NET.
 - **VIDEO, event bit 7 (`$FE`), opt-in per CPU:** causes VBLANK and RASTER
   (a line compare, line granularity, compare on the fly so a handler can
   re-arm a later line in the same frame). An arbitrary fraction of a frame
   is a one-shot timer at frame start + frame × p / q.
-- **NMI:** the host/debugger NMI is allowed in compatibility mode too (a
-  Scorpion Magic button); Meduza NMI sources (the MMU trap) only after
-  ENABLE. No CPU→CPU NMI, no watchdog NMI.
+- **NMI (built for the host):** the host/debugger NMI is allowed in
+  compatibility mode too (a Scorpion Magic button); Meduza NMI sources (the
+  MMU trap) only after ENABLE. No CPU→CPU NMI, no watchdog NMI.
 - **Later:** a per-CPU "who signalled" register (for the MP5 scheduler);
   CPU 0 START/STOP of other CPUs; a watchdog that restarts a CPU and raises
   EV_ERR on CPU 0.

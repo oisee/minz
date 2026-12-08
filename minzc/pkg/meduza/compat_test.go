@@ -75,9 +75,6 @@ spin:
 	if m.Enabled() {
 		t.Fatalf("enabled at reset")
 	}
-	if err := m.NMI(0); err == nil || !strings.Contains(err.Error(), "not enabled") {
-		t.Fatalf("NMI before enable: %v", err)
-	}
 	if stop := m.Run(200_000); stop != AllDone {
 		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
 	}

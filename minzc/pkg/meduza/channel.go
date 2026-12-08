@@ -227,6 +227,9 @@ func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
 	if b := m.barrier(c); b != nil {
 		return b.seenGen(now)
 	}
+	if c.sel == SelIntCtl {
+		return m.intCtl
+	}
 	if ch == nil || !ch.rxReady(c, now) {
 		m.fail(c, now, "DATA read on %02X with no element", c.sel)
 		return 0xFF
@@ -327,6 +330,14 @@ func (m *Machine) out(c *CPU, a uint16, v byte) {
 // follows drops it instead of publishing a truncated element.
 func (m *Machine) writeData(c *CPU, v byte, now int) {
 	if m.refused(c) {
+		return
+	}
+	if c.sel == SelIntCtl {
+		if c.ID != 0 {
+			m.fail(c, now, "interrupt control written by cpu%d (CPU 0 only)", c.ID)
+			return
+		}
+		m.intCtl = v
 		return
 	}
 	if c.sel == SelSignal {
