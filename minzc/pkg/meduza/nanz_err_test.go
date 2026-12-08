@@ -94,7 +94,6 @@ fun main() -> void {
 	}
 }
 
-
 // TestNanzCloseAfterErr: CLOSE is refused while ERR is set, so md_close
 // reports MD_REJECTED instead of leaving the receiver waiting for ever;
 // after md_clear it closes and the receiver sees MD_EOF. A CLOSE from the
