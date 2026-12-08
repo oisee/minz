@@ -65,7 +65,7 @@ Window or headless:
   frame, CPU speed and PAUSED/TURBO.
 
 Loading (both modes):
-  --nex FILE              load a .nex (Layer 2 / ULA loading screens, file handle option) and start it
+  --nex FILE              load a .nex (Layer 2 / ULA / LoRes loading screens, file handle option) and start it
   --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE);
                           ADDR is hex, with or without $ or 0x: code.bin@8000 = code.bin@$8000
   --load FILE@ADDR        load a binary through the current MMU (repeatable); ADDR is hex

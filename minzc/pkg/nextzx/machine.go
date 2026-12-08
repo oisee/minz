@@ -46,7 +46,7 @@
 //     (esxdos.go), with a modelled transfer rate;
 //   - .nex loading as the official loader does it, with Layer 2 / ULA /
 //     tilemap loading screens, V1.3 screens and copper block, and the file
-//     handle option (nex.go);
+//     handle option, the registers and palette state the loader leaves (nex.go);
 //   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
 //     continuous and burst modes with the prescaler, bus hold timing;
 //   - the CTC (ctc.go): the core's four channels on ports $183B-$1B3B,
