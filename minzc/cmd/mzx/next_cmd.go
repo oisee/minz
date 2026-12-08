@@ -67,6 +67,15 @@ Window or headless:
 
 Loading (both modes):
   --nex FILE              load a .nex (Layer 2 / ULA / LoRes loading screens, file handle option) and start it
+  --dot FILE              start a NextZXOS dot command as the system does: its first 8 KB at $2000
+                          in DivMMC RAM (the overlay hides MMU0/1 writes), PC = $2000, HL = the
+                          arguments or 0, BC = the command line, IM 1 with interrupts on, the
+                          file open after 8 KB (M_GETHANDLE), esxDOS addresses in HL; RST $10/$18
+                          call the --rom image (give the 48K ROM), RST $20 continues at HL, and
+                          the command's return ends the run (its result is printed)
+  --dot-args "TEXT"       the argument string for --dot (default none: HL = 0)
+  --snx FILE              load a .snx (a .sna snapshot started in Next mode; 64 KB or more = 128K)
+                          and open file handle 0 on it for esxDOS reads
   --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE);
                           ADDR is hex, with or without $ or 0x: code.bin@8000 = code.bin@$8000
   --load FILE@ADDR        load a binary through the current MMU (repeatable); ADDR is hex
@@ -179,11 +188,11 @@ priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen
 and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
-(28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
+(28 MHz, register reset), dot commands and .snx snapshots started as NextZXOS starts them, TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA, the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
 port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
-ULA+, the Timex screen modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
+ULA+, the Timex screen modes, NextZXOS beyond the file calls and the dot/.snx start, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
@@ -196,6 +205,7 @@ type nextConfig struct {
 	fs                        *flag.FlagSet
 	set                       map[string]bool // flags given explicitly
 	nex, runF, rom, video, sd string
+	dot, dotArgs, snx         string
 	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
 	clicks                    multiFlag
@@ -230,6 +240,9 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.String("model", "next", "")
 	fs.StringVar(&c.nex, "nex", "", "")
 	fs.StringVar(&c.runF, "run", "", "")
+	fs.StringVar(&c.dot, "dot", "", "")
+	fs.StringVar(&c.dotArgs, "dot-args", "", "")
+	fs.StringVar(&c.snx, "snx", "", "")
 	fs.Var(&c.loads, "load", "")
 	fs.Var(&c.pageLoads, "load-page", "")
 	fs.StringVar(&c.rom, "rom", "", "")
@@ -308,8 +321,8 @@ func (c *nextConfig) wantsWindow(windowBuild bool) (bool, error) {
 	return true, nil
 }
 
-// errNoProgram: neither --nex nor --run was given.
-var errNoProgram = errors.New("no program: give --nex FILE or --run FILE@ADDR")
+// errNoProgram: no program to start was given.
+var errNoProgram = errors.New("no program: give --nex FILE, --dot FILE, --snx FILE or --run FILE@ADDR")
 
 // splitNextArg splits FILE@NUMBER. A number with $, 0x or # is hex; a bare
 // number is read in bareBase: 16 for addresses (as --run and --load of the
@@ -392,7 +405,36 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 		}
 		m.Load(uint16(a), b)
 	}
+	n := 0
+	for _, s := range []string{c.nex, c.dot, c.snx, c.runF} {
+		if s != "" {
+			n++
+		}
+	}
+	if n > 1 {
+		return fail(errors.New("give only one of --nex, --dot, --snx and --run"))
+	}
+	if c.dotArgs != "" && c.dot == "" {
+		return fail(errors.New("--dot-args needs --dot FILE"))
+	}
 	switch {
+	case c.dot != "":
+		b, err := os.ReadFile(c.dot)
+		if err != nil {
+			return fail(err)
+		}
+		name := strings.ToLower(strings.TrimSuffix(filepath.Base(c.dot), filepath.Ext(c.dot)))
+		if err := m.LoadDot(name, b, c.dotArgs); err != nil {
+			return fail(err)
+		}
+	case c.snx != "":
+		b, err := os.ReadFile(c.snx)
+		if err != nil {
+			return fail(err)
+		}
+		if err := m.LoadSNX(b); err != nil {
+			return fail(err)
+		}
 	case c.nex != "":
 		b, err := os.ReadFile(c.nex)
 		if err != nil {
@@ -550,6 +592,10 @@ func runNextHeadless(c *nextConfig) {
 			m.MouseButtons(b)
 		}
 		m.RunFrame()
+		if done, how := m.DotExit(); done {
+			fmt.Printf("dot command returned in frame %d: %s\n", i, how)
+			*frames = i + 1
+		}
 		if ev != nil {
 			if err := prof.Err(); err != nil {
 				log.Fatal(err)

@@ -47,6 +47,8 @@
 //   - .nex loading as the official loader does it, with Layer 2 / ULA /
 //     tilemap loading screens, V1.3 screens and copper block, and the file
 //     handle option, the registers and palette state the loader leaves (nex.go);
+//   - NextZXOS dot commands (DivMMC overlay at $0000-$3FFF, entry registers,
+//     RST $10/$18/$20, the return) and .snx snapshots (dotsnx.go);
 //   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
 //     continuous and burst modes with the prescaler, bus hold timing;
 //   - the CTC (ctc.go): the core's four channels on ports $183B-$1B3B,
@@ -63,7 +65,8 @@
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
 // flash attributes, raster effects inside a row, reading sprite attributes
-// or patterns back, NextZXOS beyond the file calls.
+// or patterns back, NextZXOS beyond the file calls and the dot command and
+// .snx start (no BASIC, no +3DOS calls, no DivMMC automatic paging).
 //
 // Sources (checked 2026-12-03; copies of the pages with their URLs are kept
 // outside the repository): the FPGA core repository's nextreg.txt and
@@ -159,9 +162,11 @@ type Machine struct {
 	extKeys uint16      // pressed extra keys, $B1:$B0 (extkeys.go)
 	extRows [8]byte     // their matrix entries per row (1 = pressed)
 
-	nrl   *nrLog // NextReg write log, nil when off (nrlog.go)
-	insPC uint16 // PC of the instruction being run, kept while nrl is set
-	dmaIO bool   // the DMA is writing to a port (for the log's source)
+	dot       *dotState // a running dot command (dotsnx.go), nil otherwise
+	romLoaded bool      // LoadROM was called
+	nrl       *nrLog    // NextReg write log, nil when off (nrlog.go)
+	insPC     uint16    // PC of the instruction being run, kept while nrl is set
+	dmaIO     bool      // the DMA is writing to a port (for the log's source)
 
 	coreVer [2]byte     // NextRegs $01 and $0E (version.go)
 	unm     *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
@@ -245,7 +250,7 @@ func (m *Machine) SetKey(row, bit int, down bool) {
 func (m *Machine) ReleaseKeys() { m.keys.Reset() }
 
 // LoadROM installs a 16 KB ROM image for slots 0-1 when they hold page 255.
-func (m *Machine) LoadROM(data []byte) { copy(m.rom[:], data) }
+func (m *Machine) LoadROM(data []byte) { copy(m.rom[:], data); m.romLoaded = true }
 
 // Speed returns the CPU speed multiplier (1, 2, 4, 8 for 3.5/7/14/28 MHz).
 func (m *Machine) Speed() int { return 1 << (m.Regs[0x07] & 3) }
@@ -331,6 +336,9 @@ func (m *Machine) read(a uint16) byte {
 		return 0xFF
 	}
 	if int(p) >= NumPages {
+		if p == divRAMPage && s == 1 && m.dot != nil && m.dot.on {
+			return m.dot.ram[a&(PageSize-1)]
+		}
 		return 0xFF
 	}
 	return m.pages[p][a&(PageSize-1)]
@@ -348,6 +356,9 @@ func (m *Machine) write(a uint16, v byte) {
 	s := a >> 13
 	p := m.slot[s]
 	if p == ROMPage || int(p) >= NumPages {
+		if p == divRAMPage && s == 1 && m.dot != nil && m.dot.on {
+			m.dot.ram[a&(PageSize-1)] = v
+		}
 		return
 	}
 	m.pages[p][a&(PageSize-1)] = v
@@ -363,6 +374,9 @@ func (m *Machine) SetNextReg(r, v byte) {
 	}
 	switch {
 	case r >= 0x50 && r <= 0x57:
+		if r <= 0x51 && m.dot != nil && m.dot.on {
+			break // hidden by the DivMMC overlay of a dot command (dotsnx.go)
+		}
 		m.slot[r-0x50] = v
 	case r == 0x40:
 		m.palIdx = v
@@ -452,9 +466,11 @@ func (m *Machine) out7FFD(v byte) {
 	}
 	m.p7ffd = v
 	m.Regs[0x69] = m.Regs[0x69]&^0x40 | v<<3&0x40
-	m.slot[0], m.slot[1], m.slot[6], m.slot[7] = ROMPage, ROMPage, v&7*2, v&7*2+1
-	for _, s := range [4]int{0, 1, 6, 7} {
-		m.Regs[0x50+s] = m.slot[s]
+	m.Regs[0x50], m.Regs[0x51] = ROMPage, ROMPage
+	m.slot[6], m.slot[7] = v&7*2, v&7*2+1
+	m.Regs[0x56], m.Regs[0x57] = m.slot[6], m.slot[7]
+	if m.dot == nil || !m.dot.on { // a dot command's DivMMC overlay stays (dotsnx.go)
+		m.slot[0], m.slot[1] = ROMPage, ROMPage
 	}
 }
 
@@ -526,6 +542,9 @@ func (m *Machine) step() {
 		return
 	}
 	c := m.CPU
+	if m.dot != nil && m.dotStep() { // dot command entry points (dotsnx.go)
+		return
+	}
 	// EI enables interrupts only after the instruction that follows it
 	// (Zilog UM0080 "EI"), so EI : RET returns before a pending interrupt.
 	m.afterEI = !c.Halted && m.read(c.PC()) == 0xFB

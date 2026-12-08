@@ -307,8 +307,14 @@ headless `--mouse-click N` holds the left button for frames N to N+4. The Next k
 and enter their CAPS/SYMBOL SHIFT combination in the matrix unless NextReg `$68` bit 4 is set
 (`Machine.SetExtendedKeys`, `pkg/nextzx/extkeys.go`); in the window the arrows, Backspace, Esc,
 Tab, Caps Lock and unshifted `;` `,` `.` drive them. Not modelled include the UART (and its interrupts), ULA+, the Timex screen modes,
-contention and the EAR input. `mzx --model next --help`
-lists all its flags (`--nex`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
+contention and the EAR input, and NextZXOS beyond the esxDOS file calls and the start of
+programs: `--dot FILE [--dot-args "..."]` starts a dot command as the system does (first
+8 KB at `$2000` in DivMMC RAM, HL = arguments or 0, BC = command line, file open after
+8 KB, esxDOS addresses in HL, RST `$10`/`$18` into the `--rom` image, RST `$20` continues
+at HL, the return ends the run), `--snx FILE` loads a `.sna`-format snapshot in Next mode
+with file handle 0 open on it (`pkg/nextzx/dotsnx.go` lists what the NextZXOS API
+document leaves open). `mzx --model next --help`
+lists all its flags (`--nex`, `--dot`, `--snx`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
 snapshot dump and the unmodelled-access trace:
 
