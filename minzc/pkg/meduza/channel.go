@@ -40,13 +40,14 @@ const (
 
 // CMD values.
 const (
-	CmdCommit = 1 // channel, sender: publish the staged bytes as one element; signal: send
-	CmdClose  = 2 // channel, sender: no more elements
-	CmdWait   = 3 // reserved; no effect
-	CmdAbort  = 4 // drop the selected object's staged bytes, rewind a partial read, clear its error bit
-	CmdTake   = 5 // channel, receiver: release the element in the slot
-	CmdArrive = 6 // barrier: arrive in the current generation
-	CmdLen    = 7 // channel, receiver: the next DATA read returns the unread length (256 reads as 0)
+	CmdCommit = 1    // channel, sender: publish the staged bytes as one element; signal: send
+	CmdClose  = 2    // channel, sender: no more elements
+	CmdWait   = 3    // reserved; no effect
+	CmdAbort  = 4    // drop the selected object's staged bytes, rewind a partial read, clear its error bit
+	CmdTake   = 5    // channel, receiver: release the element in the slot
+	CmdArrive = 6    // barrier: arrive in the current generation
+	CmdLen    = 7    // channel, receiver: the next DATA read returns the unread length (256 reads as 0)
+	CmdArm    = 0x10 // channel: $10|bits arms which levels (EvRx, EvTxFree, EvClosed) it raises on INT
 )
 
 // NumBarriers barriers follow SelBarrier.
@@ -65,6 +66,7 @@ const (
 // the element's bytes from DATA and releases it with CMD TAKE; reading does
 // not release it, so a partial read keeps the sender waiting.
 type Channel struct {
+	N        int // channel number (SELECT)
 	From, To int
 	// Width, when not 0, is the element size: a COMMIT of any other number
 	// of bytes is an error and drops the staged bytes.
@@ -96,7 +98,7 @@ func (m *Machine) Connect(n, from, to int) *Channel {
 	if m.ch[n] != nil {
 		panic(fmt.Sprintf("meduza: channel %d connected twice", n))
 	}
-	ch := &Channel{From: from, To: to}
+	ch := &Channel{N: n, From: from, To: to}
 	m.ch[n] = ch
 	m.used = m.used[:0]
 	for _, c := range m.ch {
@@ -268,11 +270,19 @@ func (m *Machine) status(c *CPU, now int) byte {
 	return s
 }
 
-// rxSource is the lowest channel with an element for c, or $FF.
+// rxSource is read from $E9: the lowest channel raising the highest-priority
+// armed level on c's INT (RX, then TX_FREE, then CLOSED: the vector order),
+// or $FF. It names the channel behind the vector the CPU took.
 func (m *Machine) rxSource(c *CPU, now int) byte {
-	for n, ch := range m.ch {
-		if ch != nil && ch.rxReady(c, now) {
-			return byte(n)
+	for _, level := range []byte{EvRx, EvTxFree, EvClosed} {
+		for _, ch := range m.used {
+			if c.interest[ch.N]&level == 0 {
+				continue
+			}
+			if level == EvRx && ch.rxReady(c, now) || level == EvTxFree && ch.txFree(c, now) ||
+				level == EvClosed && ch.To == c.ID && ch.closedAt(now) {
+				return byte(ch.N)
+			}
 		}
 	}
 	return 0xFF
@@ -387,6 +397,12 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 		return
 	}
 	n := c.sel
+	if v&^7 == CmdArm && int(n) < NumChannels {
+		// interest is the CPU's own setting per channel number, so it may
+		// be set before the channel is connected (or for all numbers)
+		c.interest[n] = v & 7
+		return
+	}
 	ch := m.channel(c)
 	if ch == nil {
 		m.fail(c, now, "command %d on unconnected %02X", v, n)

@@ -639,3 +639,89 @@ fun main() -> void {
 	}
 	t.Logf("EI at %d; %d sweep points took the INT right after the NMI's RETN", eiT, hit)
 }
+
+// TestNanzSleepIsolation: the ping-pong in sleep mode where each CPU also
+// has an unrelated inbound channel that is closed (CLOSED holds for good).
+// The library arms only the channel it waits on, so the closed ones cause
+// no wakes: the interrupt count equals the plain sleep ping-pong's. CPU 0
+// uses the IM 2 path (its $0038 stays untouched, as with a ROM there), and
+// the program's own MASK survives the library's waits.
+func TestNanzSleepIsolation(t *testing.T) {
+	ping := `import meduza.chan { * }
+global data: [u8; 64]
+global replies: [u8; 64]
+global status: [u8; 2]
+fun main() -> void {
+    md_sleep_init_im2(0x7E)
+    md_out(MD_PORT_MASK, 0x20)
+    md_close(6)
+    var i: u8 = 0
+    while i < 64 {
+        data[i] = i * 37 + 11
+        i = i + 1
+    }
+    var r: u8 = 0
+    while r < 16 {
+        let off: u8 = r * 4
+        if md_send(0, &data[off], 4) != MD_OK { status[0] = 1 }
+        if md_recv(1, &replies[off], 4) != MD_OK { status[0] = 2 }
+        r = r + 1
+    }
+    status[1] = md_in(MD_PORT_MASK)
+    md_close(0)
+    md_exit()
+}
+`
+	pong := `import meduza.chan { * }
+global msg: [u8; 4]
+global rounds: [u8; 2]
+fun main() -> void {
+    md_sleep_init()
+    md_close(5)
+    while md_recv(0, &msg[0], 4) == MD_OK {
+        var k: u8 = 0
+        while k < 4 {
+            msg[k] = msg[k] + 1
+            k = k + 1
+        }
+        md_send(1, &msg[0], 4)
+        rounds[0] = rounds[0] + 1
+    }
+    md_exit()
+}
+`
+	m := New(2)
+	m.Connect(0, 0, 1).Width = 4
+	m.Connect(1, 1, 0).Width = 4
+	m.Connect(5, 1, 0) // closed by CPU 1 at once: CLOSED at CPU 0 for good
+	m.Connect(6, 0, 1) // closed by CPU 0 at once: CLOSED at CPU 1 for good
+	syms := loadNanz(t, m, ping, pong)
+	for a := 0x38; a < 0x48; a++ {
+		m.CPUs[0].RAM[a] = 0xAA // a ROM would ignore writes here
+	}
+	if stop := m.Run(10_000_000); stop != AllDone {
+		t.Fatalf("stopped: %v; errors %v", stop, m.Errors)
+	}
+	p := m.CPUs[0].RAM[:]
+	if p[syms[0]["status"]] != 0 || len(m.Errors) != 0 {
+		t.Fatalf("status %d; errors %v", p[syms[0]["status"]], m.Errors)
+	}
+	for i := 0; i < 64; i++ {
+		if got, want := p[syms[0]["replies"]+i], byte(i*37+11)+1; got != want {
+			t.Fatalf("reply byte %d = %02X, want %02X", i, got, want)
+		}
+	}
+	for a := 0x38; a < 0x48; a++ {
+		if p[a] != 0xAA {
+			t.Fatalf("CPU 0's $%04X was written: the IM 2 path must not touch $0038", a)
+		}
+	}
+	if got := p[syms[0]["status"]+1]; got != 0x20 {
+		t.Fatalf("MASK after the waits %02X, want the program's 20", got)
+	}
+	ints := countOps(m, 0, OpInt) + countOps(m, 1, OpInt)
+	if ints > 70 {
+		t.Fatalf("%d interrupts: the closed channels woke the waits (plain sleep ping-pong: 64)", ints)
+	}
+	t.Logf("%d interrupts for 16 rounds with two closed side channels", ints)
+}

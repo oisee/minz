@@ -147,8 +147,16 @@ of borrowed pointers open.
    the buffered form only where it cannot change observable behaviour, so a
    program behaves the same on 1 and on 9 CPUs.
 
-6. **Events.** `PENDING = live levels | latched edges`, `INT = PENDING & MASK`:
-   MASK hides, never loses. Levels follow channel state and cannot be ACKed: RX
+6. **Events.** `PENDING = live levels | latched edges`, `INT = eligible PENDING & MASK`:
+   MASK hides, never loses. A level is eligible only from a channel armed
+   for it: CMD `$10|bits` on a channel (bits: RX, TX_FREE, CLOSED) sets what
+   it raises on INT, per CPU, by channel number (connected or not); after
+   reset every channel is armed for all three. Arming filters INT only:
+   PENDING and STATUS show every level. `$E9` reads the lowest channel
+   raising the highest-priority armed level (RX, then TX_FREE, then CLOSED,
+   the vector order). Without it a CPU waiting for RX on one channel was
+   woken over and over by an idle sender's TX_FREE or a closed input's
+   CLOSED on another (23 667 wakes against 1 in `TestChannelInterest`). Levels follow channel state and cannot be ACKed: RX
    and CLOSED over the channels to the CPU, TX_FREE over the channels from
    it (a sender does not get a CLOSED level for its own CLOSE). Edges (bit 4 BARRIER,
    bit 5 SIGNAL, bit 6 EV_ERR) are latched until a write-one-to-clear ACK; a set and an ACK
@@ -325,6 +333,42 @@ different machines talk through the same channel ports. In short:
 - The peer need not be a Z80 (a Go program speaking the frame format).
 - Determinism in tests: a seeded link model between machines; record/replay
   for real TCP.
+
+## Interrupt sources (decided 2026-12-08, not yet built unless stated)
+
+Advice from codex astra and Fable, independently; decisions recorded in
+`docs/meduza/advice-2026-12-08-interrupts/` on the spike branch.
+
+- **Fix first (built):** per-channel arming (§6); the library keeps the
+  program's MASK, arms only the channel it waits on, and has an IM 2 sleep
+  path that leaves `$0038` alone. **Next:** the deadlock check learns future
+  timed wakes; periodic sources are computed as a function of time (no
+  growing latch); the CPU 0 compatibility test allows the legacy frame INT
+  and forbids only Meduza INT.
+- **Frame timebase** from a machine profile (line length, line count, pulse
+  length: 128K 228 × 311 T, Scorpion 224 × 312 T), shared by the frame
+  interrupt, the line interrupt and later the video.
+- **CPU 0 legacy frame INT:** a ~36 T pulse, not latched (lost under DI as on
+  a Spectrum), `$FF` on the bus, outside ENABLE and MASK; off by default in
+  the emulator so golden traces stay; after ENABLE on, with a CPU 0 control
+  bit to turn it off. `intVector` with no Meduza source gives `$FF`.
+- **Timer per CPU:** event bit 3 TIMER (`$F6`), master-clock ticks, one-shot
+  and periodic, 32-bit, latched; built before MP-NET.
+- **VIDEO, event bit 7 (`$FE`), opt-in per CPU:** causes VBLANK and RASTER
+  (a line compare, line granularity, compare on the fly so a handler can
+  re-arm a later line in the same frame). An arbitrary fraction of a frame
+  is a one-shot timer at frame start + frame × p / q.
+- **NMI:** the host/debugger NMI is allowed in compatibility mode too (a
+  Scorpion Magic button); Meduza NMI sources (the MMU trap) only after
+  ENABLE. No CPU→CPU NMI, no watchdog NMI.
+- **Later:** a per-CPU "who signalled" register (for the MP5 scheduler);
+  CPU 0 START/STOP of other CPUs; a watchdog that restarts a CPU and raises
+  EV_ERR on CPU 0.
+- **Kept:** vectors `$F0 + 2b`, fixed priority; IM 0 `$FF`; no signal payload;
+  no programmable priority, per-device vectors or daisy chain.
+- **Scrolling** belongs to the video design: a ring with a start register
+  for linear framebuffer modes only, pixel-line granularity, a shadow
+  register latched at frame start (optionally at line start later).
 
 ## Plan
 

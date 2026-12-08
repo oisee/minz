@@ -66,24 +66,30 @@ func (l *latch) ack(now int) {
 	l.sets = k
 }
 
-// events are CPU c's pending event bits at time now: live levels over all
-// its channels, and its visible latched edges.
-func (m *Machine) events(c *CPU, now int) byte {
-	if !m.enabled {
-		return 0
-	}
+// levels are CPU c's level event bits at time now over its channels; with
+// armed set, only the levels each channel is armed for (CmdArm) count.
+func (m *Machine) levels(c *CPU, now int, armed bool) byte {
 	var e byte
 	for _, ch := range m.used {
-		if ch.rxReady(c, now) {
+		in := byte(EvRx | EvTxFree | EvClosed)
+		if armed {
+			in = c.interest[ch.N]
+		}
+		if in&EvRx != 0 && ch.rxReady(c, now) {
 			e |= EvRx
 		}
-		if ch.txFree(c, now) {
+		if in&EvTxFree != 0 && ch.txFree(c, now) {
 			e |= EvTxFree
 		}
-		if ch.To == c.ID && ch.closedAt(now) {
+		if in&EvClosed != 0 && ch.To == c.ID && ch.closedAt(now) {
 			e |= EvClosed
 		}
 	}
+	return e
+}
+
+func (m *Machine) latched(c *CPU, now int) byte {
+	var e byte
 	for b := range c.latch {
 		if c.latch[b].visible(now) {
 			e |= 1 << b
@@ -92,8 +98,24 @@ func (m *Machine) events(c *CPU, now int) byte {
 	return e
 }
 
-// intLine is CPU c's INT input: PENDING & MASK. MASK hides, never loses.
-func (m *Machine) intLine(c *CPU, now int) byte { return m.events(c, now) & c.mask }
+// events are CPU c's pending event bits at time now (PENDING): every
+// channel's live levels, and its visible latched edges.
+func (m *Machine) events(c *CPU, now int) byte {
+	if !m.enabled {
+		return 0
+	}
+	return m.levels(c, now, false) | m.latched(c, now)
+}
+
+// intLine is CPU c's INT input: the eligible pending events & MASK. A
+// channel's levels are eligible only for what it is armed for (all by
+// default); MASK hides, never loses.
+func (m *Machine) intLine(c *CPU, now int) byte {
+	if !m.enabled {
+		return 0
+	}
+	return (m.levels(c, now, true) | m.latched(c, now)) & c.mask
+}
 
 // ack is a write to PortPend: each 1 bit clears that latched edge.
 func (m *Machine) ack(c *CPU, v byte, now int) {

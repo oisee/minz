@@ -7,13 +7,17 @@
 // Block transfers (OTIR/INIR) put the falling B on A15-A8; that is why
 // they need the default decode.
 //
-// Waiting: by default the library polls STATUS. After md_sleep_init() it
-// sleeps instead: DI; IN STATUS; test; EI; HALT, with the event MASK set to
-// what it waits for and an IM 1 handler that returns with interrupts off
-// (see md_sleep_init; the loop re-checks). The two are interchangeable.
-// md_sleep_init overwrites the byte at $0038 (RET) and returns with
-// interrupts disabled; every sleeping wait sets MASK and resets it to 0
-// afterwards (a MASK set by the program is not kept).
+// Waiting: by default the library polls STATUS. After md_sleep_init() (IM 1,
+// handler written at $0038) or md_sleep_init_im2(page) (IM 2, handler and
+// vector table in the given 256-byte page: for a CPU whose $0038 is ROM) it
+// sleeps instead: DI; IN STATUS; test; EI; HALT. The handler returns with
+// interrupts off (and past an interrupted HALT); the loop re-checks. Both
+// return with interrupts disabled. Sleep mode disarms every channel for
+// INT (CMD ARM) and each wait arms only the channel it waits on, for the
+// levels it waits for, so other channels (an idle sender's TX_FREE, a
+// closed input's CLOSED) do not wake it; the library owns the arming in
+// sleep mode. A wait sets MASK for its own condition and restores the
+// program's MASK afterwards.
 //
 // Results: MD_OK (done: for a send, the element was delivered), MD_EOF (the
 // sender closed and every element was taken), MD_REJECTED (nothing was
@@ -46,6 +50,9 @@ const MD_PORT_STAT: u8 = 0xE7
 const MD_PORT_CMD: u8 = 0xE9
 const MD_PORT_MASK: u8 = 0xEB
 const MD_PORT_PEND: u8 = 0xED
+const MD_EV_RX: u8 = 0x01
+const MD_EV_TX: u8 = 0x02
+const MD_EV_CLOSED: u8 = 0x04
 const MD_EV_ERR: u8 = 0x40
 
 const MD_ST_RX: u8 = 0x01
@@ -61,6 +68,7 @@ const MD_CMD_CLOSE: u8 = 2
 const MD_CMD_ABORT: u8 = 4
 const MD_CMD_TAKE: u8 = 5
 const MD_CMD_LEN: u8 = 7
+const MD_CMD_ARM: u8 = 0x10
 
 const MD_CTL_EXIT: u8 = 1
 
@@ -143,9 +151,59 @@ fun md_status(ch: u8) -> u8 {
 //   EX (SP),HL / PUSH AF / LD A,(HL) / CP 0x76 / JR NZ,+1 / INC HL /
 //   POP AF / EX (SP),HL / RET
 fun md_sleep_init() -> void {
- asm z80 (clob A, F, HL) {
+ md_put_handler(0x0038)
+ asm z80 (clob A, F) {
+  IM 1
+ }
+ md_sleep_common()
+}
+
+// md_sleep_init_im2 is md_sleep_init for IM 2, for a CPU whose $0038 is not
+// writable RAM (CPU 0 with the Spectrum ROM paged in): the handler goes at
+// page*256 and the table entries for the Meduza vectors $F0-$FE at
+// page*256+$F0 point to it; I = page. The program gives up that 256-byte
+// page.
+fun md_sleep_init_im2(page: u8) -> void {
+    let base: u16 = u16(page) << 8
+    md_put_handler(base)
+    var v: u16 = 0xF0
+    while v < 0x100 {
+        let p: ^u8 = base + v
+        p^ = 0
+        let q: ^u8 = base + v + 1
+        q^ = page
+        v = v + 2
+    }
+    md_set_im2(page)
+    md_sleep_common()
+}
+
+fun md_set_im2(@z80_a page: u8) -> void {
+ asm z80 (in page) (clob F) {
   DI
-  LD HL, 0x0038
+  LD I, A
+  IM 2
+ }
+}
+
+// md_sleep_common disarms every channel number for INT (CmdArm with no
+// levels): a sleeping wait arms only the channel it waits on, so other
+// channels' levels (an idle sender's TX_FREE, a closed input's CLOSED) do
+// not wake it. In sleep mode the library owns the arming.
+fun md_sleep_common() -> void {
+    var n: u8 = 0
+    while n < 0xF0 {
+        md_select(n)
+        md_out(MD_PORT_CMD, MD_CMD_ARM)
+        n = n + 1
+    }
+    md_sleeping = 1
+}
+
+// md_put_handler writes the 11-byte wake handler at addr (see above).
+fun md_put_handler(@z80_hl addr: u16) -> void {
+ asm z80 (in addr) (clob A, F, HL) {
+  DI
   LD (HL), 0xE3
   INC HL
   LD (HL), 0xF5
@@ -167,24 +225,34 @@ fun md_sleep_init() -> void {
   LD (HL), 0xE3
   INC HL
   LD (HL), 0xC9
-  IM 1
  }
- md_sleeping = 1
 }
 
 // md_wait waits on the selected channel until STATUS has one of bits;
 // returns STATUS. Pass MD_ST_ERR in bits only after a step of the caller's
 // own (COMMIT) that can raise it: an error left by an earlier operation
 // must not end the first wait of a new one. When sleeping, the MASK is set
-// to the level bits of the wait (RX, TX_FREE, CLOSED) and reset to 0 after
-// it; ERR is checked in STATUS before every HALT, and the own COMMIT's
-// error is already there, so EV_ERR is not needed in MASK.
+// to the level bits of the wait (RX, TX_FREE, CLOSED) and the program's
+// MASK is restored after it; ERR is checked in STATUS before every HALT,
+// and the own COMMIT's error is already there, so EV_ERR is not in MASK.
 fun md_wait(bits: u8) -> u8 {
     if md_sleeping != 0 {
-        // the event bits 0-2 are the STATUS bits RX, TX_FREE, CLOSED
-        md_out(MD_PORT_MASK, bits & 0x07)
+        // MASK from the wanted STATUS bits, spelled out: RX, TX_FREE and
+        // CLOSED are event bits 0-2. ERR is not put in MASK: the own
+        // COMMIT's error is in STATUS before the HALT loop's check, and
+        // EV_ERR is one bit per CPU, so a latch left by another object
+        // would wake every HALT. Only the selected channel is armed for its levels
+        // while sleeping. The program's MASK is restored afterwards.
+        var mask: u8 = 0
+        if (bits & MD_ST_RX) != 0 { mask = mask | MD_EV_RX }
+        if (bits & MD_ST_TX) != 0 { mask = mask | MD_EV_TX }
+        if (bits & MD_ST_CLOSED) != 0 { mask = mask | MD_EV_CLOSED }
+        let saved: u8 = md_in(MD_PORT_MASK)
+        md_out(MD_PORT_CMD, MD_CMD_ARM | (mask & 0x07))
+        md_out(MD_PORT_MASK, mask)
         md_halt_until(bits)
-        md_out(MD_PORT_MASK, 0)
+        md_out(MD_PORT_MASK, saved)
+        md_out(MD_PORT_CMD, MD_CMD_ARM)
     }
     var s: u8 = md_in(MD_PORT_STAT)
     while (s & bits) == 0 {
