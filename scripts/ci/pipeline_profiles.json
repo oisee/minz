@@ -750,7 +750,8 @@
     "TestPortIOFlagsAcrossIN",
     "TestPortIOFuzz",
     "TestPortIOIntrinsics",
-    "TestPortIONonZ80Backend"
+    "TestPortIONonZ80Backend",
+    "TestPortIORejected"
   ],
   "deep": [
     "TestByteWordFusionAudit",
