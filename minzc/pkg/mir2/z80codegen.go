@@ -1049,7 +1049,13 @@ type z80cg struct {
 	// carryShadow is carryFrom while an odd number of EX AF, AF' has parked
 	// that F in F'. The matching EX AF, AF' brings the same flags back, so a
 	// save/restore through A' between a shift and its fused branch keeps C.
-	carryShadow        *Inst
+	carryShadow *Inst
+	// zeroFrom names the byte ALU instruction whose result Z currently
+	// describes (publishZeroResult); zeroBuf is the buffer it was emitted
+	// to and zeroCopy its copy to its home there (zero_result_flags.go).
+	zeroFrom           *Inst
+	zeroBuf            *strings.Builder
+	zeroCopy           zeroResultCopy
 	shiftCarryInst     *Inst
 	shiftCarryCmp      *Inst
 	shiftCarryDeferred bool
@@ -1217,6 +1223,14 @@ func (g *z80cg) emitInlineAsm(s string) {
 		for r := range g.holdsPhys {
 			if z80effects.Register(r)&e.Writes != 0 {
 				g.invalidate(r)
+			}
+		}
+	}
+	if g.zeroFrom != nil {
+		for _, line := range strings.Split(s, "\n") {
+			if zeroFlagsWithdrawnBy(line) {
+				g.withdrawZeroFlags()
+				break
 			}
 		}
 	}
@@ -1924,6 +1938,7 @@ func (g *z80cg) enterBlockState(b *Block) {
 	g.pendingFlagReg = NoReg
 	g.pendingAccReg = NoReg
 	g.carryFrom, g.carryShadow = nil, nil
+	g.withdrawZeroFlags()
 
 	// If a block param is allocated to A, any compare instruction in this block
 	// would clobber it with "LD A, lhs". Mark it as pending so materializePendingAcc
