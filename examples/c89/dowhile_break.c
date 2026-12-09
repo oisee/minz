@@ -121,6 +121,12 @@ u8 find_threshold(u8 start, u8 threshold) {
 // assert count_down(1) == 1 via mir2
 // assert count_down(5) == 5 via mir2
 // assert count_down(10) == 10 via mir2
+// assert count_down(1) == 1 via z80
+// assert count_down(5) == 5 via z80
+// assert count_down(10) == 10 via z80
+// assert count_down(255) == 255 via z80
+// u8 wrap: v starts at 0, so the loop runs 256 times and n wraps to 0 (z80 only)
+// assert count_down(0) == 0 via z80
 
 // assert chain_length(2, 3, 4, 0) == 4 via mir2
 // assert chain_length(2, 3, 0, 0) == 3 via mir2

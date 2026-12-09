@@ -261,19 +261,23 @@ reply path. The estimate before measuring was ~12 T.
 **MP4 library** (`stdlib/meduza/chan.nanz`: `md_send` rendezvous, `md_post`
 depth-1, `md_recv`, `md_try_recv`, `md_close` (returns a result), `md_exit`, `md_sleep_init`;
 ports through `OUT (C),r`/`IN r,(C)` with B = 0, blocks with OTIR/INIR). The
-same ping-pong written in Nanz with it: round trip min 1505 / avg 1573 / max
-1605 T polling, 2227 / 2229 / 2231 T sleeping in HALT, i.e. 2.8–3.5× the
-hand-written assembly (call overhead and a status read per poll; not yet
-optimised; the port intrinsics of #419 and the codegen fix in progress
-will change these). The sticky-ERR check at the start of each call costs
-about 76 T polling / 100 T sleeping per round trip (+5 %); before it:
-1429 / 1497 / 1529 and 2129 T. The NMI-safe IM 1 handler costs about 85 T
-per wake (two wakes per round trip) and the RX check before TAKE about
-40 T. (With #418's
-library: 1401 / 1457 / 1501 and 1919 T. Before the error contract below:
-1355 / 1411 / 1455 and 1857 / 1859 / 1861 T. The first wait of a call no longer adds ERR to the
-bits it waits for, about −6 T; a receive reads STATUS once more before
-TAKE to detect a length mismatch, about +65 T per round trip.)
+same ping-pong written in Nanz with it: round trip min 1404 / avg 1439 / max
+1475 T polling, 2135 / 2137 / 2139 T sleeping in HALT, roughly 2.5–3.3× the
+hand-written assembly (call overhead and a status read per poll). Measured
+on main `df2aedb02` (#421: the compiler reuses the zero flag of a byte
+AND/OR/XOR/ADD/SUB for a following test against zero), which took
+100–134 T off polling and 94 T off sleeping (before it: 1505 / 1573 / 1605
+and 2229 T). The same main with #418's library gives 1290 / 1325 / 1361
+and 1843 T; this library costs about +114 T polling and +292 T sleeping
+per round trip on top: the sticky-ERR check at the start of each call
+(about 76 T polling / 100 T sleeping), the RX check before TAKE (about
+40 T) and the NMI-safe IM 1 handler (about 85 T per wake, two wakes per
+round trip). History with #418's library before #421: 1355 / 1411 / 1455
+and 1857 / 1859 / 1861 T before the error contract below, 1401 / 1457 /
+1501 and 1919 T with it (the first wait of a call no longer adds ERR to
+the bits it waits for, about −6 T; a receive reads STATUS once more before
+TAKE to detect a length mismatch, about +65 T per round trip). The port
+intrinsics of #419 will change these again.
 
 Library results and errors: `MD_OK` (a send: the element was delivered),
 `MD_EOF`, `MD_REJECTED` (= the former `MD_ERR`, same value 2: nothing was

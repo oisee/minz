@@ -19,6 +19,10 @@
 //   - the ULA screen and border through the ULA palette, with its clip window
 //     and hardware scroll ($26/$27), and the ULANext attribute mode ($43
 //     bit 0, format $42; video.go ulaNextIndex);
+//   - LoRes in place of the ULA screen ($15 bit 7; video.go loresIndex):
+//     128x96 at 8 bits or Radastan 4 bits ($6A), palette offset, scroll
+//     $32/$33, the ULA clip window and palette; the Timex port $FF latch
+//     only for the Radastan display file;
 //   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp shown as the
 //     left pixel of each pair) with palette offset, scroll ($16/$17/$71),
 //     clip window, the palette priority bit and the port $123B memory
@@ -42,7 +46,9 @@
 //     (esxdos.go), with a modelled transfer rate;
 //   - .nex loading as the official loader does it, with Layer 2 / ULA /
 //     tilemap loading screens, V1.3 screens and copper block, and the file
-//     handle option (nex.go);
+//     handle option, the registers and palette state the loader leaves (nex.go);
+//   - NextZXOS dot commands (DivMMC overlay at $0000-$3FFF, entry registers,
+//     RST $10/$18/$20, the return) and .snx snapshots (dotsnx.go);
 //   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
 //     continuous and burst modes with the prescaler, bus hold timing;
 //   - the CTC (ctc.go): the core's four channels on ports $183B-$1B3B,
@@ -50,15 +56,17 @@
 //     interrupts (devices 3-6) with the $C5 enables;
 //   - the machine ID and core version registers (version.go);
 //   - the Kempston mouse on ports $FADF/$FBDF/$FFDF with the $0A DPI and
-//     button swap (mouse.go; MouseMove, MouseButtons, MouseWheel).
+//     button swap (mouse.go; MouseMove, MouseButtons, MouseWheel);
+//   - a log of NextReg writes with their source, time and PC (nrlog.go).
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
 // the UART (and so its interrupts), interrupting the DMA ($CC-$CE),
-// the NMI and stackless NMI, ULA+, LoRes and Timex modes,
+// the NMI and stackless NMI, ULA+, the Timex screen modes (port $FF),
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
 // flash attributes, raster effects inside a row, reading sprite attributes
-// or patterns back, NextZXOS beyond the file calls.
+// or patterns back, NextZXOS beyond the file calls and the dot command and
+// .snx start (no BASIC, no +3DOS calls, no DivMMC automatic paging).
 //
 // Sources (checked 2026-12-03; copies of the pages with their URLs are kept
 // outside the repository): the FPGA core repository's nextreg.txt and
@@ -144,6 +152,7 @@ type Machine struct {
 	intEnd      int  // CPU T-state at which the pulse ends
 	l2Off       byte // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
+	portFF      byte // Timex port $FF latch (bits 5-0 also NextReg $69 bits 5-0); only bit 0 is used, as the Radastan display file
 
 	dma     dmaState    // zxnDMA (dma.go)
 	beep    beeperState // port $FE EAR/MIC (sound.go)
@@ -152,6 +161,12 @@ type Machine struct {
 	mouse   mouseState  // Kempston mouse (mouse.go)
 	extKeys uint16      // pressed extra keys, $B1:$B0 (extkeys.go)
 	extRows [8]byte     // their matrix entries per row (1 = pressed)
+
+	dot       *dotState // a running dot command (dotsnx.go), nil otherwise
+	romLoaded bool      // LoadROM was called
+	nrl       *nrLog    // NextReg write log, nil when off (nrlog.go)
+	insPC     uint16    // PC of the instruction being run, kept while nrl is set
+	dmaIO     bool      // the DMA is writing to a port (for the log's source)
 
 	coreVer [2]byte     // NextRegs $01 and $0E (version.go)
 	unm     *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
@@ -235,7 +250,7 @@ func (m *Machine) SetKey(row, bit int, down bool) {
 func (m *Machine) ReleaseKeys() { m.keys.Reset() }
 
 // LoadROM installs a 16 KB ROM image for slots 0-1 when they hold page 255.
-func (m *Machine) LoadROM(data []byte) { copy(m.rom[:], data) }
+func (m *Machine) LoadROM(data []byte) { copy(m.rom[:], data); m.romLoaded = true }
 
 // Speed returns the CPU speed multiplier (1, 2, 4, 8 for 3.5/7/14/28 MHz).
 func (m *Machine) Speed() int { return 1 << (m.Regs[0x07] & 3) }
@@ -321,6 +336,9 @@ func (m *Machine) read(a uint16) byte {
 		return 0xFF
 	}
 	if int(p) >= NumPages {
+		if p == divRAMPage && s == 1 && m.dot != nil && m.dot.on {
+			return m.dot.ram[a&(PageSize-1)]
+		}
 		return 0xFF
 	}
 	return m.pages[p][a&(PageSize-1)]
@@ -338,6 +356,9 @@ func (m *Machine) write(a uint16, v byte) {
 	s := a >> 13
 	p := m.slot[s]
 	if p == ROMPage || int(p) >= NumPages {
+		if p == divRAMPage && s == 1 && m.dot != nil && m.dot.on {
+			m.dot.ram[a&(PageSize-1)] = v
+		}
 		return
 	}
 	m.pages[p][a&(PageSize-1)] = v
@@ -353,6 +374,9 @@ func (m *Machine) SetNextReg(r, v byte) {
 	}
 	switch {
 	case r >= 0x50 && r <= 0x57:
+		if r <= 0x51 && m.dot != nil && m.dot.on {
+			break // hidden by the DivMMC overlay of a dot command (dotsnx.go)
+		}
 		m.slot[r-0x50] = v
 	case r == 0x40:
 		m.palIdx = v
@@ -421,7 +445,8 @@ func (m *Machine) SetNextReg(r, v byte) {
 		} else {
 			m.l2Port &^= 2
 		}
-		m.p7ffd = m.p7ffd&^8 | v>>3&8 // zxnext.vhd: nr_69_we sets port_7ffd_reg(3)
+		m.p7ffd = m.p7ffd&^8 | v>>3&8        // zxnext.vhd: nr_69_we sets port_7ffd_reg(3)
+		m.setPortFF(m.portFF&^0x3F | v&0x3F) // and port_ff_reg(5 downto 0)
 	}
 	m.Regs[r] = v
 }
@@ -441,9 +466,11 @@ func (m *Machine) out7FFD(v byte) {
 	}
 	m.p7ffd = v
 	m.Regs[0x69] = m.Regs[0x69]&^0x40 | v<<3&0x40
-	m.slot[0], m.slot[1], m.slot[6], m.slot[7] = ROMPage, ROMPage, v&7*2, v&7*2+1
-	for _, s := range [4]int{0, 1, 6, 7} {
-		m.Regs[0x50+s] = m.slot[s]
+	m.Regs[0x50], m.Regs[0x51] = ROMPage, ROMPage
+	m.slot[6], m.slot[7] = v&7*2, v&7*2+1
+	m.Regs[0x56], m.Regs[0x57] = m.slot[6], m.slot[7]
+	if m.dot == nil || !m.dot.on { // a dot command's DivMMC overlay stays (dotsnx.go)
+		m.slot[0], m.slot[1] = ROMPage, ROMPage
 	}
 }
 
@@ -508,10 +535,16 @@ func (m *Machine) RunUntilHalt(maxFrames int) (int, bool) {
 }
 
 func (m *Machine) step() {
+	if m.nrl != nil {
+		m.insPC = m.CPU.PC()
+	}
 	if m.dmaStep() { // the DMA holds the bus (dma.go)
 		return
 	}
 	c := m.CPU
+	if m.dot != nil && m.dotStep() { // dot command entry points (dotsnx.go)
+		return
+	}
 	// EI enables interrupts only after the instruction that follows it
 	// (Zilog UM0080 "EI"), so EI : RET returns before a pending interrupt.
 	m.afterEI = !c.Halted && m.read(c.PC()) == 0xFB
@@ -568,7 +601,7 @@ func (b busAdapter) Read(a uint16) byte     { return b.m.read(a) }
 func (b busAdapter) Write(a uint16, v byte) { b.m.write(a, v) }
 func (b busAdapter) In(p uint16) byte       { return b.m.in(p) }
 func (b busAdapter) Out(p uint16, v byte)   { b.m.out(p, v) }
-func (b busAdapter) NextReg(r, v byte)      { b.m.SetNextReg(r, v) }
+func (b busAdapter) NextReg(r, v byte)      { b.m.nextRegFrom(nrSrcInstr, r, v, -1, b.m.insPC) }
 
 // ---- memory with remogatto's timing callbacks ----
 
@@ -694,7 +727,11 @@ func (m *Machine) out(a uint16, v byte) {
 	case a == 0x243B:
 		m.sel = v
 	case a == 0x253B:
-		m.SetNextReg(m.sel, v)
+		src := nrSrcPort
+		if m.dmaIO {
+			src = nrSrcDMA
+		}
+		m.nextRegFrom(src, m.sel, v, -1, m.insPC)
 	case a == 0x123B:
 		if v&0x10 == 0 {
 			m.l2Port = v
@@ -714,6 +751,8 @@ func (m *Machine) out(a uint16, v byte) {
 	case a&0x00FF == 0xFE:
 		m.border = v & 7
 		m.beeperWrite(v) // bits 4 (EAR) and 3 (MIC): sound.go
+	case a&0x00FF == 0xFF: // Timex port $FF (zxnext.vhd port_ff_lsb: low byte $FF)
+		m.setPortFF(v)
 	case a&0x8003 == 0x0001 && a&0xF000 != 0x1000 && a&0xF7 != 0xF1:
 		m.out7FFD(v)
 	case a&0xC002 == 0xC000: // $FFFD (ports.txt; AY clock 1.75 MHz per zxnext_top_issue5.vhd)

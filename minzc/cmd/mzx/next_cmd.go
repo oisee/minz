@@ -12,6 +12,7 @@ import (
 	"image"
 	"image/png"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,7 +44,8 @@ const nextUsage = `mzx --model next: ZX Spectrum Next subset, headless or in a w
 Window or headless:
   The run is headless when any of --frames, --screenshot, --dump-frames, --every,
   --from, --wav, --psg, --until-halt, --profile, --profile-tag-port, --profile-fbcrc,
-  --snap, --snap-dir, --peek, --stats, --trace-unmodelled or --headless is given;
+  --profile-call, --profile-mark, --profile-events, --profile-summary, --profile-frames, --snap, --snap-dir, --peek, --stats, --trace-unmodelled,
+  --nrlog, --nrlog-frames or --headless is given;
   otherwise the graphical mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
   --headless              run headless (50 frames unless --frames says otherwise)
   --window                open the window even with --frames N, which then quits after
@@ -64,7 +66,16 @@ Window or headless:
   frame, CPU speed and PAUSED/TURBO.
 
 Loading (both modes):
-  --nex FILE              load a .nex (Layer 2 / ULA loading screens, file handle option) and start it
+  --nex FILE              load a .nex (Layer 2 / ULA / LoRes loading screens, file handle option) and start it
+  --dot FILE              start a NextZXOS dot command as the system does: its first 8 KB at $2000
+                          in DivMMC RAM (the overlay hides MMU0/1 writes), PC = $2000, HL = the
+                          arguments or 0, BC = the command line, IM 1 with interrupts on, the
+                          file open after 8 KB (M_GETHANDLE), esxDOS addresses in HL; RST $10/$18
+                          call the --rom image (give the 48K ROM), RST $20 continues at HL, and
+                          the command's return ends the run (its result is printed)
+  --dot-args "TEXT"       the argument string for --dot (default none: HL = 0)
+  --snx FILE              load a .snx (a .sna snapshot started in Next mode; 64 KB or more = 128K)
+                          and open file handle 0 on it for esxDOS reads
   --run FILE@ADDR         load a binary through the reset MMU and start at ADDR (DI, SP=$BFFE);
                           ADDR is hex, with or without $ or 0x: code.bin@8000 = code.bin@$8000
   --load FILE@ADDR        load a binary through the current MMU (repeatable); ADDR is hex
@@ -94,12 +105,20 @@ Headless outputs:
   --trace-unmodelled      after the run, list the NextRegs and ports the program used that
                           the model ignores (writes, reads, first frame), nonzero UART/DMA
                           interrupt enables, whether hw IM2, ULANext and the beeper were used,
-                          and the CTC channels' ZC/TO counts
+                          LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
   --mouse-click N         hold the Kempston mouse's left button during frames N to N+4
                           (repeatable; frames counted from 0)
+  --nrlog FILE            write one line per NextReg write the program makes (streamed):
+                          "frame line t reg val pc src" with frame from 0, line = the video line
+                          $1E/$1F reads, t = 3.5 MHz T from the frame interrupt, reg/val/pc hex,
+                          src port ($243B/$253B), nextreg (Z80N NEXTREG), copper (pc = index
+                          of the MOVE) or dma (a DMA transfer to $253B; pc of the stalled CPU).
+                          Loader writes (--nex and the other loaders) are not logged
+  --nrlog-frames FROM-TO  with --nrlog: only writes in frames FROM..TO (inclusive, either
+                          end may be left out)
 
 Per-frame profile:
   --profile FILE.jsonl    write one JSON line per frame and a max/mean summary to stderr:
@@ -117,6 +136,43 @@ Per-frame profile:
                           write). N <= $FF matches the low address byte, larger N all 16 bits
   --profile-fbcrc MODE    ula (default): ULA bitmap + attributes of bank 5, or bank 7 when
                           the shadow screen is selected; render: the rendered 320x256 RGBA frame
+
+Call profile and marks (headless; with or without --profile):
+  --profile-call NAME=ADDR[@PAGE][:CAP]
+                          profile the routine entered at ADDR (hex; repeatable). A call
+                          starts when PC reaches ADDR outside an interrupt handler and
+                          returns when SP = entry SP + 2 with PC = the word at the entry SP
+                          (RET, RET cc, RETI/RETN, POP + JP (HL)). Abandoned: SP rises more
+                          than 2 above the entry SP (JP out, LD SP), or the return slot was
+                          popped and the routine is entered again at that SP, or the slot
+                          was overwritten. Reaching ADDR again at the same SP with the same
+                          return address is a loop head, not a new call; a deeper SP nests
+                          (recursion). Entries inside handlers are skipped and counted. At
+                          most 1024 calls open, else the run stops with an error. @PAGE:
+                          only when MMU slot ADDR/$2000 holds that 8 KB page (decimal, or
+                          hex with $/0x/#). :CAP samples a value at entry into "val": A B C
+                          D E H L BC DE HL IX IY, or (HEX) for the byte at that address
+  --profile-mark NAME=ADDR[@PAGE][:CAP]
+                          record each pass of PC through ADDR (repeatable; also in handlers)
+  --profile-events FILE.jsonl
+                          stream the call and mark records as JSON lines while running
+                          (buffered, flushed every frame); without it only aggregates are kept
+  --profile-frames FROM-TO
+                          write only records whose exit frame (calls) or frame (marks) is
+                          in FROM..TO (inclusive, either end may be left out); aggregates
+                          still cover the whole run
+  --profile-summary FILE.json
+                          write the aggregates as one JSON document (also printed to stderr):
+                          per call count/min/max/sum/mean of t_excl, t_incl, t_self with the
+                          frames of the maximum, abandoned/open/skipped/re-entered counts;
+                          per mark count, hits in handlers, first and last frame
+                          All T: CPU T-states as executed (across speed changes); t_isr =
+                          handler T during the call, t_excl = t_incl - t_isr (nested
+                          profiled calls not subtracted), t_self = t_excl minus nested
+                          profiled calls. With --profile, each frame line gains
+                          "calls":{"NAME":{"n":N,"max_excl":T}} (calls returned in the frame).
+                          Schemas: docs/MZX_Design.md.
+
   --snap N                after frame N (counted from 0) write RAM, NextRegs and CPU registers
                           to the --snap-dir directory: ram.bin (224 x 8 KB pages, page p at
                           p*8192), nextregs.bin (256 bytes), state.json (CPU, MMU, ports)
@@ -131,12 +187,12 @@ attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
 priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen
-and ULANext, esxDOS file traps, .nex loading as the official loader does it
-(28 MHz, register reset), TurboSound Next (3 x AY at 1.75 MHz), the beeper
+and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
+(28 MHz, register reset), dot commands and .snx snapshots started as NextZXOS starts them, TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA, the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
 port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
-ULA+/LoRes/Timex modes, NextZXOS beyond the file calls, sub-row raster effects. Checked against the Next
+ULA+, the Timex screen modes, NextZXOS beyond the file calls and the dot/.snx start, sub-row raster effects. Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
@@ -149,6 +205,7 @@ type nextConfig struct {
 	fs                        *flag.FlagSet
 	set                       map[string]bool // flags given explicitly
 	nex, runF, rom, video, sd string
+	dot, dotArgs, snx         string
 	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
 	clicks                    multiFlag
@@ -159,6 +216,10 @@ type nextConfig struct {
 	shot, dump, wav, psg      string
 	stats, untilHalt, unmod   bool
 	profile, tagPort, fbcrc   string
+	profCalls, profMarks      multiFlag
+	profEvents, profSummary   string
+	profFrames                string
+	nrlog, nrlogFrames        string
 	snapDir                   string
 	window, headless, noAudio bool
 	scale                     int
@@ -167,7 +228,9 @@ type nextConfig struct {
 // nextHeadlessFlags are the flags that ask for a headless run: their output
 // or check only exists there. --frames is among them unless --window is given.
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
-	"until-halt", "profile", "profile-tag-port", "profile-fbcrc", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click"}
+	"until-halt", "profile", "profile-tag-port", "profile-fbcrc",
+	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click",
+	"nrlog", "nrlog-frames"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -177,6 +240,9 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.String("model", "next", "")
 	fs.StringVar(&c.nex, "nex", "", "")
 	fs.StringVar(&c.runF, "run", "", "")
+	fs.StringVar(&c.dot, "dot", "", "")
+	fs.StringVar(&c.dotArgs, "dot-args", "", "")
+	fs.StringVar(&c.snx, "snx", "", "")
 	fs.Var(&c.loads, "load", "")
 	fs.Var(&c.pageLoads, "load-page", "")
 	fs.StringVar(&c.rom, "rom", "", "")
@@ -201,6 +267,13 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.profile, "profile", "", "")
 	fs.StringVar(&c.tagPort, "profile-tag-port", "", "")
 	fs.StringVar(&c.fbcrc, "profile-fbcrc", "ula", "")
+	fs.Var(&c.profCalls, "profile-call", "")
+	fs.Var(&c.profMarks, "profile-mark", "")
+	fs.StringVar(&c.profEvents, "profile-events", "", "")
+	fs.StringVar(&c.profSummary, "profile-summary", "", "")
+	fs.StringVar(&c.profFrames, "profile-frames", "", "")
+	fs.StringVar(&c.nrlog, "nrlog", "", "")
+	fs.StringVar(&c.nrlogFrames, "nrlog-frames", "", "")
 	fs.IntVar(&c.snap, "snap", -1, "")
 	fs.StringVar(&c.snapDir, "snap-dir", "", "")
 	fs.BoolVar(&c.window, "window", false, "")
@@ -248,8 +321,8 @@ func (c *nextConfig) wantsWindow(windowBuild bool) (bool, error) {
 	return true, nil
 }
 
-// errNoProgram: neither --nex nor --run was given.
-var errNoProgram = errors.New("no program: give --nex FILE or --run FILE@ADDR")
+// errNoProgram: no program to start was given.
+var errNoProgram = errors.New("no program: give --nex FILE, --dot FILE, --snx FILE or --run FILE@ADDR")
 
 // splitNextArg splits FILE@NUMBER. A number with $, 0x or # is hex; a bare
 // number is read in bareBase: 16 for addresses (as --run and --load of the
@@ -332,7 +405,36 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 		}
 		m.Load(uint16(a), b)
 	}
+	n := 0
+	for _, s := range []string{c.nex, c.dot, c.snx, c.runF} {
+		if s != "" {
+			n++
+		}
+	}
+	if n > 1 {
+		return fail(errors.New("give only one of --nex, --dot, --snx and --run"))
+	}
+	if c.dotArgs != "" && c.dot == "" {
+		return fail(errors.New("--dot-args needs --dot FILE"))
+	}
 	switch {
+	case c.dot != "":
+		b, err := os.ReadFile(c.dot)
+		if err != nil {
+			return fail(err)
+		}
+		name := strings.ToLower(strings.TrimSuffix(filepath.Base(c.dot), filepath.Ext(c.dot)))
+		if err := m.LoadDot(name, b, c.dotArgs); err != nil {
+			return fail(err)
+		}
+	case c.snx != "":
+		b, err := os.ReadFile(c.snx)
+		if err != nil {
+			return fail(err)
+		}
+		if err := m.LoadSNX(b); err != nil {
+			return fail(err)
+		}
 	case c.nex != "":
 		b, err := os.ReadFile(c.nex)
 		if err != nil {
@@ -394,6 +496,11 @@ func runNextHeadless(c *nextConfig) {
 	if c.unmod {
 		m.TrackUnmodelled(true)
 	}
+	if closeLog, err := setupNRLog(c, m); err != nil {
+		log.Fatal(err)
+	} else {
+		defer closeLog()
+	}
 	split := func(s string) (string, int) {
 		f, n, err := splitNextArg(s, 10)
 		if err != nil {
@@ -451,6 +558,14 @@ func runNextHeadless(c *nextConfig) {
 	} else if *tagPort != "" || *fbcrc != "ula" {
 		log.Fatal("--profile-tag-port and --profile-fbcrc need --profile FILE")
 	}
+	ev, err := setupNextEvents(c, prof)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if ev != nil && prof == nil {
+		prof = ev.prof
+		m.SetProfiler(prof)
+	}
 	if *snapDir != "" && *snap < 0 {
 		log.Fatal("--snap-dir needs --snap N")
 	}
@@ -477,7 +592,16 @@ func runNextHeadless(c *nextConfig) {
 			m.MouseButtons(b)
 		}
 		m.RunFrame()
-		if prof != nil {
+		if done, how := m.DotExit(); done {
+			fmt.Printf("dot command returned in frame %d: %s\n", i, how)
+			*frames = i + 1
+		}
+		if ev != nil {
+			if err := prof.Err(); err != nil {
+				log.Fatal(err)
+			}
+		}
+		if profOut != nil {
 			line = append(prof.Last.AppendJSON(line[:0]), '\n')
 			if _, err := profOut.Write(line); err != nil {
 				log.Fatal(err)
@@ -497,7 +621,12 @@ func runNextHeadless(c *nextConfig) {
 			}
 		}
 	}
-	if prof != nil {
+	if ev != nil {
+		if err := ev.finish(m); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if profOut != nil {
 		if err := profOut.Flush(); err != nil {
 			log.Fatal(err)
 		}
@@ -564,4 +693,152 @@ func savePNG(path string, rgba []byte) {
 	if err := png.Encode(f, img); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// nextEvents is the call profile and marks of a headless run.
+type nextEvents struct {
+	prof    *nextzx.Profiler
+	events  *os.File
+	summary string
+}
+
+// setupNextEvents applies --profile-call, --profile-mark, --profile-events,
+// --profile-frames and --profile-summary to prof (a new profiler when prof
+// is nil). It returns nil when no call or mark is asked for.
+func setupNextEvents(c *nextConfig, prof *nextzx.Profiler) (*nextEvents, error) {
+	if len(c.profCalls) == 0 && len(c.profMarks) == 0 {
+		if c.profEvents != "" || c.profSummary != "" || c.profFrames != "" {
+			return nil, errors.New("--profile-events, --profile-summary and --profile-frames need --profile-call or --profile-mark")
+		}
+		return nil, nil
+	}
+	if c.profFrames != "" && c.profEvents == "" {
+		return nil, errors.New("--profile-frames needs --profile-events FILE")
+	}
+	if prof == nil {
+		prof = &nextzx.Profiler{}
+	}
+	e := &nextEvents{prof: prof, summary: c.profSummary}
+	for _, s := range c.profCalls {
+		w, err := nextzx.ParseWatch(s)
+		if err != nil {
+			return nil, fmt.Errorf("--profile-call %v", err)
+		}
+		if err := prof.AddCall(w); err != nil {
+			return nil, fmt.Errorf("--profile-call: %v", err)
+		}
+	}
+	for _, s := range c.profMarks {
+		w, err := nextzx.ParseWatch(s)
+		if err != nil {
+			return nil, fmt.Errorf("--profile-mark %v", err)
+		}
+		if err := prof.AddMark(w); err != nil {
+			return nil, fmt.Errorf("--profile-mark: %v", err)
+		}
+	}
+	if c.profFrames != "" {
+		from, to, err := parseFrameRange("--profile-frames", c.profFrames)
+		if err != nil {
+			return nil, err
+		}
+		prof.SetEventFrames(from, to)
+	}
+	if c.profEvents != "" {
+		f, err := os.Create(c.profEvents)
+		if err != nil {
+			return nil, err
+		}
+		e.events = f
+		prof.Events = f
+	}
+	return e, nil
+}
+
+// setupNRLog applies --nrlog and --nrlog-frames; the returned function
+// flushes and closes the log (fatal on a write error).
+func setupNRLog(c *nextConfig, m *nextzx.Machine) (func(), error) {
+	if c.nrlog == "" {
+		if c.nrlogFrames != "" {
+			return nil, errors.New("--nrlog-frames needs --nrlog FILE")
+		}
+		return func() {}, nil
+	}
+	from, to := uint64(0), uint64(math.MaxUint64)
+	if c.nrlogFrames != "" {
+		var err error
+		if from, to, err = parseFrameRange("--nrlog-frames", c.nrlogFrames); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.Create(c.nrlog)
+	if err != nil {
+		return nil, err
+	}
+	m.LogNextRegs(f, from, to)
+	return func() {
+		err := m.FlushNextRegLog()
+		m.LogNextRegs(nil, 0, 0)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			log.Fatalf("--nrlog: %v", err)
+		}
+	}, nil
+}
+
+// parseFrameRange reads FROM-TO, N-, -N or N (decimal, inclusive) for flag.
+func parseFrameRange(flag, s string) (uint64, uint64, error) {
+	bad := fmt.Errorf("%s %q: want FROM-TO (decimal frame numbers, either end optional)", flag, s)
+	a, b, ok := strings.Cut(s, "-")
+	if !ok {
+		b = a
+	}
+	from, to := uint64(0), uint64(math.MaxUint64)
+	var err error
+	if a != "" {
+		if from, err = strconv.ParseUint(a, 10, 64); err != nil {
+			return 0, 0, bad
+		}
+	}
+	if b != "" {
+		if to, err = strconv.ParseUint(b, 10, 64); err != nil {
+			return 0, 0, bad
+		}
+	}
+	if a == "" && b == "" || from > to {
+		return 0, 0, bad
+	}
+	return from, to, nil
+}
+
+// finish closes the open calls, the events file, prints the summary and
+// writes --profile-summary.
+func (e *nextEvents) finish(m *nextzx.Machine) error {
+	err := e.prof.Finish(m)
+	if e.events != nil {
+		if cerr := e.events.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	s := e.prof.Summary()
+	if err := s.WriteText(os.Stderr); err != nil {
+		return err
+	}
+	if e.summary == "" {
+		return nil
+	}
+	f, err := os.Create(e.summary)
+	if err != nil {
+		return err
+	}
+	if err := s.WriteJSON(f); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
