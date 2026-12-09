@@ -9,8 +9,8 @@
 //
 // Waiting: by default the library polls STATUS. After md_sleep_init() it
 // sleeps instead: DI; IN STATUS; test; EI; HALT, with the event MASK set to
-// what it waits for and an IM 1 handler that is a bare RET (interrupts stay
-// off after the wake; the loop re-checks). The two are interchangeable.
+// what it waits for and an IM 1 handler that returns with interrupts off
+// (see md_sleep_init; the loop re-checks). The two are interchangeable.
 // md_sleep_init overwrites the byte at $0038 (RET) and returns with
 // interrupts disabled; every sleeping wait sets MASK and resets it to 0
 // afterwards (a MASK set by the program is not kept).
@@ -24,13 +24,20 @@
 // occur with local channels and is meant for remote or reset peers).
 // MD_ERR is the old name of MD_REJECTED and has the same value.
 //
-// Errors: the device keeps ERR per channel (per selected object) and clears
-// it when an operation on the channel starts: the first DATA write of an
-// element, the first DATA read of one. A call reports only errors raised
-// by its own steps: its first wait ignores ERR (an error left by an
-// earlier operation; the call's first DATA access clears it), and ERR is
-// tested only after the call's own COMMIT or reads. A call that returns
-// MD_REJECTED issues ABORT itself, so the next call starts clean.
+// Errors: the device keeps ERR per channel (per selected object), sticky
+// until ABORT, and refuses every operation on that object while it is set
+// (fail-stop); each new error also raises the EV_ERR event (bit 6). A
+// call that finds ERR already set when it starts does nothing and returns
+// MD_REJECTED: the error belongs to whoever caused it, and md_clear(ch)
+// (ABORT) is the explicit way back. An error raised by the call's own steps
+// is reported as MD_REJECTED and cleaned up by the call (ABORT, and EV_ERR
+// acknowledged when the call cleared an ERR), so the next call starts
+// clean. Waits after the call's own COMMIT include ERR; an error from that
+// COMMIT is in STATUS before the wait, so sleeping waits never put EV_ERR
+// in MASK. EV_ERR is one bit per CPU: a latch left by an error on another
+// object must not wake a wait over and over. The library acknowledges
+// EV_ERR only when it clears an ERR (md_clear, md_discard, a rejected
+// call); an ERR it finds at the start of a call is left for its owner.
 
 const MD_PORT_ID: u8 = 0xE1
 const MD_PORT_SEL: u8 = 0xE3
@@ -38,18 +45,22 @@ const MD_PORT_DATA: u8 = 0xE5
 const MD_PORT_STAT: u8 = 0xE7
 const MD_PORT_CMD: u8 = 0xE9
 const MD_PORT_MASK: u8 = 0xEB
+const MD_PORT_PEND: u8 = 0xED
+const MD_EV_ERR: u8 = 0x40
 
 const MD_ST_RX: u8 = 0x01
 const MD_ST_TX: u8 = 0x02
 const MD_ST_CLOSED: u8 = 0x04
 const MD_ST_DELIVERED: u8 = 0x08
 const MD_ST_MORE: u8 = 0x20
+const MD_ST_UNREAD: u8 = 0x40
 const MD_ST_ERR: u8 = 0x80
 
 const MD_CMD_COMMIT: u8 = 1
 const MD_CMD_CLOSE: u8 = 2
 const MD_CMD_ABORT: u8 = 4
 const MD_CMD_TAKE: u8 = 5
+const MD_CMD_LEN: u8 = 7
 
 const MD_CTL_EXIT: u8 = 1
 
@@ -59,6 +70,8 @@ const MD_REJECTED: u8 = 2
 const MD_ERR: u8 = 2
 const MD_EMPTY: u8 = 3
 const MD_UNKNOWN: u8 = 4
+
+const MD_LEN_REJECTED: u16 = 0xFFFF
 
 global md_sleeping: u8 = 0
 
@@ -119,11 +132,41 @@ fun md_status(ch: u8) -> u8 {
 
 // md_sleep_init installs the IM 1 handler (RET at $0038) and makes every
 // later wait sleep in HALT instead of polling.
+//
+// The IM 1 handler returns with interrupts off, and if it interrupted the
+// program right before a HALT it returns past that HALT. On its own the
+// wait sequence never takes an interrupt between EI and HALT (the EI
+// delay), but an NMI there whose handler ends with RETN re-enables
+// interrupts before the HALT: the pending INT is taken, and a plain RET
+// would return into the HALT with interrupts off for good. Skipping the
+// HALT sends the wait loop back to its STATUS check instead.
+//   EX (SP),HL / PUSH AF / LD A,(HL) / CP 0x76 / JR NZ,+1 / INC HL /
+//   POP AF / EX (SP),HL / RET
 fun md_sleep_init() -> void {
- asm z80 (clob A, F) {
+ asm z80 (clob A, F, HL) {
   DI
-  LD A, 0xC9
-  LD (0x0038), A
+  LD HL, 0x0038
+  LD (HL), 0xE3
+  INC HL
+  LD (HL), 0xF5
+  INC HL
+  LD (HL), 0x7E
+  INC HL
+  LD (HL), 0xFE
+  INC HL
+  LD (HL), 0x76
+  INC HL
+  LD (HL), 0x20
+  INC HL
+  LD (HL), 0x01
+  INC HL
+  LD (HL), 0x23
+  INC HL
+  LD (HL), 0xF1
+  INC HL
+  LD (HL), 0xE3
+  INC HL
+  LD (HL), 0xC9
   IM 1
  }
  md_sleeping = 1
@@ -131,10 +174,11 @@ fun md_sleep_init() -> void {
 
 // md_wait waits on the selected channel until STATUS has one of bits;
 // returns STATUS. Pass MD_ST_ERR in bits only after a step of the caller's
-// own (COMMIT) that can raise it: ERR is not an event, and an error left
-// by an earlier operation must not end the first wait of a new one. When
-// sleeping, the MASK is set to the event bits of the wait and reset to 0
-// after it.
+// own (COMMIT) that can raise it: an error left by an earlier operation
+// must not end the first wait of a new one. When sleeping, the MASK is set
+// to the level bits of the wait (RX, TX_FREE, CLOSED) and reset to 0 after
+// it; ERR is checked in STATUS before every HALT, and the own COMMIT's
+// error is already there, so EV_ERR is not needed in MASK.
 fun md_wait(bits: u8) -> u8 {
     if md_sleeping != 0 {
         // the event bits 0-2 are the STATUS bits RX, TX_FREE, CLOSED
@@ -150,10 +194,29 @@ fun md_wait(bits: u8) -> u8 {
 }
 
 // md_reject drops what the operation staged on the selected channel (or
-// rewinds what it read) and clears its error; returns MD_REJECTED.
-fun md_reject() -> u8 {
+// rewinds what it read) and clears its error; s is the STATUS that made
+// the call give up, and EV_ERR is acknowledged only when it shows ERR (a
+// rejection without an error must not swallow another object's edge).
+// Returns MD_REJECTED.
+fun md_reject(s: u8) -> u8 {
     md_out(MD_PORT_CMD, MD_CMD_ABORT)
+    if (s & MD_ST_ERR) != 0 { md_out(MD_PORT_PEND, MD_EV_ERR) }
     return MD_REJECTED
+}
+
+// md_begin selects ch and reports whether an error is already set on it
+// (left by an earlier operation): then the call must not touch the channel.
+fun md_begin(ch: u8) -> u8 {
+    md_select(ch)
+    return md_in(MD_PORT_STAT) & MD_ST_ERR
+}
+
+// md_clear clears the sticky error on ch (ABORT: also drops bytes staged
+// for sending and rewinds a partial read) and acknowledges EV_ERR.
+fun md_clear(ch: u8) -> void {
+    md_select(ch)
+    md_out(MD_PORT_CMD, MD_CMD_ABORT)
+    md_out(MD_PORT_PEND, MD_EV_ERR)
 }
 
 // md_send is a rendezvous send of len bytes (1-255) on channel ch: it
@@ -161,25 +224,28 @@ fun md_reject() -> u8 {
 // tested after COMMIT only, so an element that was committed is never
 // reported as rejected.
 fun md_send(ch: u8, buf: ^u8, len: u8) -> u8 {
-    md_select(ch)
+    if len == 0 { return MD_REJECTED }
+    if md_begin(ch) != 0 { return MD_REJECTED }
     var s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
-    if (s & MD_ST_TX) == 0 { return md_reject() }
+    if (s & MD_ST_TX) == 0 { return md_reject(s) }
     md_put_block(buf, len)
     md_out(MD_PORT_CMD, MD_CMD_COMMIT)
     s = md_wait(MD_ST_TX | MD_ST_CLOSED | MD_ST_ERR)
-    if (s & MD_ST_ERR) != 0 { return md_reject() }
+    if (s & MD_ST_ERR) != 0 { return md_reject(s) }
     return MD_OK
 }
 
 // md_post is the depth-1 buffered send: it returns once the element is
 // committed; the next send on ch waits for the receiver to take it.
 fun md_post(ch: u8, buf: ^u8, len: u8) -> u8 {
-    md_select(ch)
+    if len == 0 { return MD_REJECTED }
+    if md_begin(ch) != 0 { return MD_REJECTED }
     var s: u8 = md_wait(MD_ST_TX | MD_ST_CLOSED)
-    if (s & MD_ST_TX) == 0 { return md_reject() }
+    if (s & MD_ST_TX) == 0 { return md_reject(s) }
     md_put_block(buf, len)
     md_out(MD_PORT_CMD, MD_CMD_COMMIT)
-    if (md_in(MD_PORT_STAT) & MD_ST_ERR) != 0 { return md_reject() }
+    s = md_in(MD_PORT_STAT)
+    if (s & MD_ST_ERR) != 0 { return md_reject(s) }
     return MD_OK
 }
 
@@ -187,20 +253,20 @@ fun md_post(ch: u8, buf: ^u8, len: u8) -> u8 {
 // buf and takes it; MD_EOF once the sender closed and nothing is left.
 // An element of another length is not taken: MD_REJECTED, the element
 // stays in the channel (its read is rewound) and buf holds up to len of
-// its bytes. On a channel of variable width the receiver must know the
-// length from the protocol (fixed per channel, or a length prefix as in
-// the ADR 0053 binding); the device has no length read-back, only the
-// MORE status bit (bytes left after a partial read). The library needs
-// TAKE: on an AutoTake channel its TAKE would be an error.
+// its bytes; md_discard drops it. On a channel of variable width, md_len
+// gives the length before the read. The library needs TAKE: on an
+// AutoTake channel its TAKE would be an error.
 fun md_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
-    md_select(ch)
+    if len == 0 { return MD_REJECTED }
+    if md_begin(ch) != 0 { return MD_REJECTED }
     var s: u8 = md_wait(MD_ST_RX | MD_ST_CLOSED)
     return md_take_into(s, buf, len)
 }
 
 // md_try_recv is md_recv without waiting: MD_EMPTY when nothing is there.
 fun md_try_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
-    md_select(ch)
+    if len == 0 { return MD_REJECTED }
+    if md_begin(ch) != 0 { return MD_REJECTED }
     let s: u8 = md_in(MD_PORT_STAT)
     if (s & (MD_ST_RX | MD_ST_CLOSED)) == 0 { return MD_EMPTY }
     return md_take_into(s, buf, len)
@@ -209,10 +275,56 @@ fun md_try_recv(ch: u8, buf: ^u8, len: u8) -> u8 {
 // md_take releases the element on the selected channel after its bytes
 // were read: MD_OK if exactly all of them were read; otherwise (a read past
 // the end, or bytes left) MD_REJECTED, the read is rewound with ABORT and
-// the element stays.
+// the element stays. Any ERR on the channel is taken as this read's (the
+// read past the end) and cleared with it: call it only on a channel whose
+// error state you own. With no element there is nothing to take: MD_EMPTY
+// (MD_EOF once closed), and no TAKE is issued.
 fun md_take() -> u8 {
-    if (md_in(MD_PORT_STAT) & (MD_ST_ERR | MD_ST_MORE)) != 0 { return md_reject() }
+    let s: u8 = md_in(MD_PORT_STAT)
+    if (s & MD_ST_RX) == 0 { return md_none(s) }
+    if (s & (MD_ST_ERR | MD_ST_MORE)) != 0 { return md_reject(s) }
+    // RX was just seen and only this CPU can take the element, so TAKE
+    // cannot fail here (exclusive use of the channel end is assumed).
     md_out(MD_PORT_CMD, MD_CMD_TAKE)
+    return MD_OK
+}
+
+// md_none is the result when the selected channel has no element.
+fun md_none(s: u8) -> u8 {
+    if (s & MD_ST_CLOSED) != 0 { return MD_EOF }
+    return MD_EMPTY
+}
+
+// md_len is the number of unread bytes of the element waiting on ch
+// (1-256), or 0 when there is none or it was read to the end. With ERR set
+// on ch the device refuses the query: MD_LEN_REJECTED ($FFFF), and nothing
+// changes (md_clear first). It does not wait and does not consume a byte.
+fun md_len(ch: u8) -> u16 {
+    md_select(ch)
+    let s: u8 = md_in(MD_PORT_STAT)
+    if (s & MD_ST_ERR) != 0 { return MD_LEN_REJECTED }
+    if (s & MD_ST_UNREAD) == 0 { return 0 }
+    md_out(MD_PORT_CMD, MD_CMD_LEN)
+    let n: u8 = md_in(MD_PORT_DATA)
+    if n == 0 { return 256 }
+    return u16(n)
+}
+
+// md_discard drops the element waiting on ch without reading it (after
+// md_recv returned MD_REJECTED, say): ABORT rewinds a partial read and
+// clears ERR (and EV_ERR is acknowledged if ERR was set), TAKE releases
+// the element. With no element: MD_EMPTY, or
+// MD_EOF once the sender closed; no TAKE is issued. On a channel whose two
+// ends are this CPU, ABORT also drops bytes staged for sending.
+fun md_discard(ch: u8) -> u8 {
+    md_select(ch)
+    let e: u8 = md_in(MD_PORT_STAT)
+    md_out(MD_PORT_CMD, MD_CMD_ABORT)
+    if (e & MD_ST_ERR) != 0 { md_out(MD_PORT_PEND, MD_EV_ERR) }
+    let s: u8 = md_in(MD_PORT_STAT)
+    if (s & MD_ST_RX) == 0 { return md_none(s) }
+    md_out(MD_PORT_CMD, MD_CMD_TAKE)
+    if (md_in(MD_PORT_STAT) & MD_ST_ERR) != 0 { return MD_REJECTED }
     return MD_OK
 }
 
@@ -225,10 +337,15 @@ fun md_take_into(s: u8, buf: ^u8, len: u8) -> u8 {
     return MD_REJECTED
 }
 
-// md_close ends the stream on ch (sender side). It reports nothing: a CLOSE
-// by a CPU that is not the sender leaves ERR on the channel, which the next
-// call on it clears.
-fun md_close(ch: u8) -> void {
-    md_select(ch)
+// md_close ends the stream on ch (sender side): MD_OK once closed. With an
+// error already set on ch the device refuses CLOSE: MD_REJECTED and the
+// channel stays open (md_clear, then close again; otherwise the receiver
+// waits for ever). A CLOSE by a CPU that is not the sender is an error of
+// its own: MD_REJECTED, cleared by the call.
+fun md_close(ch: u8) -> u8 {
+    if md_begin(ch) != 0 { return MD_REJECTED }
     md_out(MD_PORT_CMD, MD_CMD_CLOSE)
+    let s: u8 = md_in(MD_PORT_STAT)
+    if (s & MD_ST_ERR) != 0 { return md_reject(s) }
+    return MD_OK
 }
