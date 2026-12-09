@@ -127,6 +127,13 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 		if sx < x1 || sx > x2 || sy < y1 || sy > y2 {
 			return u
 		}
+		if m.Regs[0x15]&0x80 != 0 {
+			// LoRes replaces the ULA pixel inside the ULA clip window
+			// (zxnext.vhd: lores clip_*_i <= ula_clip_*_0; ulalores_pixel_1
+			// <= lores_pixel_1 when lores_pixel_en_1, and the fallback
+			// colour never replaces it), through the same palette.
+			return m.ulaColour(u, pal, m.loresIndex(sx, sy), false)
+		}
 		scr := &m.pages[10] // bank 5: the bitmap and attributes fit in page 10
 		if m.p7ffd&8 != 0 {
 			// The shadow screen, bank 7 (its first 8 KB, page 14): port $7FFD
@@ -160,6 +167,12 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 			}
 		}
 	}
+	return m.ulaColour(u, pal, idx, bgnd)
+}
+
+// ulaColour completes u with palette entry idx (or the fallback colour when
+// bgnd) and the global transparency and "disable ULA" tests.
+func (m *Machine) ulaColour(u ulaPix, pal *[256]uint16, idx byte, bgnd bool) ulaPix {
 	if bgnd {
 		u.c = rgb8to9(m.Regs[0x4A]) // zxnext.vhd: ula_rgb_1 <= fallback_rgb_1 when ula_select_bgnd_1
 	} else {
@@ -168,6 +181,49 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 	u.mixOK = byte(u.c>>1) != m.Regs[0x14]
 	u.ok = u.mixOK && m.Regs[0x68]&0x80 == 0
 	return u
+}
+
+// loresIndex is the LoRes palette index at screen position (sx, sy) of the
+// 256x192 area, after lores.vhd (official core): each LoRes pixel covers
+// 2x2 screen pixels, so the window shows it doubled. The scroll is in screen
+// pixels: x = sx + $32 wraps at 256; y = sy + $33 (9 bits) and, from 192 on,
+// bits 7-6 step one further (192 -> 0, 256 -> 64, 384 -> 192: y_pre /
+// y in lores.vhd). The data comes from bank 5 (vram_bank5, whatever
+// the shadow screen bit says).
+//
+// Standard mode ($6A bit 5 = 0, 128x96 8-bit): byte (y/2)*128 + x/2, plus
+// $800 from y = 96 on, so the top half reads $4000-$57FF and the bottom
+// half $6000-$77FF; the palette offset $6A bits 3-0 adds to the high
+// nibble. Radastan ($6A bit 5 = 1, 128x96 4-bit): byte dfile*$2000 +
+// (y/2)*64 + x/4, high nibble for the left pixel, and the offset is the
+// high nibble of the index. dfile is Timex port $FF bit 0 XOR $6A bit 4
+// (zxnext.vhd lores_dfile_0). With ULA+ (not modelled) the radastan high
+// nibble would be "11" & offset bits 1-0.
+func (m *Machine) loresIndex(sx, sy int) byte {
+	ctl := m.Regs[0x6A]
+	x := (sx + int(m.Regs[0x32])) & 0xFF
+	yp := sy + int(m.Regs[0x33])
+	y := yp & 0xFF
+	if yp >= 192 {
+		y = (y + 0x40) & 0xFF
+	}
+	var a int
+	if ctl&0x20 == 0 {
+		a = (y>>1)<<7 | x>>1
+		if y >= 96 {
+			a = (a + 0x800) & 0x3FFF
+		}
+	} else {
+		a = int((m.portFF^ctl>>4)&1)<<13 | (y>>1)<<6 | x>>2
+	}
+	d := m.pages[10+a>>13][a&(PageSize-1)]
+	if ctl&0x20 == 0 {
+		return (d>>4+ctl)<<4 | d&15
+	}
+	if x&2 == 0 {
+		d >>= 4
+	}
+	return ctl<<4 | d&15
 }
 
 // ulaNextIndex is the ULA palette index of a screen pixel in ULANext mode

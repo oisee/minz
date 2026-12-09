@@ -86,3 +86,40 @@ func TestSplitNextArgBases(t *testing.T) {
 		}
 	}
 }
+
+// --dot starts a dot command with --dot-args; its return ends the run
+// early with the result printed; --nrlog writes the program's NextReg
+// writes. Two program options are refused.
+func TestRunNextDotAndNRLog(t *testing.T) {
+	dir := t.TempDir()
+	dot := filepath.Join(dir, "hello.dot")
+	// LD A,(HL); NEXTREG $4A,A; XOR A; RET
+	if err := os.WriteFile(dot, []byte{0x7E, 0xED, 0x92, 0x4A, 0xAF, 0xC9}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nrlog := filepath.Join(dir, "nr.txt")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	runNext([]string{"--model", "next", "--dot", dot, "--dot-args", "Zed", "--frames", "50", "--stats", "--nrlog", nrlog})
+	os.Stdout = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if !strings.Contains(string(out), "dot command returned in frame 0: ok") || !strings.Contains(string(out), "frames 1 ") {
+		t.Fatalf("output: %s", out)
+	}
+	log, err := os.ReadFile(nrlog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), " 4A 5A 2001 nextreg\n") {
+		t.Fatalf("nrlog: %s", log)
+	}
+	c := parseNextArgs([]string{"--model", "next", "--dot", dot, "--nex", dot})
+	if _, err := newNextMachine(c); err == nil || !strings.Contains(err.Error(), "only one") {
+		t.Fatalf("two programs: %v", err)
+	}
+}
