@@ -7149,6 +7149,39 @@ func (p *parser) parsePrimary() (hir.Expr, error) {
 			p.l.next()
 			return &hir.CallExpr{Fn: "@propagate", Ty: mir2.TyVoid}, nil
 		}
+		// Z80 port I/O: @in8(port) -> u8, @out8(port, value), @in16(port)
+		// -> u8, @out16(port, value). in8/out8 take a u8 port: a constant
+		// one is IN A,(n) / OUT (n),A, a variable one IN A,(C) / OUT (C),A
+		// with B = 0, so the high address byte is not defined by the
+		// language (A or 0). in16/out16 take the full u16 address in BC:
+		// LD BC,port / IN A,(C) / OUT (C),A (ZX $7FFD, $FFFD, Next $243B).
+		if p.l.isIdent("in8") || p.l.isIdent("out8") || p.l.isIdent("in16") || p.l.isIdent("out16") {
+			name := p.l.next().val
+			if _, err := p.l.eat(tokLParen); err != nil {
+				return nil, err
+			}
+			port, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			args := []hir.Expr{port}
+			ty := mir2.Ty(mir2.TyU8)
+			if name == "out8" || name == "out16" {
+				if _, err := p.l.eat(tokComma); err != nil {
+					return nil, err
+				}
+				v, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				args = append(args, v)
+				ty = mir2.TyVoid
+			}
+			if _, err := p.l.eat(tokRParen); err != nil {
+				return nil, err
+			}
+			return &hir.CallExpr{Fn: "@" + name, Args: args, Ty: ty}, nil
+		}
 		if p.l.isIdent("target") {
 			p.l.next()
 			if _, err := p.l.eat(tokLParen); err != nil {
@@ -7160,7 +7193,7 @@ func (p *parser) parsePrimary() (hir.Expr, error) {
 			return &hir.CallExpr{Fn: "@target", Args: nil, Ty: mir2.TyU8}, nil
 		}
 		if !p.l.isIdent("ptr") {
-			return nil, fmt.Errorf("line %d: expected @ptr/@target(...), got @%s", t.line, p.l.peek().val)
+			return nil, fmt.Errorf("line %d: expected @ptr/@target/@in8/@out8/@in16/@out16(...), got @%s", t.line, p.l.peek().val)
 		}
 		p.l.next()
 		if _, err := p.l.eat(tokLParen); err != nil {

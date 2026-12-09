@@ -1436,42 +1436,8 @@ func (g *z80cg) genInst(inst *Inst) {
 		g.emitf("%s:", skip)
 		clear(g.holdsPhys) // calls clobber all volatile registers
 
-	case OpIn8:
-		// IN A, (port) — 8-bit port read
-		port := inst.Imm & 0xFF
-		g.emitf("    IN A, (0x%02X)", port)
-		if dst != "A" {
-			g.emitf("    LD %s, A", dst)
-		}
-
-	case OpOut8:
-		// OUT (port), A — 8-bit port write
-		port := inst.Imm & 0xFF
-		src := g.loc(inst.Src[0])
-		if src != "A" {
-			g.emitf("    LD A, %s", src)
-		}
-		g.emitf("    OUT (0x%02X), A", port)
-
-	case OpIn16:
-		// 16-bit port address, 8-bit data: IN r,(C) with BC = port
-		// Z80: LD BC, port / IN A,(C) — reads from full 16-bit address bus
-		port := inst.Imm & 0xFFFF
-		g.emitf("    LD BC, 0x%04X", port)
-		g.emitf("    IN A, (C)")
-		if dst != "A" {
-			g.emitf("    LD %s, A", dst)
-		}
-
-	case OpOut16:
-		// 16-bit port address, 8-bit data: OUT (C),r with BC = port
-		port := inst.Imm & 0xFFFF
-		src := g.loc(inst.Src[0])
-		if src != "A" {
-			g.emitf("    LD A, %s", src)
-		}
-		g.emitf("    LD BC, 0x%04X", port)
-		g.emitf("    OUT (C), A")
+	case OpIn8, OpOut8, OpIn16, OpOut16:
+		g.genPortIO(inst)
 
 	case OpAddrOf:
 		sym := sanitizeIdent(inst.Sym)
