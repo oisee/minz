@@ -23,7 +23,7 @@ var modelledNextReg = func() (t [256]bool) {
 		0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
 		0x60, 0x61, 0x62, 0x63, 0x64, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6E, 0x6F,
 		0x70, 0x71, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7F,
-		0xB0, 0xB1, 0xC0, 0xC4, 0xC5, 0xC8, 0xC9, 0xCA,
+		0xB0, 0xB1, 0xC0, 0xC4, 0xC5, 0xC8, 0xC9, 0xCA, 0xCC, 0xCD, 0xCE,
 	} {
 		t[r] = true
 	}
@@ -34,7 +34,6 @@ type unmodelled struct {
 	nrW, nrR     [256]int
 	portW, portR map[uint16]int
 	uartEn       int // nonzero writes to $C6 (UART interrupt enables)
-	dmaIntEn     int // nonzero writes to $CC-$CE
 	firstNR      [256]uint64
 	firstPort    map[uint16]uint64
 	beepBits     int // port $FE writes that changed bits 3-4
@@ -67,8 +66,6 @@ func (u *unmodelled) nextRegWrite(m *Machine, r, v byte) {
 	switch {
 	case r == 0xC6 && v != 0:
 		u.uartEn++
-	case r >= 0xCC && r <= 0xCE && v != 0:
-		u.dmaIntEn++
 	case r == 0x15 && v&0x80 != 0:
 		u.lores++
 	}
@@ -114,8 +111,8 @@ func (m *Machine) WriteUnmodelled(w io.Writer) {
 			s.ch[0].fired, s.ch[1].fired, s.ch[2].fired, s.ch[3].fired,
 			s.ch[0].ctrl, s.ch[1].ctrl, s.ch[2].ctrl, s.ch[3].ctrl, m.ctcIntEnRead())
 	}
-	if u.uartEn+u.dmaIntEn > 0 {
-		fmt.Fprintf(w, "interrupt enables without a model: UART $C6 %d, DMA $CC-$CE %d writes\n", u.uartEn, u.dmaIntEn)
+	if u.uartEn > 0 {
+		fmt.Fprintf(w, "interrupt enables without a model: UART $C6 %d writes\n", u.uartEn)
 	}
 	n := 0
 	for r := 0; r < 256; r++ {
