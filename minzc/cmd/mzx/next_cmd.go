@@ -103,7 +103,7 @@ Headless outputs:
   --psg PREFIX            write PREFIX_chipN.psg for each AY that was written
   --stats                 print frame count, CPU speed, Layer 2 state, last PC
   --trace-unmodelled      after the run, list the NextRegs and ports the program used that
-                          the model ignores (writes, reads, first frame), nonzero UART/DMA
+                          the model ignores (writes, reads, first frame), nonzero UART
                           interrupt enables, whether hw IM2, ULANext and the beeper were used,
                           LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
@@ -189,7 +189,7 @@ text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen
 and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
 (28 MHz, register reset), dot commands and .snx snapshots started as NextZXOS starts them, TurboSound Next (3 x AY at 1.75 MHz), the beeper
-(port $FE EAR/MIC writes), the zxnDMA, the CTC (4 channels, timer/counter,
+(port $FE EAR/MIC writes), the zxnDMA (with the $CC-$CE interrupt break-in), the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
 port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
 ULA+, the Timex screen modes, NextZXOS beyond the file calls and the dot/.snx start, sub-row raster effects. Checked against the Next

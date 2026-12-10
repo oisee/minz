@@ -52,13 +52,24 @@ package nextzx
 //   - a byte is a read cycle READ_1..READ_4 and a write cycle
 //     WRITE_1..WRITE_4 of 4, 3 or 2 states by the timing byte of the port
 //     read and the port written: 6 clocks with the reset timing (3 + 3);
-//   - at 28 MHz the memory read raises one wait pulse (zxnext.vhd, "wait
-//     states on memory read cycles at 28MHz": sram_req_t, or
-//     cpu_bank5_sched for bank 5, with cpu_speed = 11). The DMA samples it on
+//   - at 28 MHz a memory read from the SRAM raises one wait pulse
+//     (zxnext.vhd, "wait states on memory read cycles at 28MHz": sram_wait_n
+//     goes low for one 28 MHz clock on sram_req_t, or on cpu_bank5_sched for
+//     bank 5, with cpu_speed = 11 and cpu_rd_n = 0). The DMA samples it on
 //     the falling edge (wait_n_s) and only READ_4 tests it: a 4- or 3-state
 //     read has passed the pulse by then, a 2-state read stays one clock
-//     longer. UNVERIFIED: assumes the CPU clock at 28 MHz shares its edges
-//     with the 28 MHz system clock;
+//     longer. So the cycle length decides, not the region, except that a
+//     read with no pulse at all costs nothing extra: page 14 (the first half
+//     of bank 7, mem_active_bank7 = page $0E only) is block RAM with no
+//     sram_req, and so are the pages the decoder leaves inactive ($E0 and
+//     up: sram_active = 0). Bank 5 (pages 10-11) is block RAM too but
+//     raises the pulse through cpu_bank5_sched. A read through the port
+//     $123B Layer 2 mapping goes to the SRAM even for page 14 (sram_bank7 =
+//     0 there). Writes never wait. Per byte at 28 MHz with 2-state cycles:
+//     5 clocks from the SRAM or bank 5, 4 from page 14; with 3- or 4-state
+//     reads the same as at 3.5 MHz. The BUFGMUX that selects the CPU clock
+//     (zxnext_top) passes CLK_28 itself at 28 MHz, so the CPU clock and the
+//     28 MHz system clock share their edges;
 //   - the bus: START_DMA asserts BUSRQ; T80 registers it on the next rising
 //     edge and grants it at the end of the next machine cycle (t80n.vhd:
 //     BusReq_s, BusAck set at T_Res); the DMA sees BUSAK in WAITING_ACK and
@@ -79,14 +90,40 @@ package nextzx
 //     clock 4kP+2: the CPU gives it back at the first instruction end from
 //     clock 4kP+5 on, and READ_1 follows one clock after that;
 //   - the CPU cannot take an interrupt while the DMA holds the bus; in pulse
-//     mode a transfer covering a whole pulse loses that interrupt (wiki "The
-//     DMA and Interrupts"), in hardware IM2 mode the request waits (im2.go).
+//     mode a transfer covering a whole pulse loses that interrupt (nothing
+//     latches pulse_int_n; wiki "The DMA and Interrupts"), in hardware IM2
+//     mode the request waits (im2.go);
+//   - DMA interrupt enables, NextRegs $CC-$CE (nextreg.txt "DMA INT EN 0-2";
+//     zxnext.vhd im2_dma_int_en, the same device order as im2_int_en: $CC
+//     bit 1 line, bit 0 ULA; $CD bits 7-0 CTC 7-0; $CE bits 1-0 UART0 Rx,
+//     bit 2 UART0 Tx, bits 5-4 UART1 Rx, bit 6 UART1 Tx). An enabled device
+//     whose im2_device.vhd state is not S_0 drives o_dma_int: from its
+//     request until the RETI that ends its handler. Only in hardware IM2 mode
+//     (in pulse mode the devices are held in reset, im2_reset_n). The
+//     registered im2_dma_delay then holds the DMA's dma_delay_i, and
+//     im2_control.vhd o_dma_delay stretches it through the RETI's decode
+//     (S_ED_T4 .. S_SRL_T2, "delay dma busak through reti pop"). dma.vhd
+//     tests it in two places: WRITE_4 with more bytes to go goes to
+//     START_DMA instead of READ_1, and START_DMA does not request the bus
+//     while it is set. So the DMA finishes the byte in progress, gives the
+//     bus back (the CPU runs from clock B+3 as in burst mode), the CPU takes
+//     the interrupt, and the DMA asks for the bus again after the RETI; it
+//     also does not start (ENABLE) while the delay is set. Not tested by the
+//     core: WRITE_4 into WAITING_CYCLES (prescaler) in continuous mode, which
+//     goes straight back to WAITING_ACK, and an auto restart that still holds
+//     the bus; neither breaks in. UNVERIFIED: the model sees a request at the
+//     start of a byte, the core needs it about two clocks before the byte's
+//     WRITE_4 ends (so the model can break in one byte late); and the model
+//     gives the bus back to the DMA at the end of the RETI (the core drops
+//     the delay two clocks after the RETI's second opcode fetch and BUSRQ
+//     then needs the end of a machine cycle, the RETI's last pop or the
+//     following instruction's first). Bit 7 of $CC (NMI) is not modelled:
+//     the model has no NMI.
 //
-// Not modelled: the DMA interrupt enables $CC-$CE (in hardware IM2 mode they
-// let an interrupt stop a transfer; here it never does), the burst-mode bus hand-over inside an
-// instruction (the CPU gives the bus back at instruction ends, not machine
-// cycle ends), the I/O wait states of slow devices, and a DMA on the
-// expansion bus.
+// Not modelled: the burst-mode bus hand-over inside an instruction (the CPU
+// gives the bus back at instruction ends, not machine cycle ends), the I/O
+// wait states of slow devices, the alternate ROM, DivMMC and Multiface
+// regions in the 28 MHz wait decision, and a DMA on the expansion bus.
 
 type dmaState struct {
 	init  bool
@@ -383,10 +420,69 @@ func (m *Machine) dmaStop() {
 }
 
 // dmaBusy reports whether the DMA owns the bus at the current instruction
-// boundary (the CPU can neither run nor take an interrupt).
+// boundary (the CPU can neither run nor take an interrupt). A DMA that does
+// not hold the bus is in START_DMA, which does not request it while
+// dma_delay_i is set.
 func (m *Machine) dmaBusy() bool {
 	d := &m.dma
-	return d.active && (d.holds || m.CPU.Tstates >= d.reqT)
+	return d.active && (d.holds || m.CPU.Tstates >= d.reqT && !m.dmaDelay())
+}
+
+// dmaIntEn reports whether NextRegs $CC-$CE let interrupt device dev (im2.go
+// numbering) interrupt the DMA (zxnext.vhd im2_dma_int_en).
+func (m *Machine) dmaIntEn(dev int) bool {
+	cc, cd, ce := m.Regs[0xCC], m.Regs[0xCD], m.Regs[0xCE]
+	switch {
+	case dev == im2Line:
+		return cc&2 != 0
+	case dev == 1: // UART0 Rx
+		return ce&3 != 0
+	case dev == 2: // UART1 Rx
+		return ce&0x30 != 0
+	case dev >= im2CTC0 && dev < im2CTC0+8:
+		return cd>>(dev-im2CTC0)&1 != 0
+	case dev == im2ULA:
+		return cc&1 != 0
+	case dev == 12: // UART0 Tx
+		return ce&4 != 0
+	case dev == 13: // UART1 Tx
+		return ce&0x40 != 0
+	}
+	return false
+}
+
+// dmaDelay is the DMA's dma_delay_i (zxnext.vhd im2_dma_delay): a device
+// enabled in $CC-$CE has requested an interrupt or is in its handler. The
+// devices only leave S_0 in hardware IM2 mode (im2.go).
+func (m *Machine) dmaDelay() bool {
+	for d, s := range m.im2.dev {
+		if s != im2Idle && m.dmaIntEn(d) {
+			return true
+		}
+	}
+	return false
+}
+
+// dmaReadWaits reports whether a DMA memory read of address a raises
+// the 28 MHz wait pulse: everything but block RAM page 14 and the inactive
+// pages $E0 and up (see the timing notes above).
+func (m *Machine) dmaReadWaits(a uint16) bool {
+	if m.l2Port&4 != 0 {
+		if p, ok := m.l2Map(a, false); ok {
+			return p < NumPages
+		}
+	}
+	s := a >> 13
+	switch p := m.slot[s]; {
+	case p == ROMPage:
+		return s < 2 // the ROM is in the SRAM; $FF in MMU2-7 is inactive
+	case p == divRAMPage && s == 1 && m.dot != nil && m.dot.on:
+		return true // DivMMC RAM, in the SRAM
+	case p == 14:
+		return false // mem_active_bank7
+	default:
+		return int(p) < NumPages
+	}
 }
 
 // dmaStep runs the DMA for one byte if it owns the bus at this instruction
@@ -408,6 +504,7 @@ func (m *Machine) dmaStep() bool {
 	if !d.aToB {
 		srcIO, srcMode, srcCyc, dstIO, dstMode, dstCyc = d.bIO, d.bMode, d.bCyc, d.aIO, d.aMode, d.aCyc
 	}
+	readWait := speed == 3 && !srcIO && m.dmaReadWaits(d.src)
 	var v byte
 	if srcIO {
 		v = 0xFF
@@ -428,7 +525,7 @@ func (m *Machine) dmaStep() bool {
 	}
 	rd := dmaCycles(srcCyc)
 	b := rd + dmaCycles(dstCyc)
-	if speed == 3 && rd == 2 && !srcIO {
+	if readWait && rd == 2 {
 		b++ // the 28 MHz read wait lands in READ_4
 	}
 	d.count++
@@ -456,6 +553,14 @@ func (m *Machine) dmaStep() bool {
 		} else {
 			m.dmaEnd(s+j+1, true)
 		}
+		return true
+	}
+	if more && m.dmaDelay() {
+		// WRITE_4 goes to START_DMA, which drops BUSRQ while dma_delay_i
+		// is set: the CPU runs again and can take the interrupt
+		d.holds = false
+		c.Tstates = s + b + 3
+		d.reqT = s + b + 3
 		return true
 	}
 	if more {

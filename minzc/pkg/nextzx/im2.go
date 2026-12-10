@@ -39,9 +39,10 @@ package nextzx
 // channels 0-3, and NextReg $20 writes for the line, ULA and CTC 0-3 bits
 // (int_unq: an interrupt regardless of the enables).
 // The CTC (ctc.go) is the source of devices 3-6 (its ZC/TO).
+// A device enabled in $CC-$CE that is not in S_0 makes the DMA give the bus
+// back after its current byte and wait until the RETI (dma.go).
 // Not modelled: UART interrupts, the expansion bus /INT,
-// interrupting the DMA ($CC-$CE: here no interrupt is taken while the DMA
-// holds the bus, as before), the stackless NMI ($C0 bit 3) and the NMI.
+// the stackless NMI ($C0 bit 3) and the NMI.
 // UNVERIFIED: the acknowledge is taken at an instruction boundary like the
 // pulse; the device state machine's clocking inside an instruction is not
 // modelled.
@@ -235,6 +236,10 @@ func (m *Machine) im2Read(r byte) (byte, bool) {
 		return m.Regs[0xC4] & 0x83, true
 	case 0xC6:
 		return m.Regs[0xC6] & 0x77, true
+	case 0xCC: // zxnext.vhd: bit 7 and bits 1-0
+		return m.Regs[0xCC] & 0x83, true
+	case 0xCE:
+		return m.Regs[0xCE] & 0x77, true
 	case 0xC8:
 		return bit(im2Line)<<1 | bit(im2ULA), true
 	case 0xC9:

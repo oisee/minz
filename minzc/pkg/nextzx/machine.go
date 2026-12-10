@@ -50,7 +50,8 @@
 //   - NextZXOS dot commands (DivMMC overlay at $0000-$3FFF, entry registers,
 //     RST $10/$18/$20, the return) and .snx snapshots (dotsnx.go);
 //   - the zxnDMA (dma.go): ports $6B and $0B, memory and I/O transfers,
-//     continuous and burst modes with the prescaler, bus hold timing;
+//     continuous and burst modes with the prescaler, bus hold timing, the
+//     28 MHz read wait by region, interrupts breaking in ($CC-$CE);
 //   - the CTC (ctc.go): the core's four channels on ports $183B-$1B3B,
 //     timer and counter modes on the 28 MHz clock, chaining, ZC/TO
 //     interrupts (devices 3-6) with the $C5 enables;
@@ -60,7 +61,7 @@
 //   - a log of NextReg writes with their source, time and PC (nrlog.go).
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
-// the UART (and so its interrupts), interrupting the DMA ($CC-$CE),
+// the UART (and so its interrupts),
 // the NMI and stackless NMI, ULA+, the Timex screen modes (port $FF),
 // the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
 // unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
