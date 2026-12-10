@@ -57,16 +57,22 @@
 //   - the machine ID and core version registers (version.go);
 //   - the Kempston mouse on ports $FADF/$FBDF/$FFDF with the $0A DPI and
 //     button swap (mouse.go; MouseMove, MouseButtons, MouseWheel);
-//   - a log of NextReg writes with their source, time and PC (nrlog.go).
+//   - a log of NextReg writes with their source, time and PC (nrlog.go);
+//   - booting the real system from an SD card image (boot.go): ROM banking
+//     with ports $7FFD/$1FFD/$DFFD and NextRegs $8C/$8E (paging.go), the
+//     DivMMC with port $E3 and automap (divmmc.go), the SPI port and an SDHC
+//     card in SPI mode backed by a card image (sdcard.go), NextReg $02
+//     resets, the I2C lines of an empty bus.
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
-// the UART (and so its interrupts), interrupting the DMA ($CC-$CE),
-// the NMI and stackless NMI, ULA+, the Timex screen modes (port $FF),
-// the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
-// unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
-// flash attributes, raster effects inside a row, reading sprite attributes
-// or patterns back, NextZXOS beyond the file calls and the dot command and
-// .snx start (no BASIC, no +3DOS calls, no DivMMC automatic paging).
+// the UART (and so its interrupts; the status port reads idle),
+// interrupting the DMA ($CC-$CE), the NMI and stackless NMI, the Multiface,
+// ULA+, the Timex screen modes (port $FF), the Pentagon and Profi paging
+// modes ($8F, port $EFF7), the ULA half-pixel scroll ($68 bit 2), flash
+// attributes, raster effects inside a row, reading sprite attributes or
+// patterns back, the FPGA boot ROM and firmware (config mode, NextReg $04).
+// Without a card boot, NextZXOS exists only as the esxDOS file traps and
+// the dot command and .snx start.
 //
 // Sources (checked 2026-12-03; copies of the pages with their URLs are kept
 // outside the repository): the FPGA core repository's nextreg.txt and
@@ -519,14 +525,14 @@ func (m *Machine) SetNextReg(r, v byte) {
 }
 
 // out7FFD is a write to the 128K paging port. zxnext.vhd decodes it as A15 = 0,
-// A1-0 = 01 (port_7ffd; on the +3 machine type A14 must be 1 as well, which is
-// not modelled), minus $1FFD and minus the low bytes $F1/$F9 that the
-// Specdrum/Covox DAC ports claim (port_fd_conflict_wr). Unless bit 5 has locked
-// the port, the write latches the value and remaps memory (the process under
-// "MMUs are set by nextreg and spectrum ports"): MMU0/1 go back to ROM, MMU6/7
-// to the two pages of bank bits 2-0, MMU2-5 stay. Bit 3 selects the shadow
-// screen and reads back as $69 bit 6. Bit 4 (ROM select) is latched only: the
-// model has one ROM image.
+// A1-0 = 01 (port_7ffd; on the +3 machine type A14 must be 1 as well, applied
+// after a card boot, isPort7FFD), minus $1FFD and minus the low bytes $F1/$F9
+// that the Specdrum/Covox DAC ports claim (port_fd_conflict_wr). Unless bit 5
+// has locked the port, the write latches the value and remaps memory (the
+// process under "MMUs are set by nextreg and spectrum ports", paging.go):
+// MMU0/1 go back to ROM, MMU6/7 to the two pages of the bank (bits 2-0, with
+// port $DFFD above them), MMU2-5 stay. Bit 3 selects the shadow screen and
+// reads back as $69 bit 6. Bit 4 is the low bit of the ROM selection.
 func (m *Machine) out7FFD(v byte) {
 	if m.pagingLocked() {
 		return

@@ -31,7 +31,11 @@ type fatVol struct {
 	fat32      bool
 	clusters   uint32
 	clusterLen int64
+	end        int64 // byte offset of the volume's end
+	imgSize    int64 // size of the image when known, else 0
 }
+
+var errFATNotFound = errors.New("not found on the card")
 
 type fatEntry struct {
 	name  string // long name, or the 8.3 name as NAME.EXT
@@ -102,6 +106,10 @@ func openFAT(r io.ReaderAt) (*fatVol, error) {
 	if v.clusters < 4085 {
 		return nil, errors.New("card image: FAT12 volumes are not supported")
 	}
+	v.end = base + total*v.bps
+	if sz, ok := r.(interface{ Size() int64 }); ok {
+		v.imgSize = sz.Size()
+	}
 	return v, nil
 }
 
@@ -145,7 +153,11 @@ func (v *fatVol) readChain(c uint32, max int64) ([]byte, error) {
 			k = rem
 		}
 		buf := make([]byte, k)
-		if _, err := v.r.ReadAt(buf, v.dataStart+int64(c-2)*v.clusterLen); err != nil {
+		off := v.dataStart + int64(c-2)*v.clusterLen
+		if v.imgSize > 0 && off+k > v.imgSize {
+			return nil, fmt.Errorf("card image: data at byte %d is past the image end (%d bytes) although the FAT volume extends to byte %d: the image is truncated", off, v.imgSize, v.end)
+		}
+		if _, err := v.r.ReadAt(buf, off); err != nil {
 			return nil, err
 		}
 		out = append(out, buf...)
@@ -241,7 +253,7 @@ func (v *fatVol) find(path string) (fatEntry, error) {
 			}
 		}
 		if !ok {
-			return fatEntry{}, fmt.Errorf("%s: not found on the card", path)
+			return fatEntry{}, fmt.Errorf("%s: %w", path, errFATNotFound)
 		}
 	}
 	return cur, nil

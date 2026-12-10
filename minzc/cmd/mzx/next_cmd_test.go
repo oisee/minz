@@ -123,3 +123,43 @@ func TestRunNextDotAndNRLog(t *testing.T) {
 		t.Fatalf("two programs: %v", err)
 	}
 }
+
+// --keys: FRAME:KEY[+KEY][/HOLD]; matrix and extended keys, hold window.
+func TestParseNextKeys(t *testing.T) {
+	evs, err := parseNextKeys([]string{"10:cs+5", "20:DOWN/2", "30:SS+ENTER+EDIT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 3 || evs[0].from != 10 || evs[0].to != 10+nextKeyDefaultHold || len(evs[0].matrix) != 2 ||
+		evs[1].to != 22 || evs[1].ext == 0 || len(evs[2].matrix) != 2 || evs[2].ext == 0 {
+		t.Fatalf("parsed %+v", evs)
+	}
+	for _, bad := range []string{"x:A", "10", "10:", "10:WHAT", "-1:A", "10:A/0"} {
+		if _, err := parseNextKeys([]string{bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// --sdcard boots the card's system: it excludes the program loaders and
+// --sd, and its companion flags need it.
+func TestNextSDCardFlagConflicts(t *testing.T) {
+	dir := t.TempDir()
+	img := filepath.Join(dir, "card.img")
+	if err := os.WriteFile(img, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--sdcard", img, "--nex", "x.nex"},
+		{"--sdcard", img, "--sd", dir},
+		{"--sdcard", img, "--rom", "x.rom"},
+		{"--sdcard-write", "--run", "x@8000"},
+		{"--next-rom", "x.rom", "--run", "x@8000"},
+		{"--sdcard", img}, // no FAT volume on the card
+	} {
+		_, err := newNextMachine(parseNextArgs(append([]string{"--model", "next"}, args...)))
+		if err == nil {
+			t.Errorf("%v: accepted", args)
+		}
+	}
+}

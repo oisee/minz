@@ -284,18 +284,31 @@ func (m *Machine) BootFromCard(img *SDImage, nextROM, divROM []byte) (BootConfig
 	}
 	const dir = "/machines/next/"
 	cfgINI, err := v.readFile(dir + "config.ini")
-	if err != nil {
-		cfgINI = nil // the firmware boots with its defaults
+	hostROMs := nextROM != nil && divROM != nil
+	if err != nil && !errors.Is(err, errFATNotFound) {
+		if !hostROMs {
+			return BootConfig{}, err
+		}
+		cfgINI = nil // unreadable: the firmware's defaults
 	}
 	menu, err := v.readFile(dir + "menu.ini")
-	if err != nil {
-		if menu, err = v.readFile(dir + "menu.def"); err != nil {
-			return BootConfig{}, fmt.Errorf("menu.ini/menu.def: %v", err)
-		}
+	if errors.Is(err, errFATNotFound) {
+		menu, err = v.readFile(dir + "menu.def")
 	}
-	c, err := ParseBootConfig(cfgINI, menu)
-	if err != nil {
-		return c, err
+	var c BootConfig
+	switch {
+	case err == nil:
+		c, err = ParseBootConfig(cfgINI, menu)
+		if err != nil {
+			return c, err
+		}
+	case hostROMs:
+		// Both ROMs given on the host and no menu on the card: boot the
+		// standard Next personality (the distribution's first menu line,
+		// with the Multiface ROM named so the firmware enables it).
+		c, _ = ParseBootConfig(cfgINI, []byte("menu=ZX Spectrum Next,2,8,(host),(host),(host)\n"))
+	default:
+		return BootConfig{}, fmt.Errorf("menu.ini/menu.def: %v", err)
 	}
 	if nextROM == nil {
 		if nextROM, err = v.readFile(dir + c.ROMFile); err != nil {

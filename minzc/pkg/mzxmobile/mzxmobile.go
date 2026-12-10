@@ -62,7 +62,7 @@ type Emu struct {
 
 // loaded remembers the last program so Reset can start it again.
 type loaded struct {
-	kind string // "", "builtin", "nex", "snx", "dot"
+	kind string // "", "builtin", "nex", "snx", "dot", "sdcard"
 	name string
 	data []byte
 }
@@ -134,6 +134,24 @@ func (e *Emu) LoadFile(name string, data []byte) error {
 	return nil
 }
 
+// BootSDCard boots the system on an SD card image file (path) as the
+// firmware would: the ROMs and the configuration come from the card's
+// machines/next directory and the card is SD card 0 on the SPI port. The
+// image is opened read-only; the system's writes are kept in memory and
+// dropped with the machine (Reset boots the unmodified image again). On
+// error the previous machine keeps running.
+func (e *Emu) BootSDCard(path string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l := loaded{kind: "sdcard", name: path}
+	m, err := e.start(l)
+	if err != nil {
+		return err
+	}
+	e.swap(m, l)
+	return nil
+}
+
 // LoadBuiltinTest starts the built-in test program (see builtin.go): a
 // striped, coloured screen, a cycling border, a tone on the beeper, and the
 // keyboard state stored at BuiltinKeyAddr every pass of its loop.
@@ -186,6 +204,13 @@ func (e *Emu) start(l loaded) (*nextzx.Machine, error) {
 	case "dot":
 		base := strings.ToLower(strings.TrimSuffix(filepath.Base(l.name), filepath.Ext(l.name)))
 		err = m.LoadDot(base, l.data, "")
+	case "sdcard":
+		var img *nextzx.SDImage
+		if img, err = nextzx.OpenSDImage(l.name, false); err == nil {
+			if _, err = m.BootFromCard(img, nil, nil); err != nil {
+				img.Close()
+			}
+		}
 	}
 	if err != nil {
 		m.Close()
@@ -202,7 +227,7 @@ func (e *Emu) swap(m *nextzx.Machine, l loaded) {
 	e.aHead, e.aLen = 0, 0
 }
 
-// Program returns what is running: "builtin", "nex", "snx", "dot" or "".
+// Program returns what is running: "builtin", "nex", "snx", "dot", "sdcard" or "".
 func (e *Emu) Program() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()

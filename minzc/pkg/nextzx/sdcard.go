@@ -98,6 +98,9 @@ func (s *SDImage) Close() error {
 	return nil
 }
 
+// Size is the card capacity in bytes.
+func (s *SDImage) Size() int64 { return s.size }
+
 // Blocks is the card capacity in 512-byte blocks.
 func (s *SDImage) Blocks() uint32 { return uint32(s.size / sdBlock) }
 
