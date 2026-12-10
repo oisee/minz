@@ -205,6 +205,9 @@ type nextConfig struct {
 	fs                        *flag.FlagSet
 	set                       map[string]bool // flags given explicitly
 	nex, runF, rom, video, sd string
+	sdcard, nextROM, divROM   string
+	sdcardWrite               bool
+	keys                      multiFlag
 	dot, dotArgs, snx         string
 	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
@@ -230,7 +233,7 @@ type nextConfig struct {
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
 	"until-halt", "profile", "profile-tag-port", "profile-fbcrc",
 	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click",
-	"nrlog", "nrlog-frames"}
+	"nrlog", "nrlog-frames", "keys"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -262,6 +265,11 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.video, "video", nextzx.DefaultTiming, "")
 	fs.StringVar(&c.coreVersion, "core-version", "", "")
 	fs.StringVar(&c.sd, "sd", "", "")
+	fs.StringVar(&c.sdcard, "sdcard", "", "")
+	fs.BoolVar(&c.sdcardWrite, "sdcard-write", false, "")
+	fs.StringVar(&c.nextROM, "next-rom", "", "")
+	fs.StringVar(&c.divROM, "divmmc-rom", "", "")
+	fs.Var(&c.keys, "keys", "")
 	fs.BoolVar(&c.sdWrite, "sd-write", false, "")
 	fs.Float64Var(&c.sdRate, "sd-rate", 0, "")
 	fs.StringVar(&c.profile, "profile", "", "")
@@ -322,7 +330,7 @@ func (c *nextConfig) wantsWindow(windowBuild bool) (bool, error) {
 }
 
 // errNoProgram: no program to start was given.
-var errNoProgram = errors.New("no program: give --nex FILE, --dot FILE, --snx FILE or --run FILE@ADDR")
+var errNoProgram = errors.New("no program: give --sdcard IMAGE, --nex FILE, --dot FILE, --snx FILE or --run FILE@ADDR")
 
 // splitNextArg splits FILE@NUMBER. A number with $, 0x or # is hex; a bare
 // number is read in bareBase: 16 for addresses (as --run and --load of the
@@ -417,7 +425,39 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 	if c.dotArgs != "" && c.dot == "" {
 		return fail(errors.New("--dot-args needs --dot FILE"))
 	}
+	if c.sdcard == "" && (c.sdcardWrite || c.nextROM != "" || c.divROM != "") {
+		return fail(errors.New("--sdcard-write, --next-rom and --divmmc-rom need --sdcard IMAGE"))
+	}
+	if c.sdcard != "" && (n > 0 || c.sd != "" || c.rom != "") {
+		return fail(errors.New("--sdcard boots the system on the card: it cannot be combined with --nex, --dot, --snx, --run, --rom or --sd"))
+	}
 	switch {
+	case c.sdcard != "":
+		img, err := nextzx.OpenSDImage(c.sdcard, c.sdcardWrite)
+		if err != nil {
+			return fail(err)
+		}
+		var nr, dr []byte
+		if c.nextROM != "" {
+			if nr, err = os.ReadFile(c.nextROM); err != nil {
+				img.Close()
+				return fail(err)
+			}
+		}
+		if c.divROM != "" {
+			if dr, err = os.ReadFile(c.divROM); err != nil {
+				img.Close()
+				return fail(err)
+			}
+		}
+		if _, err := m.BootFromCard(img, nr, dr); err != nil {
+			img.Close()
+			return fail(fmt.Errorf("--sdcard %s: %v", c.sdcard, err))
+		}
+		if c.set["speed"] {
+			m.SetNextReg(0x07, byte(c.speed&3))
+		}
+		return m, nil
 	case c.dot != "":
 		b, err := os.ReadFile(c.dot)
 		if err != nil {
@@ -580,8 +620,13 @@ func runNextHeadless(c *nextConfig) {
 		}
 		clicks = append(clicks, n)
 	}
+	keyEvents, err := parseNextKeys(c.keys)
+	if err != nil {
+		log.Fatal(err)
+	}
 	var line []byte
 	for i := 0; i < *frames; i++ {
+		applyNextKeys(m, keyEvents, i)
 		if len(clicks) > 0 {
 			var b byte
 			for _, n := range clicks {
