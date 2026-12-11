@@ -30,6 +30,11 @@ All methods are on `*Emu`; Swift sees them as `MzxmobileEmu` methods
 | `FrameWidth() int`, `FrameHeight() int` | 320 x 256 (256 x 192 screen plus border). |
 | `CopyFrameRGBA(dst []byte) int` | Copy the last frame (RGBA, 4 bytes per pixel, rows top to bottom) into `dst`. |
 | `FrameRGBA() []byte` | The same as a new slice. |
+| `SetWideOutput(on bool)` | Turn the 640x256 output on or off (default off, no cost while off; kept across `Reset` and loads). The 80x32 tilemap and Layer 2 640x256 are 640 pixels wide: the 320-wide frame shows the left pixel of each pair, the wide frame both. |
+| `WideActive() bool` | The last frame showed a 640-wide source (false while the wide output is off): draw the wide frame, in the same rectangle as the 320-wide one, instead of the normal frame. |
+| `WideFrameWidth() int` | 640 (height: `FrameHeight`). |
+| `CopyWideFrame(dst []byte) int` | Copy the last frame at 640x256 (RGBA, rows top to bottom) into `dst`; with the wide output off, the 320-wide frame with every pixel doubled. |
+| `WideFrameRGBA() []byte` | The same as a new slice (for Swift hosts, as `FrameRGBA`). |
 | `AudioSampleRate() int` | 44100. |
 | `ReadAudio(dst []byte) int` | Move queued audio into `dst`: interleaved stereo 16-bit little-endian PCM, returns bytes written (multiple of 4). |
 | `TakeAudio(maxBytes int) []byte` | The same as a new slice (`maxBytes <= 0`: everything queued). |

@@ -25,6 +25,7 @@ const nextWindowBuild = true
 type nextGame struct {
 	live    *nextLive
 	screen  *ebiten.Image
+	wide    *ebiten.Image // the 640x256 output, drawn when a 640-wide mode is shown
 	keyMap  map[ebiten.Key][]spectrum.SpecKey
 	title   string
 	player  *oto.Player
@@ -34,6 +35,7 @@ type nextGame struct {
 }
 
 func runNextWindow(c *nextConfig) error {
+	c.wide = true
 	live, err := newNextLive(c, !c.noAudio)
 	if err != nil {
 		return err
@@ -42,6 +44,7 @@ func runNextWindow(c *nextConfig) error {
 	g := &nextGame{
 		live:   live,
 		screen: ebiten.NewImage(nextzx.ScreenW, nextzx.ScreenH),
+		wide:   ebiten.NewImage(nextzx.WideW, nextzx.ScreenH),
 		keyMap: nextKeyMap(),
 	}
 	if live.audio != nil {
@@ -138,14 +141,24 @@ func (g *nextGame) cursor() (bool, float64, float64) {
 	return true, x, y
 }
 
+// Draw shows the 320x256 frame, or the 640x256 one when the frame had a
+// 640-wide source (the 80-column tilemap, Layer 2 640x256), in the same
+// rectangle: a wide pixel is half as wide.
 func (g *nextGame) Draw(screen *ebiten.Image) {
-	g.screen.WritePixels(g.live.m.Framebuffer())
+	m := g.live.m
+	img, kx := g.screen, 1.0
+	if m.WideActive() {
+		img, kx = g.wide, 0.5
+		g.wide.WritePixels(m.WideFramebuffer())
+	} else {
+		g.screen.WritePixels(m.Framebuffer())
+	}
 	sw, sh := screen.Bounds().Dx(), screen.Bounds().Dy()
 	k := min(float64(sw)/nextzx.ScreenW, float64(sh)/nextzx.ScreenH)
 	op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
-	op.GeoM.Scale(k, k)
+	op.GeoM.Scale(k*kx, k)
 	op.GeoM.Translate((float64(sw)-k*nextzx.ScreenW)/2, (float64(sh)-k*nextzx.ScreenH)/2)
-	screen.DrawImage(g.screen, op)
+	screen.DrawImage(img, op)
 }
 
 // Layout works in device pixels, so the nearest-neighbour scaling in Draw is

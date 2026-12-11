@@ -23,8 +23,9 @@
 //     128x96 at 8 bits or Radastan 4 bits ($6A), palette offset, scroll
 //     $32/$33, the ULA clip window and palette; the Timex port $FF latch
 //     only for the Radastan display file;
-//   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp shown as the
-//     left pixel of each pair) with palette offset, scroll ($16/$17/$71),
+//   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp: the left
+//     pixel of each pair in the 320x256 framebuffer, both in the optional
+//     640x256 output of wide.go) with palette offset, scroll ($16/$17/$71),
 //     clip window, the palette priority bit and the port $123B memory
 //     mapping for reads and writes;
 //   - sprites (sprites.go): 128 sprites, 8-bit and 4-bit patterns, ports
@@ -153,14 +154,16 @@ type Machine struct {
 	sprBuf      [2][ScreenW]pix // prepared sprite lines (row y in sprBuf[y&1])
 	rowL2       [ScreenW]pix
 	rowTile     [ScreenW]pix
-	lineIntDone bool // the line interrupt fired in this frame
-	lineIntFrom int  // frame time from which the line interrupt may fire (again)
-	intPending  bool // an interrupt pulse is active
-	afterEI     bool // the previous instruction was EI: no interrupt before the next one
-	intEnd      int  // CPU T-state at which the pulse ends
-	l2Off       byte // port $123B bank offset (written with bit 4 set)
-	p7ffd       byte // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
-	portFF      byte // Timex port $FF latch (bits 5-0 also NextReg $69 bits 5-0); only bit 0 is used, as the Radastan display file
+	rowULA      [ScreenW]ulaPix
+	wide        *wideState // the 640x256 output (wide.go), nil while off
+	lineIntDone bool       // the line interrupt fired in this frame
+	lineIntFrom int        // frame time from which the line interrupt may fire (again)
+	intPending  bool       // an interrupt pulse is active
+	afterEI     bool       // the previous instruction was EI: no interrupt before the next one
+	intEnd      int        // CPU T-state at which the pulse ends
+	l2Off       byte       // port $123B bank offset (written with bit 4 set)
+	p7ffd       byte       // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
+	portFF      byte       // Timex port $FF latch (bits 5-0 also NextReg $69 bits 5-0); only bit 0 is used, as the Radastan display file
 
 	dma     dmaState    // zxnDMA (dma.go)
 	beep    beeperState // port $FE EAR/MIC (sound.go)

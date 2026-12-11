@@ -114,8 +114,11 @@ Loading (both modes):
 
 Headless outputs:
   --frames N              frames to run (50 Hz; default 50)
-  --screenshot FILE.png   save the last frame
+  --screenshot FILE.png   save the last frame (320x256)
   --dump-frames DIR       save frames as PNG (see --every, --from)
+  --wide                  --screenshot and --dump-frames save 640x256: the 80-column tilemap
+                          and Layer 2 640x256 at full width, everything else doubled (without
+                          it those modes show the left pixel of each pair)
   --every K               with --dump-frames: every K-th frame (default 1)
   --from N                with --dump-frames: first frame to save (default 0)
   --wav FILE.wav          write the mixed TurboSound and beeper output (44.1 kHz stereo)
@@ -246,6 +249,7 @@ type nextConfig struct {
 	nrlog, nrlogFrames        string
 	snapDir                   string
 	window, headless, noAudio bool
+	wide                      bool // the 640x256 output (on in the window; --wide headless)
 	scale                     int
 }
 
@@ -273,6 +277,7 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.IntVar(&c.frames, "frames", 50, "")
 	fs.StringVar(&c.shot, "screenshot", "", "")
 	fs.StringVar(&c.dump, "dump-frames", "", "")
+	fs.BoolVar(&c.wide, "wide", false, "")
 	fs.IntVar(&c.every, "every", 1, "")
 	fs.IntVar(&c.from, "from", 0, "")
 	fs.StringVar(&c.wav, "wav", "", "")
@@ -389,6 +394,7 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 	if err := m.SetTiming(c.video); err != nil {
 		return fail(err)
 	}
+	m.SetWideOutput(c.wide)
 	if c.coreVersion != "" {
 		if err := m.SetCoreVersion(c.coreVersion); err != nil {
 			return fail(err)
@@ -675,7 +681,7 @@ func runNextHeadless(c *nextConfig) {
 			summary.Add(prof.Last)
 		}
 		if *dump != "" && i >= *from && (i-*from)%*every == 0 {
-			savePNG(filepath.Join(*dump, fmt.Sprintf("frame_%05d.png", i)), m.Framebuffer())
+			saveFramePNG(filepath.Join(*dump, fmt.Sprintf("frame_%05d.png", i)), m, c.wide)
 		}
 		if i == *snap {
 			dir := *snapDir
@@ -704,7 +710,7 @@ func runNextHeadless(c *nextConfig) {
 		}
 	}
 	if *shot != "" {
-		savePNG(*shot, m.Framebuffer())
+		saveFramePNG(*shot, m, c.wide)
 	}
 	if *wav != "" {
 		f, err := os.Create(*wav)
@@ -748,9 +754,19 @@ func runNextHeadless(c *nextConfig) {
 	m.WriteUnmodelled(os.Stdout)
 }
 
-func savePNG(path string, rgba []byte) {
-	img := &image.RGBA{Pix: append([]byte(nil), rgba...), Stride: nextzx.ScreenW * 4,
-		Rect: image.Rect(0, 0, nextzx.ScreenW, nextzx.ScreenH)}
+// saveFramePNG saves the last frame: 320x256, or with wide 640x256 (the
+// wide output, each pixel doubled when no 640-wide source was shown).
+func saveFramePNG(path string, m *nextzx.Machine, wide bool) {
+	if wide {
+		savePNG(path, m.WideFramebuffer(), nextzx.WideW)
+		return
+	}
+	savePNG(path, m.Framebuffer(), nextzx.ScreenW)
+}
+
+func savePNG(path string, rgba []byte, w int) {
+	img := &image.RGBA{Pix: append([]byte(nil), rgba...), Stride: w * 4,
+		Rect: image.Rect(0, 0, w, nextzx.ScreenH)}
 	f, err := os.Create(path)
 	if err != nil {
 		log.Fatal(err)

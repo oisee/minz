@@ -1,6 +1,7 @@
 package main
 
 import (
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -160,6 +161,54 @@ func TestNextSDCardFlagConflicts(t *testing.T) {
 		_, err := newNextMachine(parseNextArgs(append([]string{"--model", "next"}, args...)))
 		if err == nil {
 			t.Errorf("%v: accepted", args)
+		}
+	}
+}
+
+// --wide saves 640x256 screenshots: an 80-column text tilemap shows both
+// half-pixels of each pair; without --wide the PNG stays 320x256.
+func TestRunNextWideScreenshot(t *testing.T) {
+	dir := t.TempDir()
+	prog := []byte{
+		0xF3,
+		0xED, 0x91, 0x6B, 0xC8, // NEXTREG $6B,$C8: tilemap on, 80x32, text mode
+		0x21, 0x00, 0x4C, 0x06, 0x08, // LD HL,$4C00; LD B,8
+		0x36, 0xAA, 0x23, 0x10, 0xFB, // loop: LD (HL),$AA; INC HL; DJNZ loop (glyph 0 = %10101010)
+		0x18, 0xFE,
+	}
+	bin := filepath.Join(dir, "p.bin")
+	if err := os.WriteFile(bin, prog, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, wide := range []bool{false, true} {
+		shot := filepath.Join(dir, "shot.png")
+		args := []string{"--model", "next", "--run", bin + "@$8000", "--frames", "2", "--screenshot", shot}
+		if wide {
+			args = append(args, "--wide")
+		}
+		runNext(args)
+		f, err := os.Open(shot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := 320
+		if wide {
+			w = 640
+		}
+		if img.Bounds().Dx() != w || img.Bounds().Dy() != 256 {
+			t.Fatalf("wide %v: bounds %v", wide, img.Bounds())
+		}
+		l, r := img.At(0, 50), img.At(1, 50)
+		if wide && l == r {
+			t.Fatalf("wide: half-pixels 0 and 1 are both %v", l)
+		}
+		if !wide && l != r { // tile pixels 0 and 2: both set
+			t.Fatalf("320: pixels 0 and 1 differ: %v %v", l, r)
 		}
 	}
 }
