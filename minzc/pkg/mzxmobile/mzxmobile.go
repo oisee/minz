@@ -221,6 +221,7 @@ func (e *Emu) start(l loaded) (*nextzx.Machine, error) {
 
 func (e *Emu) swap(m *nextzx.Machine, l loaded) {
 	if e.m != m {
+		m.SetWideOutput(e.m.WideOutput()) // the wide output setting carries over
 		e.m.Close()
 	}
 	e.m, e.last = m, l
@@ -298,6 +299,49 @@ func (e *Emu) FrameRGBA() []byte {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]byte(nil), e.m.Framebuffer()...)
+}
+
+// SetWideOutput turns the 640x256 output on or off (default off; the
+// setting is kept across Reset and loads). The tilemap in 80x32 mode and
+// Layer 2 640x256 are 640 pixels wide: the 320-wide frame shows the left
+// pixel of each pair, the wide frame both. With it off the core does no
+// wide work.
+func (e *Emu) SetWideOutput(on bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.m.SetWideOutput(on)
+}
+
+// WideActive reports whether the last frame showed a 640-wide source (and
+// so differs from the 320-wide frame doubled). It is false while the wide
+// output is off. A host draws the wide frame when it is true, else the
+// normal one, in the same rectangle.
+func (e *Emu) WideActive() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.m.WideActive()
+}
+
+// WideFrameWidth is the wide frame width in pixels (640); its height is
+// FrameHeight.
+func (e *Emu) WideFrameWidth() int { return nextzx.WideW }
+
+// CopyWideFrame copies the last frame at 640x256, RGBA, WideFrameWidth*4
+// bytes per row, into dst and returns the bytes copied (less than the frame
+// if dst is short); see CopyFrameRGBA. With the wide output off it is the
+// 320-wide frame with every pixel doubled.
+func (e *Emu) CopyWideFrame(dst []byte) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return copy(dst, e.m.WideFramebuffer())
+}
+
+// WideFrameRGBA returns a copy of the last frame at 640x256 (see
+// CopyWideFrame; the safe choice for Swift hosts, as FrameRGBA).
+func (e *Emu) WideFrameRGBA() []byte {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]byte(nil), e.m.WideFramebuffer()...)
 }
 
 // AudioSampleRate is the PCM sample rate of ReadAudio (44100).

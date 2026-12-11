@@ -327,6 +327,27 @@ at HL, the return ends the run), `--snx FILE` loads a `.sna`-format snapshot in 
 with file handle 0 open on it (`pkg/nextzx/dotsnx.go` lists what the NextZXOS API
 document leaves open).
 
+The picture is a 320x256 window (the 256x192 screen with a 32-pixel border). Two sources
+are 640 pixels wide: the tilemap in 80x32 mode (NextReg `$6B` bit 6; the system's
+80-column text uses it) and Layer 2 in 640x256x4 (`$70` bits 5-4 = 2). The 320x256
+framebuffer (`Machine.Framebuffer`, the `render` frame CRC, `--screenshot` and
+`--dump-frames` by default) keeps the left pixel of each pair there, and is unchanged by
+what follows. The 640x256 output (`pkg/nextzx/wide.go`; `Machine.SetWideOutput(true)`,
+`WideFramebuffer`, `WideActive`) has both: every window pixel is two half-pixels, the
+320-wide layers (ULA, LoRes, border, Layer 2 256x192 and 320x256, sprites, the 40x32
+tilemap, the fallback colour) fill both, the 640-wide ones give their left and right
+half-pixels (tilemap: the next tile pixel, in text and 4-bit mode; Layer 2: the high nibble
+left, the low nibble right, each with the palette offset), and the layer order, global
+transparency, blending, stencil and clip windows apply per half-pixel, as in the core's
+mixer, which runs at 14 MHz. The left half-pixel always equals the 320 framebuffer's pixel;
+on a row without a 640-wide source both halves do. The output is off by default and then
+costs nothing; when on, a row without a 640-wide source is copied doubled and a row with
+one is mixed a second time. The window turns it on and, when the frame had a 640-wide row
+(`WideActive`), draws the 640x256 picture in the same rectangle (a wide pixel half as
+wide); mouse coordinates stay in 320x256 window pixels. Headless, `--wide` makes
+`--screenshot` and `--dump-frames` write 640x256 PNGs (doubled when no 640-wide source was
+shown).
+
 #### Booting the system from an SD card image (`--sdcard`)
 
 `--sdcard IMAGE` boots the real system from a card image (MBR + FAT16/FAT32, or a bare
@@ -386,7 +407,7 @@ Headless, 300 frames of this boot take about 1.3 s on a desktop machine. `pkg/mz
 
 `mzx --model next --help`
 lists all its flags (`--nex`, `--dot`, `--snx`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
-`--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
+`--dump-frames`, `--wide`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
 snapshot dump and the unmodelled-access trace:
 
 | Flag | Description |

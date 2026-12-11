@@ -322,3 +322,57 @@ func TestBootSDCardMissingImage(t *testing.T) {
 		t.Fatalf("the running program changed: %q", e.Program())
 	}
 }
+
+func TestWideFrame(t *testing.T) {
+	e := NewNext()
+	e.LoadBuiltinTest()
+	if e.WideFrameWidth() != 640 {
+		t.Fatalf("WideFrameWidth = %d", e.WideFrameWidth())
+	}
+	e.SetWideOutput(true)
+	e.RunFrame()
+	if e.WideActive() {
+		t.Fatal("WideActive with no 640-wide source")
+	}
+	w, h := e.WideFrameWidth(), e.FrameHeight()
+	wide := make([]byte, w*h*4)
+	if n := e.CopyWideFrame(wide); n != len(wide) {
+		t.Fatalf("CopyWideFrame copied %d, want %d", n, len(wide))
+	}
+	fb := e.FrameRGBA()
+	for i := 0; i < len(fb); i += 4 {
+		for _, o := range []int{2 * i, 2*i + 4} {
+			if string(wide[o:o+4]) != string(fb[i:i+4]) {
+				t.Fatalf("pixel %d: not doubled", i/4)
+			}
+		}
+	}
+	// an 80x32 text tilemap with map and glyphs in bank 7: glyph 0 = %10101010
+	p := e.m.Page(14)
+	for i := 0; i < 8; i++ {
+		p[i] = 0xAA
+	}
+	e.m.SetNextReg(0x6F, 0x80) // tile definitions: bank 7, offset 0
+	e.m.SetNextReg(0x6E, 0x81) // map: bank 7, offset $100 (zeros: tile 0, attribute 0)
+	e.m.SetNextReg(0x6B, 0xC9) // on, 80x32, text mode, on top
+	e.RunFrame()
+	if !e.WideActive() {
+		t.Fatal("WideActive false with an 80x32 tilemap")
+	}
+	wide = e.WideFrameRGBA()
+	o := (100*w + 64) * 4
+	if string(wide[o:o+4]) == string(wide[o+4:o+8]) {
+		t.Fatal("the two half-pixels of a %10 glyph pair are equal")
+	}
+	if err := e.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if !e.m.WideOutput() {
+		t.Fatal("Reset lost the wide output setting")
+	}
+	e.SetWideOutput(false)
+	e.RunFrame()
+	if e.WideActive() {
+		t.Fatal("WideActive with the wide output off")
+	}
+}

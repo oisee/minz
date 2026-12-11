@@ -254,12 +254,20 @@ func ulaNextIndex(at, format byte, ink bool) (idx byte, bgnd bool) {
 // the pixel is the nibble, so offset*16 + nibble), the high nibble is the
 // left pixel in 640x256, and a palette entry with the priority bit (second
 // $44 byte bit 7) puts the pixel above every layer (nextreg.txt $44).
-func (m *Machine) l2Row(y int, out []pix) {
+//
+// In 640x256 out[x] is the left half-pixel of window pixel x (the high
+// nibble) and, when right is not nil, right[x] the right one (the low
+// nibble): layer2.vhd takes the high nibble while sc(1) = 0 and the low one
+// after, adds the palette offset to the high nibble of the 8-bit index in
+// both, and its clip enable is per 7 MHz pixel. The result reports whether
+// the row is a 640x256 row (Layer 2 on, in that mode, the row inside the
+// clip window's Y range); right is only written then.
+func (m *Machine) l2Row(y int, out, right []pix) bool {
 	for i := range out {
 		out[i] = pix{}
 	}
 	if !m.Layer2Enabled() {
-		return
+		return false
 	}
 	pal := &m.palette[1]
 	if m.Regs[0x43]&4 != 0 {
@@ -278,7 +286,7 @@ func (m *Machine) l2Row(y int, out []pix) {
 	scx := int(m.Regs[0x71]&1)<<8 | int(m.Regs[0x16])
 	scy := int(m.Regs[0x17])
 	x1, x2, y1, y2 := m.clipBox(0)
-	show := func(x int, idx byte) {
+	show := func(out []pix, x int, idx byte) {
 		c := pal[idx]
 		if byte(c>>1) == tr { // global transparency compares RRRGGGBB
 			return
@@ -289,29 +297,40 @@ func (m *Machine) l2Row(y int, out []pix) {
 	case 0: // 256x192, row-major, inside the border
 		sy := y - 32
 		if sy < 0 || sy >= 192 || sy < y1 || sy > y2 {
-			return
+			return false
 		}
 		row := (sy + scy) % 192
 		for sx := x1; sx <= x2 && sx < 256; sx++ {
-			show(sx+32, px(row*256+(sx+scx)&255)+off<<4)
+			show(out, sx+32, px(row*256+(sx+scx)&255)+off<<4)
 		}
 	case 1: // 320x256, column-major
 		if y < y1 || y > y2 {
-			return
+			return false
 		}
 		row := (y + scy) & 255
 		for x := 2 * x1; x <= 2*x2+1 && x < 320; x++ {
-			show(x, px(((x+scx)%320)*256+row)+off<<4)
+			show(out, x, px(((x+scx)%320)*256+row)+off<<4)
 		}
-	case 2: // 640x256 4 bpp, column-major; window pixel x shows the left pixel of each pair
+	case 2: // 640x256 4 bpp, column-major; out gets the left pixel of each pair, right the right one
 		if y < y1 || y > y2 {
-			return
+			return false
+		}
+		if right != nil {
+			for i := range right {
+				right[i] = pix{}
+			}
 		}
 		row := (y + scy) & 255
 		for x := 2 * x1; x <= 2*x2+1 && x < 320; x++ {
-			show(x, off<<4+px(((x+scx)%320)*256+row)>>4)
+			b := px(((x+scx)%320)*256 + row)
+			show(out, x, off<<4+b>>4)
+			if right != nil {
+				show(right, x, off<<4+b&15)
+			}
 		}
+		return true
 	}
+	return false
 }
 
 // renderRow composes window row y (0-255) into the framebuffer, following
@@ -340,25 +359,60 @@ func (m *Machine) renderRow(y int) {
 	sp := m.sprBuf[y&1][:]
 	l2 := m.rowL2[:]
 	tm := m.rowTile[:]
-	m.l2Row(y, l2)
-	m.tileRow(y, tm)
-	order := (m.Regs[0x15] >> 2) & 7
-	fallback := rgb8to9(m.Regs[0x4A])
+	ula := m.rowULA[:]
+	w := m.wide
+	var l2R, tmR []pix
+	if w != nil {
+		l2R, tmR = w.rowL2R[:], w.rowTileR[:]
+	}
+	l2Wide := m.l2Row(y, l2, l2R)
+	tmWide := m.tileRow(y, tm, tmR)
+	st := m.mixSetup()
+	m.mixRow(&st, y, ula, true, tm, sp, l2, m.fb[y*ScreenW*4:(y+1)*ScreenW*4], 4)
+	if w != nil {
+		m.wideRow(y, l2Wide, tmWide, &st)
+	}
+}
+
+// mixState holds the mixer settings of one row (renderRow).
+type mixState struct {
+	order, blendSel byte
+	fallback        uint16
+	tmEn, stencil   bool
+	tmTop           bool // $6B bit 0: the tilemap is over the ULA when it is off
+}
+
+func (m *Machine) mixSetup() mixState {
 	tmEn := m.Regs[0x6B]&0x80 != 0
 	ulaEn := m.Regs[0x68]&0x80 == 0
-	stencil := m.Regs[0x68]&1 != 0 && ulaEn && tmEn
-	blendSel := m.Regs[0x68] >> 5 & 3
+	return mixState{
+		order:    (m.Regs[0x15] >> 2) & 7,
+		blendSel: m.Regs[0x68] >> 5 & 3,
+		fallback: rgb8to9(m.Regs[0x4A]),
+		tmEn:     tmEn,
+		stencil:  m.Regs[0x68]&1 != 0 && ulaEn && tmEn,
+		tmTop:    m.Regs[0x6B]&1 != 0,
+	}
+}
+
+// mixRow is the mixer for one row y of output pixels (or half-pixels,
+// wide.go): from the ULA, tilemap, sprite and Layer 2 pixels at each x it
+// writes the colour shown, RGBA, to dst[x*stride:]. With fill it first
+// computes the ULA pixels into ulaRow, else it takes them from there.
+func (m *Machine) mixRow(st *mixState, y int, ulaRow []ulaPix, fill bool, tm, sp, l2 []pix, dst []byte, stride int) {
 	for x := 0; x < ScreenW; x++ {
-		u := m.ulaPixel(x, y)
+		if fill {
+			ulaRow[x] = m.ulaPixel(x, y)
+		}
+		u, t, s, l := ulaRow[x], tm[x], sp[x], l2[x]
 		ula := pix{c: u.c, ok: u.ok}
-		t := tm[x]
 		below := t.ulaOver
-		if !tmEn {
-			below = m.Regs[0x6B]&1 == 0
+		if !st.tmEn {
+			below = !st.tmTop
 		}
 		var uf pix // U: ULA and tilemap combined
 		switch {
-		case stencil:
+		case st.stencil:
 			if ula.ok && t.ok {
 				uf = pix{c: ula.c & t.c, ok: true}
 			}
@@ -367,10 +421,9 @@ func (m *Machine) renderRow(y int) {
 		default:
 			uf = ula
 		}
-		s, l := sp[x], l2[x]
 		lprio := l.ok && l.c&prioBit != 0
 		var out pix
-		switch order {
+		switch st.order {
 		case 0:
 			out = first(prio(l, lprio), s, l, uf)
 		case 1:
@@ -382,7 +435,7 @@ func (m *Machine) renderRow(y int) {
 			if u.border && !t.ok && s.ok {
 				uu = pix{}
 			}
-			switch order {
+			switch st.order {
 			case 3:
 				out = first(l, uu, s)
 			case 4:
@@ -392,7 +445,7 @@ func (m *Machine) renderRow(y int) {
 			}
 		default:
 			var mix, top, bot pix
-			switch blendSel {
+			switch st.blendSel {
 			case 0:
 				if u.mixOK {
 					mix = pix{c: u.c, ok: true}
@@ -421,14 +474,16 @@ func (m *Machine) renderRow(y int) {
 			}
 			bl := pix{}
 			if l.ok {
-				bl = pix{c: blend(l.c, mix, order == 7), ok: true}
+				bl = pix{c: blend(l.c, mix, st.order == 7), ok: true}
 			}
 			out = first(prio(bl, lprio), top, s, bot, bl)
 		}
 		if !out.ok {
-			out.c = fallback
+			out.c = st.fallback
 		}
-		m.put(x, y, out.c)
+		r, g, b := rgb9(out.c & 0x1FF)
+		o := x * stride
+		dst[o], dst[o+1], dst[o+2], dst[o+3] = r, g, b, 255
 	}
 }
 
