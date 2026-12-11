@@ -97,7 +97,10 @@ const (
 	uartRxSize   = 512
 	uartTxSize   = 64
 	uartNearFull = 384 // fifop.vhd o_full_near: 3/4
-	uartNever    = int64(1) << 62
+	// uartWaitPolls status reads in a row with nothing to receive and
+	// nothing to send, after bytes went out, count as waiting for a reply
+	uartWaitPolls = 8
+	uartNever     = int64(1) << 62
 )
 
 // SerialDevice is the far end of a UART line. Times are emulated time
@@ -117,9 +120,10 @@ type SerialBaud interface {
 
 // SerialWaiter is a SerialDevice backed by something that runs in wall
 // clock time (a host process). WaitReply is called when the Next has sent
-// bytes and then polls the status port with nothing received and nothing
-// left to send: it may block a bounded time until the device has output,
-// so that emulated time does not run ahead of the reply.
+// bytes and then polls the status port (8 reads in a row) with nothing
+// received and nothing left to send: it may block a bounded time until
+// the device has output, so that emulated time does not run ahead of the
+// reply.
 type SerialWaiter interface {
 	WaitReply()
 }
@@ -146,6 +150,7 @@ type uartChan struct {
 	lvlRx    bool // interrupt source levels (edges raise interrupts)
 	lvlTx    bool
 	replied  bool // bytes were delivered since the last WaitReply
+	polls    int  // status reads in a row with nothing to receive or send
 }
 
 type uartState struct {
@@ -410,10 +415,14 @@ func (m *Machine) uartIn(a uint16) byte {
 	}
 	// $133B status
 	if len(c.rx) == 0 && !c.rxBusy && !c.txBusy && len(c.tx) == 0 && c.replied {
-		c.replied = false
-		if w, ok := c.dev.(SerialWaiter); ok {
-			w.WaitReply()
-			m.uartRun(n, m.uart.done) // ask the device again now
+		// a program polling for an answer (not one status read before
+		// sending): let a wall-clock device catch up
+		if c.polls++; c.polls >= uartWaitPolls {
+			c.replied, c.polls = false, 0
+			if w, ok := c.dev.(SerialWaiter); ok {
+				w.WaitReply()
+				m.uartRun(n, m.uart.done) // ask the device again now
+			}
 		}
 	}
 	var v byte
@@ -473,6 +482,7 @@ func (m *Machine) uartOut(a uint16, v byte) {
 			return
 		}
 		c.tx = append(c.tx, v)
+		c.polls = 0
 		m.uartLevels(n, now) // the FIFO is not empty for a moment: a Tx empty edge follows
 		m.uartTxStart(n, now)
 		m.uartLevels(n, now)

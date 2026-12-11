@@ -500,8 +500,8 @@ func TestUARTSoftReset(t *testing.T) {
 // Waiter: WaitReply is called once per burst, when the Next has sent bytes
 // and polls with nothing to receive.
 type waiter struct {
-	loopback
-	waits int
+	recorder // answers only what the test puts in send
+	waits    int
 }
 
 func (w *waiter) WaitReply() { w.waits++ }
@@ -520,13 +520,24 @@ func TestUARTWaitReply(t *testing.T) {
 		t.Fatalf("waited while sending")
 	}
 	uartAt(m, 2430)
-	m.in(0x133B) // sent; the echo is on its way
-	uartAt(m, 2*2430)
+	m.in(0x133B) // sent: one read (before sending more) is not a wait
+	if w.waits != 0 {
+		t.Fatalf("waited on a single status read")
+	}
+	for i := 0; i < 20; i++ {
+		m.in(0x133B) // polling for an answer that has not come
+	}
+	if w.waits != 1 {
+		t.Errorf("waited %d times while polling, want once", w.waits)
+	}
+	w.send = []byte("r")
+	uartAt(m, 4*2430)
 	m.in(0x133B)
 	m.in(0x143B)
-	m.in(0x133B)
-	m.in(0x133B)
-	if w.waits > 1 {
+	for i := 0; i < 20; i++ {
+		m.in(0x133B)
+	}
+	if w.waits != 1 {
 		t.Errorf("waited %d times for one burst", w.waits)
 	}
 }
