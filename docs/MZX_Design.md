@@ -297,7 +297,18 @@ daisy chain (line > CTC > ULA, cleared by RETI), with the status registers `$C8`
 `$20`. The CTC has the core's four channels (ports `$183B`-`$1B3B`; `$1C3B`-`$1F3B` read 0):
 timer and counter modes on the 28 MHz clock (prescaler 16/256, time constant, soft reset,
 trigger edge and wait, channel n-1 clocking channel n), ZC/TO as interrupt devices 3-6 with
-the `$C5` enables, read-back of the down counter (`pkg/nextzx/ctc.go`). The identification registers read as core 3.02.03 on an issue 5 board (`$00` = `$0A`,
+the `$C5` enables, read-back of the down counter (`pkg/nextzx/ctc.go`). The zxnDMA (ports `$6B`/`$0B`, `pkg/nextzx/dma.go`) follows the core's `dma.vhd`
+state machine clock by clock: a byte is a read plus a write cycle of 4/3/2 clocks (timing
+byte bits 1-0 = `00`/`01`/`10`; 3 + 3 after reset), so 6 clocks per byte at any speed with
+the reset timing. At 28 MHz a read from the SRAM (every page but page 14, including bank 5
+pages 10-11, the ROM and the Layer 2 read mapping) raises one wait clock that only a 2-clock
+read cycle feels: 2 + 2 timing costs 5 clocks per byte from the SRAM and 4 from page 14 (the
+block RAM half of bank 7). In hardware IM2 mode, a device enabled in `$CC`-`$CE` (DMA INT EN
+0-2) that requests an interrupt makes a continuous or burst transfer give the bus back after
+the byte in progress; the CPU takes the interrupt and the DMA resumes after the RETI (not
+while a prescaler wait holds the bus in continuous mode). Without those enables, or in pulse
+mode, the CPU sees no interrupt while the DMA holds the bus: a held IM2 request is taken
+after the transfer, a pulse that the transfer covers is lost, as on the machine. The identification registers read as core 3.02.03 on an issue 5 board (`$00` = `$0A`,
 `$01` = `$32`, `$0E` = `$03`, `$0F` = `$03`; `pkg/nextzx/version.go`); `--core-version 3.03.00` changes only what `$01`/`$0E`
 read, for programs that demand a newer core. The Kempston mouse is on ports `$FADF` (wheel,
 buttons active low), `$FBDF` (X) and `$FFDF` (Y) with the `$0A` DPI and button swap
@@ -387,7 +398,7 @@ snapshot dump and the unmodelled-access trace:
 | `--snap-dir DIR` | Snapshot directory (default `snap_N`) |
 | `--nrlog FILE` | One text line per NextReg write the program makes, streamed: `frame line t reg val pc src` (frame from 0; line as `$1E`/`$1F` read it; t in 3.5 MHz T from the frame interrupt; reg, val, pc in hex; src `port`, `nextreg`, `copper` with pc = the MOVE's index, or `dma`). Loader writes are not logged (`pkg/nextzx/nrlog.go`) |
 | `--nrlog-frames FROM-TO` | With `--nrlog`: only frames FROM..TO (inclusive, either end optional) |
-| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), nonzero UART/DMA interrupt enables, whether hardware IM2, ULANext and the beeper were used, LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts: a quick first look at why a program written for the real machine misbehaves |
+| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), nonzero UART interrupt enables, whether hardware IM2, ULANext and the beeper were used, LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts: a quick first look at why a program written for the real machine misbehaves |
 
 Profile line (all T-states are CPU T-states at the frame's speed):
 
