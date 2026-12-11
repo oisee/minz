@@ -327,6 +327,7 @@ at HL, the return ends the run), `--snx FILE` loads a `.sna`-format snapshot in 
 with file handle 0 open on it (`pkg/nextzx/dotsnx.go` lists what the NextZXOS API
 document leaves open).
 
+<<<<<<< HEAD
 The picture is a 320x256 window (the 256x192 screen with a 32-pixel border). Two sources
 are 640 pixels wide: the tilemap in 80x32 mode (NextReg `$6B` bit 6; the system's
 80-column text uses it) and Layer 2 in 640x256x4 (`$70` bits 5-4 = 2). The 320x256
@@ -348,6 +349,8 @@ wide); mouse coordinates stay in 320x256 window pixels. Headless, `--wide` makes
 `--screenshot` and `--dump-frames` write 640x256 PNGs (doubled when no 640-wide source was
 shown).
 
+=======
+>>>>>>> origin/main
 #### Booting the system from an SD card image (`--sdcard`)
 
 `--sdcard IMAGE` boots the real system from a card image (MBR + FAT16/FAT32, or a bare

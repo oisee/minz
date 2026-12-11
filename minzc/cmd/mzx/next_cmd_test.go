@@ -164,6 +164,7 @@ func TestNextSDCardFlagConflicts(t *testing.T) {
 		}
 	}
 }
+<<<<<<< HEAD
 
 // --wide saves 640x256 screenshots: an 80-column text tilemap shows both
 // half-pixels of each pair; without --wide the PNG stays 320x256.
@@ -212,3 +213,5 @@ func TestRunNextWideScreenshot(t *testing.T) {
 		}
 	}
 }
+=======
+>>>>>>> origin/main
