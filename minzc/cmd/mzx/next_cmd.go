@@ -45,7 +45,7 @@ Window or headless:
   The run is headless when any of --frames, --screenshot, --dump-frames, --every,
   --from, --wav, --psg, --until-halt, --profile, --profile-tag-port, --profile-fbcrc,
   --profile-call, --profile-mark, --profile-events, --profile-summary, --profile-frames, --snap, --snap-dir, --peek, --stats, --trace-unmodelled,
-  --nrlog, --nrlog-frames or --headless is given;
+  --nrlog, --nrlog-frames, --keys or --headless is given;
   otherwise the graphical mzx opens a window. mzx-headless (built with -tags mzx_headless) is always headless.
   --headless              run headless (50 frames unless --frames says otherwise)
   --window                open the window even with --frames N, which then quits after
@@ -64,6 +64,25 @@ Window or headless:
   $B0/$B1, and NextReg $68 bit 4 removes their matrix combination as on the machine. The host mouse over the picture is the Kempston
   mouse (one count per Next pixel, left/right/middle buttons, wheel). The title shows
   frame, CPU speed and PAUSED/TURBO.
+
+Booting the system from a card image (both modes):
+  --sdcard IMAGE          boot the system on an SD card image (MBR + FAT16/FAT32): the
+                          firmware's choice of ROMs and settings is taken from the card's
+                          machines/next/config.ini and menu.ini/menu.def (default entry),
+                          then the machine resets into the card's own DivMMC ROM and
+                          system, which read the card over SPI (ports $E7/$EB). The boot ROM
+                          and firmware screens are not run. The image is opened read-only;
+                          the system's writes are kept in memory and dropped at exit
+  --sdcard-write          write the system's card writes to IMAGE (use a copy)
+  --next-rom FILE         the 64 KB machine ROM from the host instead of the card's
+  --divmmc-rom FILE       the 8 KB DivMMC ROM from the host instead of the card's
+                          (with both, a card without a readable menu boots the Next personality)
+  --keys FRAME:KEY[+KEY...][/HOLD]
+                          hold keys from FRAME for HOLD frames (default 5; repeatable;
+                          headless): A-Z, 0-9, ENTER, SPACE, CS, SS, and the extra keys UP,
+                          DOWN, LEFT, RIGHT, EDIT, BREAK, DELETE, EXTEND, GRAPH, CAPSLOCK,
+                          TRUEVIDEO, INVVIDEO, PERIOD, COMMA, QUOTE, SEMICOLON
+                          (e.g. --keys 120:SPACE --keys 250:DOWN --keys 300:CS+5/10)
 
 Loading (both modes):
   --nex FILE              load a .nex (Layer 2 / ULA / LoRes loading screens, file handle option) and start it
@@ -192,7 +211,9 @@ and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), es
 (port $FE EAR/MIC writes), the zxnDMA (with the $CC-$CE interrupt break-in), the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
 port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
-ULA+, the Timex screen modes, NextZXOS beyond the file calls and the dot/.snx start, sub-row raster effects. Checked against the Next
+ULA+, the Timex screen modes, the Multiface and NMI, the Pentagon/$EFF7 paging modes, sub-row raster effects. With
+--sdcard: ROM banking ($7FFD/$1FFD/$DFFD, $8C, $8E), DivMMC (port $E3, automap entry points
+$B8-$BB), the SPI SD card (ports $E7/$EB), soft reset ($02). Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
 marked UNVERIFIED in the pkg/nextzx sources.
 `
@@ -205,6 +226,9 @@ type nextConfig struct {
 	fs                        *flag.FlagSet
 	set                       map[string]bool // flags given explicitly
 	nex, runF, rom, video, sd string
+	sdcard, nextROM, divROM   string
+	sdcardWrite               bool
+	keys                      multiFlag
 	dot, dotArgs, snx         string
 	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
@@ -230,7 +254,7 @@ type nextConfig struct {
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
 	"until-halt", "profile", "profile-tag-port", "profile-fbcrc",
 	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click",
-	"nrlog", "nrlog-frames"}
+	"nrlog", "nrlog-frames", "keys"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -262,6 +286,11 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.video, "video", nextzx.DefaultTiming, "")
 	fs.StringVar(&c.coreVersion, "core-version", "", "")
 	fs.StringVar(&c.sd, "sd", "", "")
+	fs.StringVar(&c.sdcard, "sdcard", "", "")
+	fs.BoolVar(&c.sdcardWrite, "sdcard-write", false, "")
+	fs.StringVar(&c.nextROM, "next-rom", "", "")
+	fs.StringVar(&c.divROM, "divmmc-rom", "", "")
+	fs.Var(&c.keys, "keys", "")
 	fs.BoolVar(&c.sdWrite, "sd-write", false, "")
 	fs.Float64Var(&c.sdRate, "sd-rate", 0, "")
 	fs.StringVar(&c.profile, "profile", "", "")
@@ -322,7 +351,7 @@ func (c *nextConfig) wantsWindow(windowBuild bool) (bool, error) {
 }
 
 // errNoProgram: no program to start was given.
-var errNoProgram = errors.New("no program: give --nex FILE, --dot FILE, --snx FILE or --run FILE@ADDR")
+var errNoProgram = errors.New("no program: give --sdcard IMAGE, --nex FILE, --dot FILE, --snx FILE or --run FILE@ADDR")
 
 // splitNextArg splits FILE@NUMBER. A number with $, 0x or # is hex; a bare
 // number is read in bareBase: 16 for addresses (as --run and --load of the
@@ -417,7 +446,39 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 	if c.dotArgs != "" && c.dot == "" {
 		return fail(errors.New("--dot-args needs --dot FILE"))
 	}
+	if c.sdcard == "" && (c.sdcardWrite || c.nextROM != "" || c.divROM != "") {
+		return fail(errors.New("--sdcard-write, --next-rom and --divmmc-rom need --sdcard IMAGE"))
+	}
+	if c.sdcard != "" && (n > 0 || c.sd != "" || c.rom != "") {
+		return fail(errors.New("--sdcard boots the system on the card: it cannot be combined with --nex, --dot, --snx, --run, --rom or --sd"))
+	}
 	switch {
+	case c.sdcard != "":
+		img, err := nextzx.OpenSDImage(c.sdcard, c.sdcardWrite)
+		if err != nil {
+			return fail(err)
+		}
+		var nr, dr []byte
+		if c.nextROM != "" {
+			if nr, err = os.ReadFile(c.nextROM); err != nil {
+				img.Close()
+				return fail(err)
+			}
+		}
+		if c.divROM != "" {
+			if dr, err = os.ReadFile(c.divROM); err != nil {
+				img.Close()
+				return fail(err)
+			}
+		}
+		if _, err := m.BootFromCard(img, nr, dr); err != nil {
+			img.Close()
+			return fail(fmt.Errorf("--sdcard %s: %v", c.sdcard, err))
+		}
+		if c.set["speed"] {
+			m.SetNextReg(0x07, byte(c.speed&3))
+		}
+		return m, nil
 	case c.dot != "":
 		b, err := os.ReadFile(c.dot)
 		if err != nil {
@@ -580,8 +641,13 @@ func runNextHeadless(c *nextConfig) {
 		}
 		clicks = append(clicks, n)
 	}
+	keyEvents, err := parseNextKeys(c.keys)
+	if err != nil {
+		log.Fatal(err)
+	}
 	var line []byte
 	for i := 0; i < *frames; i++ {
+		applyNextKeys(m, keyEvents, i)
 		if len(clicks) > 0 {
 			var b byte
 			for _, n := range clicks {

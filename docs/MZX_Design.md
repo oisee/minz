@@ -317,14 +317,74 @@ headless `--mouse-click N` holds the left button for frames N to N+4. The Next k
 (cursor keys, DELETE, EDIT, EXTEND, CAPS LOCK, `;` `,` `.` ...) read in NextRegs `$B0`/`$B1`
 and enter their CAPS/SYMBOL SHIFT combination in the matrix unless NextReg `$68` bit 4 is set
 (`Machine.SetExtendedKeys`, `pkg/nextzx/extkeys.go`); in the window the arrows, Backspace, Esc,
-Tab, Caps Lock and unshifted `;` `,` `.` drive them. Not modelled include the UART (and its interrupts), ULA+, the Timex screen modes,
-contention and the EAR input, and NextZXOS beyond the esxDOS file calls and the start of
-programs: `--dot FILE [--dot-args "..."]` starts a dot command as the system does (first
+Tab, Caps Lock and unshifted `;` `,` `.` drive them. Not modelled include the UART (and its interrupts; its status
+port reads "idle"), ULA+, the Timex screen modes, the Multiface and the NMI button,
+contention and the EAR input. Programs can be started directly, without the system:
+`--dot FILE [--dot-args "..."]` starts a dot command as the system does (first
 8 KB at `$2000` in DivMMC RAM, HL = arguments or 0, BC = command line, file open after
 8 KB, esxDOS addresses in HL, RST `$10`/`$18` into the `--rom` image, RST `$20` continues
 at HL, the return ends the run), `--snx FILE` loads a `.sna`-format snapshot in Next mode
 with file handle 0 open on it (`pkg/nextzx/dotsnx.go` lists what the NextZXOS API
-document leaves open). `mzx --model next --help`
+document leaves open).
+
+#### Booting the system from an SD card image (`--sdcard`)
+
+`--sdcard IMAGE` boots the real system from a card image (MBR + FAT16/FAT32, or a bare
+FAT volume), as far as the system's own ROMs and files take it: on the distribution's
+card this reaches the NextZXOS start menu, the browser, NextBASIC, and `.nex` files started
+from the browser through the system's own loader.
+
+The FPGA boot ROM and the firmware (`TBBLUE.FW`, "config mode") are not run. The model does
+what the firmware's boot path does (firmware sources in the distribution repository,
+`src/firmware/app/src/boot.c` `main`, `load_roms`, `init_registers`, `config.c`
+`load_config`): it reads `machines/next/config.ini` (missing settings take the firmware
+defaults) and `menu.ini` or else `menu.def`, takes the `default=` entry, loads that
+entry's ROM file (4 x 16 KB for the Next/+3 personality) and DivMMC ROM from the card's
+`machines/next/` (or from `--next-rom FILE` / `--divmmc-rom FILE` on the host), sets the
+NextRegs the firmware sets (`$05`, `$06`, `$08`, `$09`, `$0A` incl. DivMMC automap, the port
+enables `$82`-`$85`, the machine type in `$03`) and soft-resets into the machine. Not
+reproduced: the boot screen and menu wait (the default entry is booted), the core version
+check, the keymap upload (the model maps keys straight to the matrix), the Multiface ROM.
+From the reset on only the system's code runs, on this hardware (`pkg/nextzx/boot.go`,
+`paging.go`, `divmmc.go`, `sdcard.go`):
+
+- ROM banking: four 16 KB ROMs selected by the machine type and ports `$7FFD`/`$1FFD`,
+  NextReg `$8C` (ROM locks, alternate ROM for reads or writes); ports `$1FFD` (including the
+  +3 all-RAM modes) and `$DFFD`, the `$7FFD` lock, NextReg `$8E`; `$8F` mapping mode 0 only.
+- DivMMC: port `$E3` (conmem, mapram, bank), its 8 KB ROM and 128 KB RAM, automap at
+  instruction fetch with the `$B8`-`$BB` entry points (instant/delayed, ROM3-only, `$3Dxx`,
+  `$1FF8`-`$1FFF` unmap), RETN unmap; decided once per instruction from its first opcode byte.
+- SPI: ports `$E7` (chip select) and `$EB` (data; a read returns the previous exchange and
+  starts a new one, as the core's SPI master does). The card is an SDHC card in SPI mode
+  (CMD0/1/8/9/10/12/13/16/17/18/24/25/55/58/59, ACMD13/23/41), read from the image on
+  demand.
+- NextReg `$02` soft reset (and hard reset = the firmware path again), `$03` timing/lock
+  bits; the I2C lines read as an empty bus (no RTC); NextReg read-back of the palette
+  (`$40`/`$41`/`$44`), clip windows (`$18`-`$1C`) and `$69`.
+
+The image is opened read-only and never loaded whole. The system's writes go to an
+in-memory overlay and are dropped at exit; `--sdcard-write` writes them to the image file
+(use it only on a copy). `--sdcard` excludes `--nex`, `--dot`, `--snx`, `--run`, `--rom` and
+`--sd`: the esxDOS `RST $08` traps are off, the system's own DivMMC ROM serves them. A
+truncated image (shorter than its FAT volume) is reported when a needed file lies past
+its end. `--keys FRAME:KEY[+KEY...][/HOLD]` (repeatable) holds keys for headless runs, e.g.
+`--keys 120:SPACE --keys 250:DOWN --keys 300:ENTER` (matrix keys A-Z, 0-9, ENTER, SPACE, CS,
+SS; extended keys UP, DOWN, LEFT, RIGHT, EDIT, BREAK, DELETE, EXTEND, ...; HOLD default 5
+frames).
+
+```bash
+mzx-headless --model next --sdcard card.img --frames 500 \
+  --keys 120:SPACE --keys 250:ENTER --dump-frames out --every 25
+```
+
+Measured on the distribution's files (NextZXOS 2.10a) on a 200 MB FAT32 image: frame 0
+runs at 3.5 MHz, from frame 1 the system runs itself at 28 MHz (a `--speed` given on the
+command line is overridden by the system at once); the first-boot welcome page is complete
+at frame 82 (1.6 s); with SPACE pressed at frame 120 the start menu is complete at frame 141.
+Headless, 300 frames of this boot take about 1.3 s on a desktop machine. `pkg/mzxmobile` has
+`Emu.BootSDCard(path)`.
+
+`mzx --model next --help`
 lists all its flags (`--nex`, `--dot`, `--snx`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
 snapshot dump and the unmodelled-access trace:

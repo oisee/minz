@@ -2,6 +2,7 @@ package mzxmobile
 
 import (
 	"encoding/binary"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -308,5 +309,16 @@ func BenchmarkCopyFrameRGBA(b *testing.B) {
 	dst := make([]byte, e.FrameWidth()*e.FrameHeight()*4)
 	for b.Loop() {
 		e.CopyFrameRGBA(dst)
+	}
+}
+
+func TestBootSDCardMissingImage(t *testing.T) {
+	e := NewNext()
+	e.LoadBuiltinTest()
+	if err := e.BootSDCard(filepath.Join(t.TempDir(), "none.img")); err == nil {
+		t.Fatal("a missing card image booted")
+	}
+	if e.Program() != "builtin" {
+		t.Fatalf("the running program changed: %q", e.Program())
 	}
 }

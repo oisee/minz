@@ -636,7 +636,7 @@ func TestPort7FFD(t *testing.T) {
 	if m.slot[6] != 2 {
 		t.Fatalf("$00FD not decoded as $7FFD: slot 6 = %d", m.slot[6])
 	}
-	m.out(0x1FFD, 0x05)
+	m.out(0x1FFD, 0x04) // $1FFD pages too (paging.go), but bit 0 = 0 keeps the bank
 	m.out(0x7FF1, 0x05)
 	m.out(0x7FF9, 0x05)
 	m.out(0xFFFD, 0x05)

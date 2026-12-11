@@ -113,7 +113,9 @@ func (m *Machine) LoadDot(name string, file []byte, args string) error {
 	c.SetPC(0x2000)
 	c.IM, c.IFF1, c.IFF2 = 1, 1, 1
 	if !m.romLoaded {
-		m.rom[0x38], m.rom[0x39] = 0xFB, 0xC9 // EI; RET
+		for b := 0; b < 0x10000; b += 0x4000 {
+			m.rom[b+0x38], m.rom[b+0x39] = 0xFB, 0xC9 // EI; RET
+		}
 	}
 	m.dotOverlay(true)
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()

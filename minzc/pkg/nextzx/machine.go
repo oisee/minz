@@ -58,16 +58,22 @@
 //   - the machine ID and core version registers (version.go);
 //   - the Kempston mouse on ports $FADF/$FBDF/$FFDF with the $0A DPI and
 //     button swap (mouse.go; MouseMove, MouseButtons, MouseWheel);
-//   - a log of NextReg writes with their source, time and PC (nrlog.go).
+//   - a log of NextReg writes with their source, time and PC (nrlog.go);
+//   - booting the real system from an SD card image (boot.go): ROM banking
+//     with ports $7FFD/$1FFD/$DFFD and NextRegs $8C/$8E (paging.go), the
+//     DivMMC with port $E3 and automap (divmmc.go), the SPI port and an SDHC
+//     card in SPI mode backed by a card image (sdcard.go), NextReg $02
+//     resets, the I2C lines of an empty bus.
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
-// the UART (and so its interrupts),
-// the NMI and stackless NMI, ULA+, the Timex screen modes (port $FF),
-// the +3, Pentagon and Profi paging ports ($1FFD, $DFFD, $EFF7) and the
-// unified paging register $8E, the ULA half-pixel scroll ($68 bit 2),
-// flash attributes, raster effects inside a row, reading sprite attributes
-// or patterns back, NextZXOS beyond the file calls and the dot command and
-// .snx start (no BASIC, no +3DOS calls, no DivMMC automatic paging).
+// the UART (and so its interrupts; the status port reads idle),
+// the NMI and stackless NMI, the Multiface,
+// ULA+, the Timex screen modes (port $FF), the Pentagon and Profi paging
+// modes ($8F, port $EFF7), the ULA half-pixel scroll ($68 bit 2), flash
+// attributes, raster effects inside a row, reading sprite attributes or
+// patterns back, the FPGA boot ROM and firmware (config mode, NextReg $04).
+// Without a card boot, NextZXOS exists only as the esxDOS file traps and
+// the dot command and .snx start.
 //
 // Sources (checked 2026-12-03; copies of the pages with their URLs are kept
 // outside the repository): the FPGA core repository's nextreg.txt and
@@ -101,10 +107,11 @@ const (
 
 // Machine is a Next subset.
 type Machine struct {
-	CPU   *z80.Z80
-	pages [NumPages][PageSize]byte
-	rom   [0x4000]byte
-	slot  [8]byte
+	CPU    *z80.Z80
+	pages  [NumPages][PageSize]byte
+	rom    [0x10000]byte   // ROM 0-3, 16 KB each (paging.go)
+	altROM [2][0x4000]byte // alternate ROMs: 128K role, 48K role (NextReg $8C)
+	slot   [8]byte
 
 	Regs    [256]byte // last value written to each Next register
 	sel     byte      // port $243B
@@ -171,6 +178,15 @@ type Machine struct {
 
 	coreVer [2]byte     // NextRegs $01 and $0E (version.go)
 	unm     *unmodelled // counts of ignored accesses, nil when off (unmodelled.go)
+
+	machType byte     // NextReg $03 machine type (paging.go); 0: the legacy model
+	p1ffd    byte     // port $1FFD bits 2-0
+	pdffd    byte     // port $DFFD bits 4-0
+	div      divState // DivMMC (divmmc.go)
+	card     *sdCard  // SD card 0 on the SPI port, nil when none (sdcard.go)
+	spi      spiState
+	i2c      [2]byte  // I2C SCL, SDA output latches (ports $103B, $113B)
+	sys      *sysBoot // the ROMs of a system boot (boot.go), nil otherwise
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -180,28 +196,15 @@ func New() *Machine {
 	for i := range m.rom {
 		m.rom[i] = 0xFF
 	}
-	m.slot = [8]byte{ROMPage, ROMPage, 10, 11, 4, 5, 0, 1}
-	for i, p := range m.slot {
-		m.Regs[0x50+i] = p
+	for b := range m.altROM {
+		for i := range m.altROM[b] {
+			m.altROM[b][i] = 0xFF
+		}
 	}
-	m.Regs[0x12] = 8
-	m.Regs[0x13] = 11
-	m.Regs[0x14] = transparent
-	m.Regs[0x42] = 0x07        // ULANext format (nextreg.txt $42: soft reset 0x07)
-	m.Regs[0x4A] = transparent // fallback colour (nextreg.txt: soft reset 0xe3)
-	m.Regs[0x4B] = transparent
-	m.Regs[0x4C] = 0x0F
-	m.Regs[0xC4] = 0x81 // INT EN 0 soft reset: ULA interrupt enabled
-	// Port decoding enables $82-$89: all 1 after reset (zxnext.vhd
-	// nr_82..nr_89 initial values; $85/$89 bit 7 is the reset type, 1).
-	// The model decodes every port regardless; this is the read-back.
-	for r := 0x82; r <= 0x89; r++ {
-		m.Regs[r] = 0xFF
+	for i := range m.div.rom {
+		m.div.rom[i] = 0xFF
 	}
-	m.Regs[0x85], m.Regs[0x89] = 0x8F, 0x8F
-	m.Regs[0x0A] = 0x01 // mouse DPI 01 (nr_0a_mouse_dpi initial value)
-	m.Regs[0x6E] = 0x6C
-	m.Regs[0x6F] = 0x0C
+	m.resetRegs()
 	m.clip = [4][4]byte{{0, 255, 0, 191}, {0, 255, 0, 191}, {0, 255, 0, 191}, {0, 159, 0, 255}}
 	for p := 0; p < 8; p++ {
 		for i := 0; i < 256; i++ {
@@ -224,6 +227,35 @@ func New() *Machine {
 	m.ctc.reset()
 	m.coreVer = [2]byte{CoreVersion, CoreSubVersion}
 	return m
+}
+
+// resetRegs sets the NextRegs and MMU to their reset values.
+func (m *Machine) resetRegs() {
+	m.Regs = [256]byte{}
+	m.slot = [8]byte{ROMPage, ROMPage, 10, 11, 4, 5, 0, 1}
+	for i, p := range m.slot {
+		m.Regs[0x50+i] = p
+	}
+	m.Regs[0x12] = 8
+	m.Regs[0x13] = 11
+	m.Regs[0x14] = transparent
+	m.Regs[0x42] = 0x07        // ULANext format (nextreg.txt $42: soft reset 0x07)
+	m.Regs[0x4A] = transparent // fallback colour (nextreg.txt: soft reset 0xe3)
+	m.Regs[0x4B] = transparent
+	m.Regs[0x4C] = 0x0F
+	m.Regs[0xC4] = 0x81 // INT EN 0 soft reset: ULA interrupt enabled
+	// Port decoding enables $82-$89: all 1 after reset (zxnext.vhd
+	// nr_82..nr_89 initial values; $85/$89 bit 7 is the reset type, 1).
+	// The model decodes every port regardless; this is the read-back.
+	for r := 0x82; r <= 0x89; r++ {
+		m.Regs[r] = 0xFF
+	}
+	m.Regs[0x85], m.Regs[0x89] = 0x8F, 0x8F
+	m.Regs[0x0A] = 0x01 // mouse DPI 01 (nr_0a_mouse_dpi initial value)
+	m.Regs[0x6E] = 0x6C
+	m.Regs[0x6F] = 0x0C
+	// DivMMC entry points (nextreg.txt $B8-$BB soft reset values)
+	m.Regs[0xB8], m.Regs[0xB9], m.Regs[0xBA], m.Regs[0xBB] = 0x83, 0x01, 0x00, 0xCD
 }
 
 // defaultColour is the reset palette: index RRRGGGBB, blue LSB = B1|B0.
@@ -250,8 +282,20 @@ func (m *Machine) SetKey(row, bit int, down bool) {
 // ReleaseKeys releases every key.
 func (m *Machine) ReleaseKeys() { m.keys.Reset() }
 
-// LoadROM installs a 16 KB ROM image for slots 0-1 when they hold page 255.
-func (m *Machine) LoadROM(data []byte) { copy(m.rom[:], data); m.romLoaded = true }
+// LoadROM installs the ROM for slots 0-1 (when they hold page 255): a
+// 16 KB image (or less) goes into all four ROM banks, so the ROM selection
+// does not matter; a larger image fills ROM 0, 1, ... in turn (64 KB: the
+// four ROMs of a +3 or Next).
+func (m *Machine) LoadROM(data []byte) {
+	if len(data) <= 0x4000 {
+		for b := 0; b < 4; b++ {
+			copy(m.rom[b*0x4000:(b+1)*0x4000], data)
+		}
+	} else {
+		copy(m.rom[:], data)
+	}
+	m.romLoaded = true
+}
 
 // Speed returns the CPU speed multiplier (1, 2, 4, 8 for 3.5/7/14/28 MHz).
 func (m *Machine) Speed() int { return 1 << (m.Regs[0x07] & 3) }
@@ -320,6 +364,9 @@ func (m *Machine) l2Map(a uint16, wr bool) (page int, ok bool) {
 }
 
 func (m *Machine) read(a uint16) byte {
+	if a < 0x4000 && m.divOn(a) {
+		return m.divRead(a)
+	}
 	if m.l2Port&4 != 0 {
 		if p, ok := m.l2Map(a, false); ok {
 			if p >= NumPages {
@@ -332,7 +379,7 @@ func (m *Machine) read(a uint16) byte {
 	p := m.slot[s]
 	if p == ROMPage {
 		if s < 2 {
-			return m.rom[a]
+			return m.romRead(a)
 		}
 		return 0xFF
 	}
@@ -346,6 +393,10 @@ func (m *Machine) read(a uint16) byte {
 }
 
 func (m *Machine) write(a uint16, v byte) {
+	if a < 0x4000 && m.divOn(a) {
+		m.divWrite(a, v)
+		return
+	}
 	if m.l2Port&1 != 0 {
 		if p, ok := m.l2Map(a, true); ok {
 			if p < NumPages {
@@ -356,6 +407,10 @@ func (m *Machine) write(a uint16, v byte) {
 	}
 	s := a >> 13
 	p := m.slot[s]
+	if p == ROMPage && s < 2 {
+		m.romWrite(a, v)
+		return
+	}
 	if p == ROMPage || int(p) >= NumPages {
 		if p == divRAMPage && s == 1 && m.dot != nil && m.dot.on {
 			m.dot.ram[a&(PageSize-1)] = v
@@ -435,6 +490,24 @@ func (m *Machine) SetNextReg(r, v byte) {
 		m.im2ClearStatus(r, v)
 	case r == 0x07:
 		v &= 3
+	case r == 0x02:
+		if m.sys != nil && v&3 != 0 {
+			m.Regs[r] = v & 0x80
+			m.resetFromReg(v)
+			return
+		}
+		v &= 0x80
+	case r == 0x03:
+		v = m.write03(v)
+	case r == 0x09:
+		if v&8 != 0 {
+			m.div.e3 &^= 0x40 // nextreg.txt $09 bit 3: reset DivMMC mapram
+		}
+	case r == 0x8E:
+		m.write8E(v)
+		return
+	case r == 0x8F:
+		v &= 3
 	case r == 0x08:
 		m.beep.spkOff = v&0x10 == 0 // internal speaker enable (beeper exclusive mode, sound.go)
 		if v&0x80 != 0 {
@@ -453,26 +526,21 @@ func (m *Machine) SetNextReg(r, v byte) {
 }
 
 // out7FFD is a write to the 128K paging port. zxnext.vhd decodes it as A15 = 0,
-// A1-0 = 01 (port_7ffd; on the +3 machine type A14 must be 1 as well, which is
-// not modelled), minus $1FFD and minus the low bytes $F1/$F9 that the
-// Specdrum/Covox DAC ports claim (port_fd_conflict_wr). Unless bit 5 has locked
-// the port, the write latches the value and remaps memory (the process under
-// "MMUs are set by nextreg and spectrum ports"): MMU0/1 go back to ROM, MMU6/7
-// to the two pages of bank bits 2-0, MMU2-5 stay. Bit 3 selects the shadow
-// screen and reads back as $69 bit 6. Bit 4 (ROM select) is latched only: the
-// model has one ROM image.
+// A1-0 = 01 (port_7ffd; on the +3 machine type A14 must be 1 as well, applied
+// after a card boot, isPort7FFD), minus $1FFD and minus the low bytes $F1/$F9
+// that the Specdrum/Covox DAC ports claim (port_fd_conflict_wr). Unless bit 5
+// has locked the port, the write latches the value and remaps memory (the
+// process under "MMUs are set by nextreg and spectrum ports", paging.go):
+// MMU0/1 go back to ROM, MMU6/7 to the two pages of the bank (bits 2-0, with
+// port $DFFD above them), MMU2-5 stay. Bit 3 selects the shadow screen and
+// reads back as $69 bit 6. Bit 4 is the low bit of the ROM selection.
 func (m *Machine) out7FFD(v byte) {
-	if m.p7ffd&0x20 != 0 {
+	if m.pagingLocked() {
 		return
 	}
 	m.p7ffd = v
 	m.Regs[0x69] = m.Regs[0x69]&^0x40 | v<<3&0x40
-	m.Regs[0x50], m.Regs[0x51] = ROMPage, ROMPage
-	m.slot[6], m.slot[7] = v&7*2, v&7*2+1
-	m.Regs[0x56], m.Regs[0x57] = m.slot[6], m.slot[7]
-	if m.dot == nil || !m.dot.on { // a dot command's DivMMC overlay stays (dotsnx.go)
-		m.slot[0], m.slot[1] = ROMPage, ROMPage
-	}
+	m.pagingChanged(false, true)
 }
 
 // palSel maps NextReg $43 bits 6-4 to a palette: 0 ULA, 1 Layer 2, 2 sprites,
@@ -546,6 +614,15 @@ func (m *Machine) step() {
 	if m.dot != nil && m.dotStep() { // dot command entry points (dotsnx.go)
 		return
 	}
+	if !c.Halted {
+		m.divFetch(c.PC()) // DivMMC automap at this fetch (divmmc.go)
+	}
+	m.stepCPU()
+	m.div.inFetch = false
+}
+
+func (m *Machine) stepCPU() {
+	c := m.CPU
 	// EI enables interrupts only after the instruction that follows it
 	// (Zilog UM0080 "EI"), so EI : RET returns before a pending interrupt.
 	m.afterEI = !c.Halted && m.read(c.PC()) == 0xFB
@@ -564,6 +641,9 @@ func (m *Machine) step() {
 			}
 		}
 		op := m.read(c.PC() + 1)
+		if size == 0 && m.read(c.PC()) == 0xED && op&0xC7 == 0x45 && op != 0x4D {
+			defer m.divRetn() // RETN (any ED x5 but RETI): divmmc_retn_seen
+		}
 		if t, ok := z80n.Exec(c, busAdapter{m}); ok {
 			// 28 MHz: one wait state on every memory read cycle (zxnext.vhd,
 			// "wait states on memory read cycles at 28MHz"): the opcode and
@@ -683,6 +763,26 @@ func (m *Machine) in(a uint16) byte {
 			return m.Regs[0x07]&3<<4 | m.Regs[0x07]&3
 		case 0x08: // bit 7 reads as "port $7FFD is not locked"
 			return m.Regs[0x08]&0x7F | (^m.p7ffd<<2)&0x80
+		case 0x8E: // paging ports as one register (paging.go)
+			return m.read8E()
+		case 0x18, 0x19, 0x1A, 0x1B: // zxnext.vhd: the coordinate at the clip index (reads do not advance it)
+			w := int(m.sel - 0x18)
+			return m.clip[w][m.clipIdx[w]]
+		case 0x1C: // the four clip indexes
+			return byte(m.clipIdx[3]<<6 | m.clipIdx[2]<<4 | m.clipIdx[1]<<2 | m.clipIdx[0])
+		case 0x69: // Layer 2 enable (port $123B bit 1), shadow screen, port $FF bits 5-0
+			return (m.l2Port&2)<<6 | (m.p7ffd&8)<<3 | m.portFF&0x3F
+		case 0x40: // the palette index, auto-incremented by the writes
+			return m.palIdx
+		case 0x41: // nextreg.txt $41: reads the 8-bit colour at the index
+			return byte(m.palette[m.palSel()][m.palIdx] >> 1)
+		case 0x44: // $44 reads the second byte: bit 0 blue LSB, bit 7 L2 priority
+			c := m.palette[m.palSel()][m.palIdx]
+			v := byte(c & 1)
+			if c&prioBit != 0 {
+				v |= 0x80
+			}
+			return v
 		}
 		if v, ok := m.versionRead(m.sel); ok { // machine ID and core version (version.go)
 			return v
@@ -696,6 +796,26 @@ func (m *Machine) in(a uint16) byte {
 		return m.Regs[m.sel]
 	case a == 0x123B:
 		return m.l2Port
+	case a&0xFF == 0xE3 && m.divPortEn(): // DivMMC control (divmmc.go)
+		return m.inE3()
+	case a&0xFF == 0xEB: // SPI data (sdcard.go)
+		return m.inEB()
+	case a == 0x103B, a == 0x113B:
+		// I2C: no device is attached, so each line reads what the Next
+		// drives (a released line floats high); the RTC driver sees no
+		// acknowledge. UNVERIFIED: the core's pull-ups on an empty bus.
+		return 0xFE | m.i2c[a>>12&1]
+	case a == 0x133B || a == 0x143B:
+		// UART (not modelled, still counted as unmodelled): the status
+		// reads "Tx empty, nothing received" and Rx an empty buffer (0),
+		// so a driver polling for a reply gives up instead of hanging.
+		if m.unm != nil {
+			m.unm.port(m, a, false)
+		}
+		if a == 0x133B {
+			return 0x10
+		}
+		return 0
 	case a == 0x303B:
 		return m.spriteStatus()
 	case isDMAPort(a):
@@ -741,6 +861,14 @@ func (m *Machine) out(a uint16, v byte) {
 		}
 	case a == 0x303B:
 		m.spriteSelect(v)
+	case a&0xFF == 0xE3:
+		m.outE3(v)
+	case a&0xFF == 0xE7:
+		m.outE7(v)
+	case a&0xFF == 0xEB:
+		m.spiExchange(v)
+	case a == 0x103B, a == 0x113B:
+		m.i2c[a>>12&1] = v & 1
 	case a&0xFF == 0x57:
 		m.spriteAttrWrite(v)
 	case a&0xFF == 0x5B:
@@ -754,8 +882,12 @@ func (m *Machine) out(a uint16, v byte) {
 		m.beeperWrite(v) // bits 4 (EAR) and 3 (MIC): sound.go
 	case a&0x00FF == 0xFF: // Timex port $FF (zxnext.vhd port_ff_lsb: low byte $FF)
 		m.setPortFF(v)
-	case a&0x8003 == 0x0001 && a&0xF000 != 0x1000 && a&0xF7 != 0xF1:
+	case m.isPort7FFD(a):
 		m.out7FFD(v)
+	case a&0xF003 == 0x1001 && a&0xF7 != 0xF1:
+		m.out1FFD(v)
+	case a&0xF003 == 0xD001 && a&0xF7 != 0xF1:
+		m.outDFFD(v)
 	case a&0xC002 == 0xC000: // $FFFD (ports.txt; AY clock 1.75 MHz per zxnext_top_issue5.vhd)
 		// Not modelled: the $08 bit 1 TurboSound enable and the L/R enable bits.
 		if v&0x9C == 0x9C {

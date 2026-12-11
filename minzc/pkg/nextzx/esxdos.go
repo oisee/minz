@@ -114,6 +114,9 @@ func (m *Machine) SetSDRate(bytesPerSecond float64) { m.files().rate = bytesPerS
 
 // Close releases host files held by the machine.
 func (m *Machine) Close() {
+	if m.card != nil && m.card.img != nil {
+		m.card.img.Close()
+	}
 	if m.fs == nil {
 		return
 	}
