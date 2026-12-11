@@ -317,8 +317,7 @@ headless `--mouse-click N` holds the left button for frames N to N+4. The Next k
 (cursor keys, DELETE, EDIT, EXTEND, CAPS LOCK, `;` `,` `.` ...) read in NextRegs `$B0`/`$B1`
 and enter their CAPS/SYMBOL SHIFT combination in the matrix unless NextReg `$68` bit 4 is set
 (`Machine.SetExtendedKeys`, `pkg/nextzx/extkeys.go`); in the window the arrows, Backspace, Esc,
-Tab, Caps Lock and unshifted `;` `,` `.` drive them. Not modelled include the UART (and its interrupts; its status
-port reads "idle"), ULA+, the Timex screen modes, the Multiface and the NMI button,
+Tab, Caps Lock and unshifted `;` `,` `.` drive them. Not modelled include ULA+, the Timex screen modes, the Multiface and the NMI button,
 contention and the EAR input. Programs can be started directly, without the system:
 `--dot FILE [--dot-args "..."]` starts a dot command as the system does (first
 8 KB at `$2000` in DivMMC RAM, HL = arguments or 0, BC = command line, file open after
@@ -347,6 +346,45 @@ one is mixed a second time. The window turns it on and, when the frame had a 640
 wide); mouse coordinates stay in 320x256 window pixels. Headless, `--wide` makes
 `--screenshot` and `--dump-frames` write 640x256 PNGs (doubled when no 640-wide source was
 shown).
+
+#### Serial lines (the two UARTs)
+
+Both UARTs of the core are modelled (`pkg/nextzx/uart.go`, after `uart.vhd`): UART 0 (the
+Wi-Fi module's) and UART 1 (on the accelerator connector's GPIO 14/15) share ports `$133B`
+(status / Tx), `$143B` (Rx / prescaler bits 13-0), `$153B` (selection, prescaler bits 16-14)
+and `$163B` (frame: reset, break, flow control, data bits, parity, stop bits). Each has a
+512-byte Rx FIFO and a 64-byte Tx FIFO with the core's status bits (Tx empty / full, Rx
+available / near full / overflow, framing error, the per-byte error flag). One bit lasts
+`prescaler` cycles of the 28 MHz system clock (power-on 243: 115200 baud), so bytes move at
+the programmed rate in emulated time: 8N1 at 115200 is 11520 bytes per second, a 16 KB block
+1.42 s. The Rx and Tx-empty interrupt sources (devices 1, 2, 12, 13) raise hardware IM2
+requests or pulses under the `$C6` enables and set the `$CA` status. UART 1 reaches its far
+end only while NextReg `$A0` routes it to the connector (bits 5 and 4 set); NextReg `$0B` can
+take either UART to a joystick port, which cuts it off. Soft reset empties the FIFOs and
+selects UART 0; prescalers and frame registers keep their values.
+
+The far end is a `nextzx.SerialDevice` (`FromNext(byte, at)`, `ToNext(at)`, attached with
+`Machine.AttachUART(n, dev)`); without one the line is idle. A device can declare its baud
+rate (`SerialBaud`): at a rate more than 5% off nothing reaches it and the Next receives
+framing errors, which is how speed detection by trial behaves. On the command line (window
+or headless):
+
+| Flag | Description |
+|------|-------------|
+| `--uart0-cmd "PROG ARGS"`, `--uart1-cmd ...` | Start PROG and connect its stdin/stdout, raw bytes, to the UART: what the emulated program transmits arrives on PROG's stdin, PROG's stdout arrives on the UART at the programmed baud rate; PROG's stderr goes to mzx's stderr. No shell is involved: the string is split into words (blanks; `'...'`, `"..."` and `\` quote) and run directly. This opens a channel between the emulated program and PROG and nothing more; name only programs you want it to talk to. The process ends with the run |
+| `--uart0-baud N`, `--uart1-baud N` | The rate PROG's side runs at (default 0: any) |
+| `--uart-wait MS` | When the Next has sent bytes and polls with nothing to receive and nothing left to send, wait up to MS ms of real time (default 2000) for PROG's output before emulated time goes on, once per burst: a host process is not "absent" just because the emulator outran it. The far end's processing time is therefore not part of the emulated time; the line time is |
+| `--uart-log FILE` | One line per run of up to 16 bytes in one direction: frame, emulated seconds, `uartN`, `>` from the Next or `<` to it, hex and ASCII |
+| `--type FRAME:TEXT` | Type text (headless): one key per character, capitals with CS, symbols with SS as on the Spectrum keyboard, `\n` for ENTER; `--type-rate HOLD/GAP` (default 4/6 frames) |
+
+```bash
+mzx-headless --model next --sdcard card.img --keys 160:SPACE --keys 200:DOWN --keys 210:ENTER \
+  --type '300:.piver -p\n' --uart1-cmd "farend --opt" --uart-log uart.log --frames 900
+```
+
+A device is asked for its next byte when the line is free: straight after the previous byte,
+at each access to a UART port and at each frame end, so a device that becomes ready while
+the program does not touch the UART is seen at the next frame end at the latest.
 
 #### Booting the system from an SD card image (`--sdcard`)
 
@@ -419,7 +457,7 @@ snapshot dump and the unmodelled-access trace:
 | `--snap-dir DIR` | Snapshot directory (default `snap_N`) |
 | `--nrlog FILE` | One text line per NextReg write the program makes, streamed: `frame line t reg val pc src` (frame from 0; line as `$1E`/`$1F` read it; t in 3.5 MHz T from the frame interrupt; reg, val, pc in hex; src `port`, `nextreg`, `copper` with pc = the MOVE's index, or `dma`). Loader writes are not logged (`pkg/nextzx/nrlog.go`) |
 | `--nrlog-frames FROM-TO` | With `--nrlog`: only frames FROM..TO (inclusive, either end optional) |
-| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), nonzero UART interrupt enables, whether hardware IM2, ULANext and the beeper were used, LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts: a quick first look at why a program written for the real machine misbehaves |
+| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), the UARTs' baud rate, frame and device when not at power-on state, whether hardware IM2, ULANext and the beeper were used, LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts: a quick first look at why a program written for the real machine misbehaves |
 
 Profile line (all T-states are CPU T-states at the frame's speed):
 

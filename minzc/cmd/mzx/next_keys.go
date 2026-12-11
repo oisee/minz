@@ -105,3 +105,69 @@ func applyNextKeys(m *nextzx.Machine, evs []nextKeyEvent, frame int) {
 	}
 	m.SetExtendedKeys(ext)
 }
+
+// nextTypeSymbols are the characters typed with SYMBOL SHIFT and a key.
+var nextTypeSymbols = map[byte]string{
+	'~': "A", '|': "S", '\\': "D", '{': "F", '}': "G", '^': "H", '-': "J", '+': "K", '=': "L",
+	':': "Z", '?': "C", '/': "V", '*': "B", ',': "N", '.': "M", '<': "R", '>': "T", '[': "Y", ']': "U",
+	';': "O", '"': "P", '!': "1", '@': "2", '#': "3", '$': "4", '%': "5", '&': "6", '\'': "7",
+	'(': "8", ')': "9", '_': "0",
+}
+
+// parseNextType turns --type FRAME:TEXT entries into key events: each
+// character is held for hold frames, then all keys are up for gap frames
+// before the next. Letters type unshifted (capitals with CAPS SHIFT),
+// digits and space as themselves, the symbols through SYMBOL SHIFT as on
+// the Spectrum keyboard; \n (backslash n) is ENTER and \\ a backslash.
+func parseNextType(specs []string, hold, gap int) ([]nextKeyEvent, error) {
+	var out []nextKeyEvent
+	for _, s := range specs {
+		f, text, ok := strings.Cut(s, ":")
+		frame, err := strconv.Atoi(f)
+		if !ok || err != nil || frame < 0 {
+			return nil, fmt.Errorf("--type %q: want FRAME:TEXT", s)
+		}
+		for i := 0; i < len(text); i++ {
+			ch := text[i]
+			var keys []string
+			switch {
+			case ch == '\\' && i+1 < len(text) && text[i+1] == 'n':
+				keys = []string{"ENTER"}
+				i++
+			case ch == '\\' && i+1 < len(text) && text[i+1] == '\\':
+				keys = []string{"SS", "D"}
+				i++
+			case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
+				keys = []string{strings.ToUpper(string(ch))}
+			case ch >= 'A' && ch <= 'Z':
+				keys = []string{"CS", string(ch)}
+			case ch == ' ':
+				keys = []string{"SPACE"}
+			default:
+				k, ok := nextTypeSymbols[ch]
+				if !ok {
+					return nil, fmt.Errorf("--type %q: no key for %q", s, ch)
+				}
+				keys = []string{"SS", k}
+			}
+			e := nextKeyEvent{from: frame, to: frame + hold}
+			for _, k := range keys {
+				e.matrix = append(e.matrix, nextMatrixKeys[k])
+			}
+			out = append(out, e)
+			frame += hold + gap
+		}
+	}
+	return out, nil
+}
+
+// parseTypeRate reads --type-rate HOLD/GAP.
+func parseTypeRate(s string) (int, int, error) {
+	h, g, ok := strings.Cut(s, "/")
+	hold, err1 := strconv.Atoi(h)
+	gap, err2 := strconv.Atoi(g)
+	if !ok || err1 != nil || err2 != nil || hold < 1 || gap < 0 {
+		return 0, 0, fmt.Errorf("--type-rate %q: want HOLD/GAP frames (HOLD >= 1)", s)
+	}
+	return hold, gap, nil
+}

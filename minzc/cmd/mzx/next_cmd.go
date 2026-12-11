@@ -83,6 +83,31 @@ Booting the system from a card image (both modes):
                           DOWN, LEFT, RIGHT, EDIT, BREAK, DELETE, EXTEND, GRAPH, CAPSLOCK,
                           TRUEVIDEO, INVVIDEO, PERIOD, COMMA, QUOTE, SEMICOLON
                           (e.g. --keys 120:SPACE --keys 250:DOWN --keys 300:CS+5/10)
+  --type FRAME:TEXT       type TEXT from FRAME (repeatable; headless): one key per character,
+                          letters unshifted, capitals with CS, symbols with SS as on the
+                          Spectrum keyboard (. is SS+M, / SS+V, - SS+J, " SS+P ...), \n = ENTER,
+                          \\ = backslash (e.g. --type '400:.piver -p\n')
+  --type-rate HOLD/GAP    frames each typed key is held and released (default 4/6: a repeated
+                          character needs the key up for 5 frames to count twice)
+
+Serial lines (both modes):
+  --uart0-cmd "PROG ARGS" start PROG directly (no shell; words split at blanks, '...' and "..."
+  --uart1-cmd "PROG ARGS" quote, \ escapes) and connect its stdin and stdout, as raw bytes, to
+                          UART 0 (the Wi-Fi module's) or UART 1 (the accelerator connector's,
+                          reached while NextReg $A0 routes it): what the emulated program
+                          sends arrives on PROG's stdin, PROG's stdout arrives at the UART at
+                          the programmed baud rate in emulated time; PROG's stderr goes to
+                          mzx's stderr. This gives the emulated program a channel to PROG:
+                          only name a program you want it to talk to. The process ends with
+                          the run (stdin closed, killed after a second)
+  --uart0-baud N          the rate PROG's line runs at (default 0: whatever the Next programs);
+  --uart1-baud N          at another rate (more than 5% off) nothing gets through and the
+                          Next receives bytes with framing errors
+  --uart-wait MS          when the Next has sent bytes and waits for an answer, wait up to MS
+                          milliseconds of real time for PROG's output before emulated time goes
+                          on (default 2000), so a slow host process does not look absent
+  --uart-log FILE         log the bytes on both UARTs: frame, emulated seconds, uart, > (from
+                          the Next) or < (to the Next), up to 16 bytes as hex and ASCII per line
 
 Loading (both modes):
   --nex FILE              load a .nex (Layer 2 / ULA / LoRes loading screens, file handle option) and start it
@@ -125,8 +150,8 @@ Headless outputs:
   --psg PREFIX            write PREFIX_chipN.psg for each AY that was written
   --stats                 print frame count, CPU speed, Layer 2 state, last PC
   --trace-unmodelled      after the run, list the NextRegs and ports the program used that
-                          the model ignores (writes, reads, first frame), nonzero UART
-                          interrupt enables, whether hw IM2, ULANext and the beeper were used,
+                          the model ignores (writes, reads, first frame), the UARTs' rate,
+                          frame and device when changed, whether hw IM2, ULANext and the beeper were used,
                           LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
@@ -213,7 +238,8 @@ and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), es
 (28 MHz, register reset), dot commands and .snx snapshots started as NextZXOS starts them, TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA (with the $CC-$CE interrupt break-in), the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
-port $FE reads, the Kempston mouse. Not modelled: the EAR input, contention, UART (and its interrupts),
+port $FE reads, the Kempston mouse, the two UARTs (FIFOs, status, baud rate timing, frame
+register, interrupts, NextReg $A0 routing). Not modelled: the EAR input, contention,
 ULA+, the Timex screen modes, the Multiface and NMI, the Pentagon/$EFF7 paging modes, sub-row raster effects. With
 --sdcard: ROM banking ($7FFD/$1FFD/$DFFD, $8C, $8E), DivMMC (port $E3, automap entry points
 $B8-$BB), the SPI SD card (ports $E7/$EB), soft reset ($02). Checked against the Next
@@ -231,7 +257,12 @@ type nextConfig struct {
 	nex, runF, rom, video, sd string
 	sdcard, nextROM, divROM   string
 	sdcardWrite               bool
-	keys                      multiFlag
+	keys, types               multiFlag
+	typeRate                  string
+	uart0Cmd, uart1Cmd        string
+	uart0Baud, uart1Baud      int
+	uartWait                  int
+	uartLog                   string
 	dot, dotArgs, snx         string
 	coreVersion               string
 	loads, pageLoads, peeks   multiFlag
@@ -258,7 +289,7 @@ type nextConfig struct {
 var nextHeadlessFlags = []string{"frames", "screenshot", "dump-frames", "every", "from", "wav", "psg",
 	"until-halt", "profile", "profile-tag-port", "profile-fbcrc",
 	"profile-call", "profile-mark", "profile-events", "profile-summary", "profile-frames", "snap", "snap-dir", "peek", "stats", "trace-unmodelled", "headless", "mouse-click",
-	"nrlog", "nrlog-frames", "keys"}
+	"nrlog", "nrlog-frames", "keys", "type"}
 
 func parseNextArgs(args []string) *nextConfig {
 	c := &nextConfig{}
@@ -296,6 +327,14 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.nextROM, "next-rom", "", "")
 	fs.StringVar(&c.divROM, "divmmc-rom", "", "")
 	fs.Var(&c.keys, "keys", "")
+	fs.Var(&c.types, "type", "")
+	fs.StringVar(&c.typeRate, "type-rate", "4/6", "")
+	fs.StringVar(&c.uart0Cmd, "uart0-cmd", "", "")
+	fs.StringVar(&c.uart1Cmd, "uart1-cmd", "", "")
+	fs.IntVar(&c.uart0Baud, "uart0-baud", 0, "")
+	fs.IntVar(&c.uart1Baud, "uart1-baud", 0, "")
+	fs.IntVar(&c.uartWait, "uart-wait", 2000, "")
+	fs.StringVar(&c.uartLog, "uart-log", "", "")
 	fs.BoolVar(&c.sdWrite, "sd-write", false, "")
 	fs.Float64Var(&c.sdRate, "sd-rate", 0, "")
 	fs.StringVar(&c.profile, "profile", "", "")
@@ -484,6 +523,9 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 		if c.set["speed"] {
 			m.SetNextReg(0x07, byte(c.speed&3))
 		}
+		if err := attachUARTs(c, m); err != nil {
+			return fail(err)
+		}
 		return m, nil
 	case c.dot != "":
 		b, err := os.ReadFile(c.dot)
@@ -527,6 +569,9 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 		return fail(errNoProgram)
 	}
 	m.SetNextReg(0x07, byte(c.speed&3))
+	if err := attachUARTs(c, m); err != nil {
+		return fail(err)
+	}
 	return m, nil
 }
 
@@ -651,6 +696,15 @@ func runNextHeadless(c *nextConfig) {
 	if err != nil {
 		log.Fatal(err)
 	}
+	hold, gap, err := parseTypeRate(c.typeRate)
+	if err != nil {
+		log.Fatal(err)
+	}
+	typed, err := parseNextType(c.types, hold, gap)
+	if err != nil {
+		log.Fatal(err)
+	}
+	keyEvents = append(keyEvents, typed...)
 	var line []byte
 	for i := 0; i < *frames; i++ {
 		applyNextKeys(m, keyEvents, i)

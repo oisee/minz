@@ -36,12 +36,12 @@ package nextzx
 // value is the status OR the pending request, in both modes.
 //
 // Modelled sources: the ULA frame interrupt, the line interrupt, CTC
-// channels 0-3, and NextReg $20 writes for the line, ULA and CTC 0-3 bits
+// channels 0-3, the UARTs (devices 1, 2, 12, 13; uart.go), and NextReg $20 writes for the line, ULA and CTC 0-3 bits
 // (int_unq: an interrupt regardless of the enables).
 // The CTC (ctc.go) is the source of devices 3-6 (its ZC/TO).
 // A device enabled in $CC-$CE that is not in S_0 makes the DMA give the bus
 // back after its current byte and wait until the RETI (dma.go).
-// Not modelled: UART interrupts, the expansion bus /INT,
+// Not modelled: the expansion bus /INT,
 // the stackless NMI ($C0 bit 3) and the NMI.
 // UNVERIFIED: the acknowledge is taken at an instruction boundary like the
 // pulse; the device state machine's clocking inside an instruction is not
