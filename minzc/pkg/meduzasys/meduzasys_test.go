@@ -130,3 +130,27 @@ func TestScope(t *testing.T) {
 		}
 	}
 }
+
+// TestWriteAndLoad: the written directory runs through meduza.LoadManifest
+// like the program built in memory.
+func TestWriteAndLoad(t *testing.T) {
+	p := build(t, scope)
+	path, err := p.WriteDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, mf, err := meduza.LoadManifest(path, meduza.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mf.Program != "Scope" || len(mf.Channels) != 2 || mf.Channels[0].Hash != TypeHash(p.Plan.Channels[0].Elem) {
+		t.Fatalf("manifest %+v", mf)
+	}
+	if stop := m.Run(50_000_000); stop != meduza.AllDone {
+		t.Fatalf("run: %v", stop)
+	}
+	last, _ := scopeModel()
+	if got := peek(t, m, p, 0, "last_level", 1)[0]; got != last {
+		t.Errorf("last_level %d, want %d", got, last)
+	}
+}

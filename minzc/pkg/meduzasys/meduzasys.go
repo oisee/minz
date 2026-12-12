@@ -6,7 +6,10 @@ package meduzasys
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -245,6 +248,38 @@ func (p *Program) Manifest() *meduza.Manifest {
 		mf.Channels = append(mf.Channels, meduza.ManifestChannel{N: ch.N, Name: ch.Name, From: ch.From, To: ch.To, Width: ch.Width, Type: ch.Elem.String(), Hash: TypeHash(ch.Elem)})
 	}
 	return mf
+}
+
+// WriteDir writes every image (Name.cpuN.bin, its assembly .a80 and its
+// labels .sym, "name 0xADDR" per line) and Name.meduza.json into dir, and
+// returns the manifest's path.
+func (p *Program) WriteDir(dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	for _, img := range p.Images {
+		base := filepath.Join(dir, strings.TrimSuffix(p.ImageName(img.CPU), ".bin"))
+		names := make([]string, 0, len(img.Symbols))
+		for n := range img.Symbols {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		var sym strings.Builder
+		for _, n := range names {
+			fmt.Fprintf(&sym, "%s 0x%04X\n", n, img.Symbols[n])
+		}
+		for ext, data := range map[string][]byte{".bin": img.Bin, ".a80": []byte(img.Asm), ".sym": []byte(sym.String())} {
+			if err := os.WriteFile(base+ext, data, 0o644); err != nil {
+				return "", err
+			}
+		}
+	}
+	data, err := json.MarshalIndent(p.Manifest(), "", "  ")
+	if err != nil {
+		return "", err
+	}
+	mf := filepath.Join(dir, p.Plan.Name+".meduza.json")
+	return mf, os.WriteFile(mf, append(data, '\n'), 0o644)
 }
 
 // ImageName is the file name of a CPU's image.
