@@ -2,8 +2,8 @@
 
 ## Status
 
-Draft for review. Date: 2026-12-11; revised the same day after one critic
-round (codex). Nothing here is implemented. It is the first compiler step
+Accepted for step 1. Drafted 2026-12-11, revised after one critic round
+(codex); open questions decided 2026-12-12 (see "Decided"). It is the first compiler step
 towards ADR 0059's goal (the compiler places computation on CPUs and
 channels): one Nanz source describes a whole Meduza program, the placement is
 still written by hand. Network channels (ADR 0059, "Remote channels") are a
@@ -37,7 +37,7 @@ optional fixed element width in the device (`Channel.Width`).
 ### 1. Three parts: element types, stages, a wiring block
 
 A program has element types (scalars and structs of them), stages (functions
-with channel endpoint parameters) and one `meduza` block that declares the
+with channel endpoint parameters) and one `system` block that declares the
 channels and puts each stage on a CPU.
 
 ```nanz
@@ -68,7 +68,7 @@ fun show(inp: recv u8) {
     for v in inp { last_level = v }
 }
 
-meduza Scope {
+system Scope {
     chan raw: Sample
     chan level: u8
 
@@ -134,10 +134,9 @@ deferred.
   so an error never looks like a normal end. A stage that wants to handle
   errors writes the loop with `recv` and checks the result.
 - `break` or `return` inside `for v in inp` leaves the element stream
-  unfinished; the sender stays blocked on its next send until the receiver's
-  CPU finishes (then the emulator reports the deadlock with both CPUs). This
-  is deliberate in step 1 and documented; a "drain on abandon" policy is an
-  open question.
+  unfinished; a sender that sends again then waits forever and the emulator
+  reports a deadlock (a sender that has nothing more to send just finishes).
+  No drain in step 1; a stage that must drain writes the loop itself.
 - A `recv` endpoint has nothing to close; abandoning it is the case above.
 
 ### 4. Element types
@@ -152,21 +151,22 @@ wire layout is the Nanz layout: fields in order, no padding, little endian.
 Each channel sets the device width to the element size, so a wrong length is
 a hardware error, not only a library one.
 
-### 5. The `meduza` block
+### 5. The `system` block
 
 ```
-meduza Name {
+system Name {
     chan name: T [= n]
     cpu N: stage(arg, ...)
 }
 ```
 
-Items are separated by newlines or `;`; the block keyword is contextual at
+Items are separated by newlines or `;`; the block keyword `system` is contextual at
 top level.
 
-- One block per program. Channel numbers are assigned from $00 in
-  declaration order; `= n` fixes a number (to match hand-written assembly or
-  a board); duplicate or out-of-range numbers are errors.
+- One block per program. `= n` fixes a number (to match hand-written
+  assembly or a board); explicit numbers are reserved first, then the other
+  channels get the lowest free numbers in declaration order; duplicate or
+  out-of-range numbers are errors.
 - Arguments of a placed stage are channel names (for endpoint parameters)
   and compile-time constants (other parameters).
 - Checks, each an error with a line: every channel is bound to exactly one
@@ -230,7 +230,7 @@ change, only the block.
 ### 8. Network channels (later; syntax reserved in step 1)
 
 ```nanz
-meduza Probe {
+system Probe {
     chan samples: Sample  net out "telemetry"   // this machine sends
     chan config:  Config  net in  "control"     // this machine receives
     cpu 1: sensor(samples)
@@ -269,7 +269,7 @@ and sequence handling. Step 1 parses `net` and `remote` and refuses them with
 
 ## Plan
 
-1. Parser: contextual `send`/`recv` (and reserved `remote`), the `meduza`
+1. Parser: contextual `send`/`recv` (and reserved `remote`), the `system`
    block, `net` refused; compatibility fixtures (a type named `send` still
    works).
 2. Checks: element types, ownership (§2, transitive), block bindings (§5).
@@ -288,14 +288,34 @@ and sequence handling. Step 1 parses `net` and `remote` and refuses them with
 Out of step 1: `post`, several stages per CPU, channel arrays, `cpu auto`,
 network execution and schema tooling, Spectrum coexistence on CPU 0.
 
-## Open questions
+## Decided (2026-12-12)
 
-- Keyword names: `send T` / `recv T` or `tx T` / `rx T`; `meduza` block or
-  `system` / `machine` (with MP5 the block is not Meduza-specific).
-- Fail-stop in `for v in inp` (this draft) or a loop with an error arm.
-- A drain policy for an abandoned `recv` (take and drop until EOF?).
-- Worker farms: constant arguments (`worker(jobs3, res3, 3)`) or channel
-  arrays (`chan jobs[8]: Job`, `cpu 1..8: worker(jobs[i], res[i])`).
+Alice handed these to the implementer; the reasoning is in
+`docs/meduza/DECISIONS-0060.md`.
+
+- Endpoint prefixes stay `send T` / `recv T` (they match `.send` / `.recv`).
+- The block keyword is `system` (it is not Meduza-specific once MP5 and
+  network peers place stages too).
+- `for v in inp` fail-stops (§3); no error arm.
+- No drain of an abandoned `recv` in step 1; abandoning may deadlock.
+- Worker farms use explicit `cpu` lines with constant arguments; channel
+  arrays and `cpu 1..8` are later sugar.
+- Channel numbers: explicit `= n` numbers are reserved first, then the
+  others get the lowest free numbers in declaration order.
+- Close state: one byte per `send` channel per image, shared by every clone
+  that uses the channel; it records the close attempt, so a helper's
+  `close()` suppresses the automatic close. The automatic close ignores its
+  result. A fail-stop skips cleanup (the CPU stops where it is).
+- Fail-stop report: the CPU writes `CtlFail | code` (code = the `MD_*`
+  result) to the control port; the emulator ends the CPU, records the code
+  and the selected channel, and `Machine` reports it.
+- Type identity: an endpoint and a channel match when their element types
+  are the same type after alias resolution (structural for `type` aliases,
+  nominal for structs). Manifest hash v1: SHA-256 (first 16 hex digits) of a
+  canonical text: `v1;` + the type tree with scalar kinds and signedness,
+  array lengths, struct names, field names and order.
+- Reachability and `@asm`: every identifier in a reachable `@asm` body that
+  names a function or global is a use.
 
 ## Consequences
 
