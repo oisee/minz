@@ -531,6 +531,15 @@ func (b *builder) lower() error {
 					c.Fn = b.lib[lib]
 				}
 			case hir.EpSend:
+				// An element in a variable is sent from where it is; any
+				// other value goes through a helper that has its address.
+				if vr, ok := c.Args[1].(*hir.VarRefExpr); ok && !isParam(f, vr.Name) {
+					if err = b.needLib("md_send"); err != nil {
+						return false
+					}
+					c.Fn, c.Args = b.lib["md_send"], []hir.Expr{c.Args[0], &hir.AddrOfExpr{Sym: vr.Name, Ty: addrTy(ch.Elem)}, u8(int64(ch.Width & 0xFF))}
+					return true
+				}
 				name, e := b.sendHelper(ch, sendHelpers)
 				if e != nil {
 					err = e
@@ -554,6 +563,24 @@ func (b *builder) lower() error {
 	return nil
 }
 
+func isParam(f *hir.Func, name string) bool {
+	for _, prm := range f.Params {
+		if prm.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// addrTy is the type of &v for an element v (a struct's address is the
+// untyped pointer, as the parser gives it).
+func addrTy(elem mir2.Ty) mir2.Ty {
+	if _, st := elem.(*mir2.StructTy); st {
+		return mir2.TyPtr
+	}
+	return mir2.PointerTo(elem)
+}
+
 func hasEndpoints(f *hir.Func) bool {
 	for _, prm := range f.Params {
 		if prm.Endpoint != nil {
@@ -573,11 +600,10 @@ func (b *builder) sendHelper(ch *Channel, made map[int]string) (string, error) {
 		return "", err
 	}
 	name := fmt.Sprintf("__md_send_%d", ch.N)
-	ptr := mir2.Ty(mir2.TyPtr)
+	ptr := addrTy(ch.Elem)
 	var body []hir.Stmt
 	sym := "v"
 	if _, st := ch.Elem.(*mir2.StructTy); !st {
-		ptr = mir2.PointerTo(ch.Elem)
 		sym = "t"
 		body = append(body, &hir.VarDeclStmt{Name: "t", Ty: ch.Elem, Init: &hir.VarRefExpr{Name: "v", Ty: ch.Elem}})
 	}
