@@ -14,7 +14,7 @@ MZX_LDFLAGS = -X 'main.version=$(MZX_VERSION)' -X 'main.buildNum=$(MZX_BUILD_NUM
 
 # Build all tools
 .PHONY: all
-all: mz mza mze mzv mzn mzr mzrun mztap mzd mzx mzlsp vir-oracle
+all: mz mza mze mzv mzn mzr mzrun mztap mzd mzx mzlsp mzm vir-oracle
 all-but: mz mza mze mzn mzr mzrun mztap mzd mzlsp #skip mzv mzx
 
 # Build the main compiler
@@ -28,6 +28,10 @@ mza:
 # Build the emulator
 mze:
 	go build -o mze ./cmd/mze
+
+# Build the Meduza program runner (ADR 0060)
+mzm:
+	go build -o mzm ./cmd/mzm
 
 # Build the MZV virtual machine
 mzv:

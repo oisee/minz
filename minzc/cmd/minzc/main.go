@@ -898,6 +898,11 @@ func compileViaHIR(sourceFile string) error {
 		if err != nil {
 			return fmt.Errorf("Nanz parse: %w", err)
 		}
+		mopts := pipeline.DefaultOptions()
+		mopts.OptSize = optSize
+		if done, err := meduzaModule(hirMod, sourceFile, mopts); done || err != nil {
+			return err
+		}
 	case ".hir":
 		hirMod, err = hir.ParseHIR(string(src), filepath.Base(sourceFile))
 		if err != nil {
