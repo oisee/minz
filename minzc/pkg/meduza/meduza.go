@@ -61,7 +61,8 @@ type CPU struct {
 
 	m       *Machine
 	started bool              // running or able to run (false: asleep since reset)
-	exited  bool              // wrote CtlExit: will not run again
+	exited  bool              // wrote CtlExit or CtlFail: will not run again
+	fail    *FailStop         // set by CtlFail
 	nmiAt   []int             // scheduled NMI times, ascending
 	pc      uint16            // PC of the step being executed (for the trace)
 	src     byte              // event bits presented on INT for this step
@@ -77,8 +78,19 @@ type CPU struct {
 // Running reports whether the CPU has started and not exited.
 func (c *CPU) Running() bool { return c.started && !c.exited }
 
-// Exited reports whether the CPU has ended with CtlExit.
+// Exited reports whether the CPU has ended with CtlExit or CtlFail.
 func (c *CPU) Exited() bool { return c.exited }
+
+// FailStop is a fail-stop reported by a CPU (CtlFail): Code is the program's
+// code (for compiled stages, the MD_* result that stopped them) and Select
+// the object selected at the time (the channel of the failed operation).
+type FailStop struct {
+	Code   byte
+	Select byte
+}
+
+// FailStop returns the CPU's fail-stop, or nil when it has not failed.
+func (c *CPU) FailStop() *FailStop { return c.fail }
 
 // Load copies data into RAM at addr.
 func (c *CPU) Load(addr uint16, data []byte) {
@@ -204,7 +216,7 @@ func (m *Machine) Enabled() bool { return m.enabled }
 func (m *Machine) Start(n int, entry uint16) {
 	c := m.CPUs[n]
 	c.Core.Reset(entry)
-	c.started, c.exited = true, false
+	c.started, c.exited, c.fail = true, false, nil
 	c.nmiAt, c.src, c.sel, c.mask, c.err = nil, 0, 0, 0, [256]bool{}
 	c.tx, c.sig, c.latch = make([][]byte, NumChannels), nil, [8]latch{}
 	c.lenQ = [NumChannels]bool{}

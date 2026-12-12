@@ -10,7 +10,7 @@ import "fmt"
 // channel contract: an eZ80 keeps $0000-$00FF for its own peripherals.
 const (
 	PortID     = 0xE1 // read: CPU ID ($FF: no Meduza, or not enabled yet)
-	PortCtl    = 0xE1 // write: CtlExit, CtlEnable
+	PortCtl    = 0xE1 // write: CtlExit, CtlFail|code, CtlEnable
 	PortSelect = 0xE3 // read/write: channel ($00-$EF), barrier ($F0-$F7) or SelSignal
 	PortData   = 0xE5 // write: stage a byte; read: next byte of the received element
 	PortStatus = 0xE7 // read: status of the selected object for this CPU
@@ -23,6 +23,7 @@ const (
 // Control values written to PortCtl.
 const (
 	CtlExit   = 0x01 // this CPU has finished
+	CtlFail   = 0x40 // CtlFail | code (0-63): this CPU has stopped with a fault (ADR 0060 §3)
 	CtlEnable = 0xA5 // CPU 0 in compatibility mode: make Meduza visible
 )
 
@@ -295,9 +296,14 @@ func (m *Machine) out(c *CPU, a uint16, v byte) {
 	m.event(now, c, c.pc, OpOut, p, v)
 	switch p {
 	case PortCtl:
-		if v == CtlExit {
+		switch {
+		case v == CtlExit:
 			c.exited = true
 			m.event(now, c, c.pc, OpDone, 0, 0)
+		case v&0xC0 == CtlFail:
+			c.exited = true
+			c.fail = &FailStop{Code: v & 0x3F, Select: c.sel}
+			m.event(now, c, c.pc, OpFault, c.sel, v&0x3F)
 		}
 	case PortSelect:
 		c.sel = v

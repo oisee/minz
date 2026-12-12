@@ -63,6 +63,7 @@ const MD_CMD_TAKE: u8 = 5
 const MD_CMD_LEN: u8 = 7
 
 const MD_CTL_EXIT: u8 = 1
+const MD_CTL_FAIL: u8 = 0x40
 
 const MD_OK: u8 = 0
 const MD_EOF: u8 = 1
@@ -122,6 +123,14 @@ fun md_halt_until(@z80_e bits: u8) -> void {
 fun md_id() -> u8 { return md_in(MD_PORT_ID) }
 
 fun md_exit() -> void { md_out(MD_PORT_ID, MD_CTL_EXIT) }
+
+// md_fail stops this CPU with a fault the host sees (ADR 0060 §3): code
+// (0-63; compiled stages pass the MD_* result) and the selected channel. It
+// does not return.
+fun md_fail(code: u8) -> void {
+    md_out(MD_PORT_ID, MD_CTL_FAIL | (code & 0x3F))
+    while true { }
+}
 
 fun md_select(ch: u8) -> void { md_out(MD_PORT_SEL, ch) }
 
