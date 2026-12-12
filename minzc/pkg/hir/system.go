@@ -79,8 +79,8 @@ type SystemArg struct {
 
 // ElemSize returns the wire size of a channel element type, or an error that
 // names why the type is not one: an element is a scalar (u8, i8, bool, u16,
-// i16, u32, i32) or a struct of scalars, structs and fixed arrays of them, 1-256
-// bytes, packed (no padding), little endian. A bare array is refused: wrap it
+// i16, u32, i32) or a struct of scalars, structs and fixed arrays of them, 1-255
+// bytes (chan.nanz refuses a length of 0, the hardware's 256; ADR 0060 log), packed (no padding), little endian. A bare array is refused: wrap it
 // in a struct (ADR 0060 decision log).
 func ElemSize(ty mir2.Ty) (int, error) {
 	if _, bare := ty.(*mir2.ArrayTy); bare {
@@ -90,8 +90,8 @@ func ElemSize(ty mir2.Ty) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if n < 1 || n > 256 {
-		return 0, fmt.Errorf("channel element %s is %d bytes; an element is 1-256 bytes", ty, n)
+	if n < 1 || n > 255 {
+		return 0, fmt.Errorf("channel element %s is %d bytes; an element is 1-255 bytes", ty, n)
 	}
 	return n, nil
 }

@@ -142,11 +142,13 @@ deferred.
 ### 4. Element types
 
 An element type is a scalar (`u8`, `i8`, `u16`, `i16`, `u32`, `bool`), a
-fixed array of element types, or a struct of element types. Pointers (`^T`,
+struct of element types (fields may be fixed arrays). Pointers (`^T`,
 `ptr`), interfaces, endpoints and generator frames are refused with a source
 line: a pointer means nothing on another CPU (shared memory by descriptor is
-MP6 and will be its own type). The size is 1-256 bytes; 256 travels as a
-length byte of 0 in the library's block transfer, which the tests cover. The
+MP6 and will be its own type). The size is 1-255 bytes in step 1: the
+hardware takes 256, but `md_send` / `md_recv` refuse a length of 0 (#420),
+so 256 needs its own library path first. A bare array is wrapped in a
+struct (`struct Block { b: [u8; 64] }`). The
 wire layout is the Nanz layout: fields in order, no padding, little endian.
 Each channel sets the device width to the element size, so a wrong length is
 a hardware error, not only a library one.
@@ -279,8 +281,8 @@ and sequence handling. Step 1 parses `net` and `remote` and refuses them with
 5. Tests: Scope and the existing ping-pong as one program, compared on
    values, results and termination with the hand-wired versions (round trip
    within a few T of today's); every check of §2/§4/§5 with a source that must
-   be refused; explicit and duplicate channel numbers; elements of 1, 255 and
-   256 bytes; helper called with two channels (two clones); close then stage
+   be refused; explicit and duplicate channel numbers; elements of 1 and 255
+   bytes (256 refused); helper called with two channels (two clones); close then stage
    end (one close); `for` ending on EOF and on an error; early `break`
    (deadlock reported); a stage moved to another CPU gives the same output;
    runs with several scheduler seeds.
@@ -309,6 +311,8 @@ Alice handed these to the implementer; the reasoning is in
 - Fail-stop report: the CPU writes `CtlFail | code` (code = the `MD_*`
   result) to the control port; the emulator ends the CPU, records the code
   and the selected channel, and `Machine` reports it.
+- Element sizes 1-255 in step 1 (256 needs a library path; #420 refuses
+  length 0); top-level arrays are wrapped in a struct.
 - Type identity: an endpoint and a channel match when their element types
   are the same type after alias resolution (structural for `type` aliases,
   nominal for structs). Manifest hash v1: SHA-256 (first 16 hex digits) of a

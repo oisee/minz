@@ -41,3 +41,18 @@ logged here. Each entry: what, why, alternatives.
 11. **Base branch**: `meduza-lang` merges `meduza-next` (#420), because the
     lowering needs `md_close -> u8` and the sticky-ERR contract. When #420
     merges, nothing changes for this branch.
+12. **Element types: scalars and structs; 1-255 bytes.** Found while
+    testing: #420's `md_send` / `md_recv` return `MD_REJECTED` for length 0,
+    which is how 256 would travel. Rather than change the library in this
+    step, 256 is refused with a message; a bare array is refused too (a
+    by-value array parameter is not supported by the code generator; a
+    struct with an array field is), so it is wrapped in a struct.
+13. **Constant stage arguments stay parameters** (the stub passes the
+    literal); they are not substituted into the body, because a parameter
+    may be assigned. Only endpoints are erased (they cannot be assigned).
+14. **`send` of a variable goes straight to `md_send(n, &v, size)`**; other
+    values go through a per-channel helper that has their address. Measured:
+    with globals the typed ping-pong round trip is 2136 T against 2137 T
+    hand-wired. With local structs it is 2348 T: the code generator keeps
+    the frame pointer in a spill slot; that is a code-generation issue, not
+    a channel one, and is left to the compiler work.

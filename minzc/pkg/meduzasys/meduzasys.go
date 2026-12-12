@@ -682,24 +682,35 @@ func prune(m *hir.Module, root string) {
 			if f.Body == nil {
 				continue
 			}
+			locals := localNames(f)
 			walk(f.Body, func(n any) bool {
+				switch x := n.(type) {
+				case *hir.CallExpr:
+					mark(x.Fn)
+				case *hir.AddrOfExpr:
+					mark(x.Sym)
+				case *hir.AsmStmt:
+					for _, id := range asmIdents(x.Code) {
+						mark(id)
+					}
+				}
 				v := reflect.ValueOf(n)
 				if v.Kind() == reflect.Pointer {
 					v = v.Elem()
 				}
-				if a, ok := n.(*hir.AsmStmt); ok {
-					for _, id := range asmIdents(a.Code) {
-						mark(id)
-					}
+				if v.Kind() != reflect.Struct {
+					return true
 				}
-				if v.Kind() == reflect.Struct {
-					for i := 0; i < v.NumField(); i++ {
-						switch fv := v.Field(i); fv.Kind() {
-						case reflect.String:
+				for i := 0; i < v.NumField(); i++ {
+					switch fv := v.Field(i); fv.Kind() {
+					case reflect.String:
+						if !locals[fv.String()] {
 							mark(fv.String())
-						case reflect.Slice:
-							if fv.Type().Elem().Kind() == reflect.String {
-								for j := 0; j < fv.Len(); j++ {
+						}
+					case reflect.Slice:
+						if fv.Type().Elem().Kind() == reflect.String {
+							for j := 0; j < fv.Len(); j++ {
+								if !locals[fv.Index(j).String()] {
 									mark(fv.Index(j).String())
 								}
 							}
@@ -712,7 +723,9 @@ func prune(m *hir.Module, root string) {
 	}
 	var keep []*hir.Func
 	for _, f := range m.Funcs {
-		if live[f.Name] {
+		// A function that still takes endpoints was not specialised: every
+		// call to it was redirected to a clone, so it is never reached.
+		if live[f.Name] && !hasEndpoints(f) {
 			keep = append(keep, f)
 		}
 	}
@@ -724,6 +737,37 @@ func prune(m *hir.Module, root string) {
 		}
 	}
 	m.Globals = gs
+}
+
+// localNames are the names f binds itself (parameters, locals, loop
+// variables): a string equal to one of them is not a reference to a global
+// or function of that name (calls and addresses are checked apart).
+func localNames(f *hir.Func) map[string]bool {
+	out := map[string]bool{}
+	for _, p := range f.Params {
+		out[p.Name] = true
+	}
+	for _, p := range f.Captures {
+		out[p.Name] = true
+	}
+	walk(f.Body, func(n any) bool {
+		switch x := n.(type) {
+		case *hir.VarDeclStmt:
+			out[x.Name] = true
+		case *hir.ForRangeStmt:
+			out[x.Var] = true
+		case *hir.ForEachStmt:
+			out[x.Var] = true
+		case *hir.GenForStmt:
+			out[x.Var] = true
+		case *hir.TupleLetStmt:
+			for _, n := range x.Names {
+				out[n] = true
+			}
+		}
+		return true
+	})
+	return out
 }
 
 func asmIdents(code string) []string {
