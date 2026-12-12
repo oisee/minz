@@ -24,6 +24,15 @@ type epState struct {
 	lines     map[*hir.VarRefExpr]int       // source line of every reference to an endpoint name
 	lambdas   map[*hir.Func]map[string]bool // lambda → endpoint names visible where it was written
 	count     int                           // fresh names for lowered loops
+	temps     map[*hir.VarDeclStmt]bool     // the declarations it made
+}
+
+func isEpIntrinsic(fn string) bool {
+	switch fn {
+	case hir.EpSend, hir.EpRecv, hir.EpTryRecv, hir.EpClose:
+		return true
+	}
+	return false
 }
 
 func (p *parser) noteEndpointRef(ref *hir.VarRefExpr, line int) {
@@ -223,6 +232,9 @@ func (p *parser) parseEndpointFor(varTok token, explicit mir2.Ty, inp *hir.VarRe
 	}
 	rName := fmt.Sprintf("__md_r%d", p.ep.count)
 	p.ep.count++
+	if p.ep.temps == nil {
+		p.ep.temps = map[*hir.VarDeclStmt]bool{}
+	}
 	r := func() *hir.VarRefExpr { return &hir.VarRefExpr{Name: rName, Ty: mir2.TyU8} }
 	addrTy := p.pointerTo(elem)
 	if _, st := elem.(*mir2.StructTy); st {
@@ -240,9 +252,11 @@ func (p *parser) parseEndpointFor(varTok token, explicit mir2.Ty, inp *hir.VarRe
 		)},
 		body,
 	)}
+	temp := &hir.VarDeclStmt{Name: rName, Ty: mir2.TyU8}
+	p.ep.temps[temp] = true
 	return hir.Blk(
 		&hir.VarDeclStmt{Name: varTok.val, Ty: elem},
-		&hir.VarDeclStmt{Name: rName, Ty: mir2.TyU8},
+		temp,
 		loop,
 	), nil
 }
@@ -426,6 +440,42 @@ func (p *parser) checkEndpoints(m *hir.Module) error {
 		}
 		return ""
 	}
+	// Names starting with __md_ belong to the generated code (clones,
+	// helpers, close flags, loop temporaries).
+	reserved := func(kind, name string) error {
+		if strings.HasPrefix(name, "__md_") {
+			return fmt.Errorf("%s %s: names starting with __md_ are reserved for typed channels", kind, name)
+		}
+		return nil
+	}
+	for _, g := range m.Globals {
+		if err := reserved("global", g.Name); err != nil {
+			return err
+		}
+	}
+	for _, f := range m.Funcs {
+		if err := reserved("function", f.Name); err != nil {
+			return err
+		}
+		for _, prm := range f.Params {
+			if err := reserved("parameter", prm.Name); err != nil {
+				return err
+			}
+		}
+		if f.Body == nil {
+			continue
+		}
+		var err error
+		walkHIR(f.Body, func(n any) bool {
+			if d, ok := n.(*hir.VarDeclStmt); ok && err == nil && !p.ep.temps[d] {
+				err = reserved("local", d.Name)
+			}
+			return true
+		})
+		if err != nil {
+			return err
+		}
+	}
 	hasEndpoints := false
 	for _, f := range m.Funcs {
 		eps := endpointParams(f)
@@ -443,6 +493,9 @@ func (p *parser) checkEndpoints(m *hir.Module) error {
 			walkHIR(f.Body, func(n any) bool {
 				if vr, ok := n.(*hir.VarRefExpr); ok && captured[vr.Name] && err == nil {
 					err = fmt.Errorf("%sendpoint %s is captured by a lambda; endpoints cannot be captured", line(vr), vr.Name)
+				}
+				if a, ok := n.(*hir.AddrOfExpr); ok && captured[a.Sym] && err == nil {
+					err = fmt.Errorf("%s: endpoint %s is captured by a lambda; endpoints cannot be captured", f.Name, a.Sym)
 				}
 				return true
 			})
@@ -480,7 +533,8 @@ func (p *parser) checkEndpoints(m *hir.Module) error {
 			}
 			return true
 		})
-		walkHIR(f.Body, func(n any) bool {
+		var check func(n any) bool
+		check = func(n any) bool {
 			// A function that takes endpoints is only ever called directly:
 			// as a value it could be called with anything.
 			switch x := n.(type) {
@@ -506,7 +560,7 @@ func (p *parser) checkEndpoints(m *hir.Module) error {
 					if isRef && eps[vr.Name] != nil {
 						ep := eps[vr.Name]
 						switch {
-						case strings.HasPrefix(x.Fn, "__md_ep_") && i == 0:
+						case isEpIntrinsic(x.Fn) && i == 0:
 						case calleeEp == nil:
 							fail(fmt.Errorf("%s%s: endpoint %s is passed to %s, which does not take an endpoint there (endpoints go only to send/recv parameters of direct calls)", line(vr), f.Name, vr.Name, x.Fn))
 						case calleeEp.Dir != ep.Dir:
@@ -522,12 +576,16 @@ func (p *parser) checkEndpoints(m *hir.Module) error {
 					if calleeEp != nil {
 						fail(fmt.Errorf("%s: argument %d of %s must be a %s endpoint", f.Name, i+1, x.Fn, calleeEp.Dir))
 					}
-					walkHIR(a, func(n any) bool { return checkEndpointUse(n, eps, f, line, fail) })
+					walkHIR(a, check)
+				}
+				if callee != nil && endpointParams(callee) != nil && len(x.Args) != len(callee.Params) {
+					fail(fmt.Errorf("%s: %s takes %d arguments, got %d", f.Name, x.Fn, len(callee.Params), len(x.Args)))
 				}
 				return false
 			}
 			return checkEndpointUse(n, eps, f, line, fail)
-		})
+		}
+		walkHIR(f.Body, check)
 		if err != nil {
 			return err
 		}

@@ -52,6 +52,11 @@ func TestRejected(t *testing.T) {
 		{"field", "fun f(o: send u8) -> u8 { return o.n }", "has no field n"},
 		{"not an endpoint arg", "fun h(a: send u8) { }\nfun f() { h(3) }", "must be a send endpoint"},
 		{"remote", "fun f(o: remote send u8) { }", "not implemented"},
+		{"intrinsic-like name", "global leaked: u8\nfun __md_ep_leak(x: u8) { leaked = x }\nfun f(o: send u8) { __md_ep_leak(o) }", "reserved"},
+		{"reserved global", "global __md_closed_0: u8 = 1", "reserved"},
+		{"reserved local", "fun f() -> u8 { var __md_r0: u8 = 9\n return __md_r0 }", "reserved"},
+		{"lambda address", "global e: ptr\nfun f(o: send u8) { let g = || &o\n e = g() }", "captured by a lambda"},
+		{"missing endpoint", "fun h(x: send u8) { }\nfun f(o: send u8) { h() }", "takes 1 arguments, got 0"},
 		{"function value", "fun h(a: send u8) { }\nfun f() -> u8 { let g = h\n return 0 }", "cannot be used as a value"},
 		// §4 element types
 		{"pointer elem", "fun f(o: send ^u8) { }", "not a channel element type"},
@@ -369,5 +374,32 @@ func TestMovedStages(t *testing.T) {
 		if got := peek(t, m, p, 2, "last_level", 1)[0]; got != last {
 			t.Errorf("seed %d: last_level = %d, want %d", s, got, last)
 		}
+	}
+}
+
+// TestReviewProbes: sources from the codex review of step 1 that must build
+// and behave.
+func TestReviewProbes(t *testing.T) {
+	cases := []struct {
+		name, decl, sbody, rbody, sym string
+		want                          byte
+	}{
+		// A send's result passed to another call.
+		{"nested send", "global got: u8\nfun eat(x: u8) { }", "eat(o.send(7))", "for v in i { got = v }", "got", 7},
+		// User names that look like generated ones.
+		{"clone-like name", "global got: u8\nfun s__ch0() { }", "o.send(7)", "for v in i { got = v }", "got", 7},
+		{"library-like name", "global got: u8\nfun md_exit() { }", "o.send(7)", "for v in i { got = v }", "got", 7},
+		// A local that shadows a global in an inner scope.
+		{"global shadow", "global g: u8 = 8\nglobal got: u8", "o.send(1)", "for v in i { got = g }\n if true { var g: u8 = 2 }", "got", 8},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			src := "import meduza.chan { * }\n" + c.decl + "\nfun s(o: send u8) {\n " + c.sbody + "\n}\nfun r(i: recv u8) {\n " + c.rbody + "\n}\nsystem T { chan c: u8; cpu 1: s(c); cpu 2: r(c) }\n"
+			p := build(t, src)
+			m := run(t, p, meduza.Options{}, meduza.AllDone)
+			if got := peek(t, m, p, 2, c.sym, 1)[0]; got != c.want {
+				t.Errorf("%s = %d, want %d", c.sym, got, c.want)
+			}
+		})
 	}
 }

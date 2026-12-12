@@ -70,3 +70,14 @@ logged here. Each entry: what, why, alternatives.
     A function that still takes endpoints never enters an image.
 19. **A function that takes endpoints cannot be used as a value** (no
     function pointer to it): an indirect call could pass a raw number.
+20. **Review of step 1 (codex, by probes; its final answer was cut off by a
+    filter, the probe results were read from its log).** Fixed:
+    a user function named `__md_ep_*` could receive an endpoint (intrinsics
+    are now matched by exact name, and every user name starting with `__md_`
+    is refused: functions, globals, parameters, locals); `eat(o.send(7))` was
+    refused (call arguments are now checked recursively); `|| &o` escaped the
+    capture check; `h()` with a missing endpoint argument panicked; a user
+    `md_exit` replaced the library's in the stub (the library's mangled name
+    is preferred); a user function `s__ch0` collided with a clone (clones are
+    `__md_<f>__ch<n>`); a global was pruned when a local of the same name
+    existed in another scope (a name of a global now always keeps it).

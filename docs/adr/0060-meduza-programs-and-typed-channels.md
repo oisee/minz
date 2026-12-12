@@ -333,7 +333,7 @@ Alice handed these to the implementer; the reasoning is in
   `Manifest`, `LoadManifest`. CLI: `mz prog.nanz --meduza -o dir`, `mzm`.
   Example: `docs/meduza/examples/scope.nanz`.
 - Tests (`pkg/meduzasys`): Scope against a Go model; the ping-pong of
-  `pkg/meduza` as one program, 8 scheduler seeds; 53 sources that must be
+  `pkg/meduza` as one program, 8 scheduler seeds; 58 sources that must be
   refused (§2, §4, §5); contextual `send`/`recv`; numbering; 1- and
   255-byte elements; helper clones; one CLOSE after an explicit close;
   `for` fail-stop (code and channel reported, code after the loop not run);

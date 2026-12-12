@@ -397,6 +397,10 @@ func (b *builder) needLib(names ...string) error {
 			continue
 		}
 		found := ""
+		if _, ok := b.funcs["meduza__chan__"+n]; ok {
+			b.lib[n] = "meduza__chan__" + n
+			continue
+		}
 		for name := range b.funcs {
 			if name == n || strings.HasSuffix(name, "__"+n) {
 				if found == "" || len(name) < len(found) {
@@ -446,7 +450,7 @@ func (b *builder) instance(f *hir.Func, chans []int) (string, error) {
 	if !hasEp {
 		return f.Name, nil
 	}
-	name := f.Name + "__ch" + strings.Join(key, "_")
+	name := "__md_" + f.Name + "__ch" + strings.Join(key, "_")
 	if _, ok := b.made[name]; ok {
 		return name, nil
 	}
@@ -496,6 +500,10 @@ func (b *builder) instance(f *hir.Func, chans []int) (string, error) {
 				continue
 			}
 			passes = true
+			if i >= len(c.Args) {
+				err = fmt.Errorf("%s: %s is called with %d arguments, it takes %d", f.Name, g.Name, len(c.Args), len(g.Params))
+				return false
+			}
 			lit, isLit := c.Args[i].(*hir.IntLitExpr)
 			if !isLit {
 				err = fmt.Errorf("%s: argument %d of %s is not a channel", f.Name, i+1, g.Name)
@@ -700,6 +708,14 @@ func prune(m *hir.Module, root string) {
 			queue = append(queue, name)
 		}
 	}
+	// A string that names a global keeps it (a local of the same name in
+	// one scope does not hide the global in another); one that names a
+	// function keeps it unless the function binds that name itself.
+	markRef := func(name string, locals map[string]bool) {
+		if _, g := globals[name]; g || !locals[name] {
+			mark(name)
+		}
+	}
 	mark(root)
 	for len(queue) > 0 {
 		name := queue[0]
@@ -739,15 +755,11 @@ func prune(m *hir.Module, root string) {
 				for i := 0; i < v.NumField(); i++ {
 					switch fv := v.Field(i); fv.Kind() {
 					case reflect.String:
-						if !locals[fv.String()] {
-							mark(fv.String())
-						}
+						markRef(fv.String(), locals)
 					case reflect.Slice:
 						if fv.Type().Elem().Kind() == reflect.String {
 							for j := 0; j < fv.Len(); j++ {
-								if !locals[fv.Index(j).String()] {
-									mark(fv.Index(j).String())
-								}
+								markRef(fv.Index(j).String(), locals)
 							}
 						}
 					}
