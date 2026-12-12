@@ -86,7 +86,7 @@ Booting the system from a card image (both modes):
   --type FRAME:TEXT       type TEXT from FRAME (repeatable; headless): one key per character,
                           letters unshifted, capitals with CS, symbols with SS as on the
                           Spectrum keyboard (. is SS+M, / SS+V, - SS+J, " SS+P ...), \n = ENTER,
-                          \\ = backslash (e.g. --type '400:.piver -p\n')
+                          \\ = backslash (e.g. --type '400:.command args\n')
   --type-rate HOLD/GAP    frames each typed key is held and released (default 4/6: a repeated
                           character needs the key up for 5 frames to count twice)
 
