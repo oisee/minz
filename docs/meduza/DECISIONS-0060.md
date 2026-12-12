@@ -56,3 +56,17 @@ logged here. Each entry: what, why, alternatives.
     hand-wired. With local structs it is 2348 T: the code generator keeps
     the frame pointer in a spill slot; that is a code-generation issue, not
     a channel one, and is left to the compiler work.
+15. **`mz --meduza` compiles every image with the pipeline defaults** (plus
+    `--Osize`); other code-generation flags are not passed through yet. A
+    system program compiled without `--meduza` is refused with a message.
+16. **Image symbols go to `Name.cpuN.sym`** ("name 0xADDR" per line) so that
+    `mzm -peek cpu:symbol:n` works without re-assembling; the manifest stays
+    free of symbols.
+17. **The example lives in `docs/meduza/examples/`**, not `examples/`: the
+    corpus sweep compiles every file under `examples/` without `--meduza`.
+18. **Pruning**: every string field of a reachable node that is not a local
+    name of its function counts as a use (calls and addresses always). Found
+    by a test: chan.nanz has `var s`, which kept a stage named `s` alive.
+    A function that still takes endpoints never enters an image.
+19. **A function that takes endpoints cannot be used as a value** (no
+    function pointer to it): an indirect call could pass a raw number.
