@@ -34,7 +34,8 @@ const (
 	StDelivered = 1 << 3 // channel, sender: the slot is empty (the last element was taken)
 	StBarWait   = 1 << 4 // barrier: this CPU arrived and the generation is not complete
 	StMore      = 1 << 5 // channel, receiver: the element was read in part (at least one byte read, at least one left)
-	StErr       = 1 << 7 // a protocol error of this CPU on the selected object (see Machine.fail)
+	StUnread    = 1 << 6 // channel, receiver: the element has bytes not read yet (tells LEN 0 = 256 from LEN 0 = none left)
+	StErr       = 1 << 7 // a protocol error of this CPU on the selected object, sticky until ABORT (see Machine.fail)
 )
 
 // CMD values.
@@ -45,6 +46,7 @@ const (
 	CmdAbort  = 4 // drop the selected object's staged bytes, rewind a partial read, clear its error bit
 	CmdTake   = 5 // channel, receiver: release the element in the slot
 	CmdArrive = 6 // barrier: arrive in the current generation
+	CmdLen    = 7 // channel, receiver: the next DATA read returns the unread length (256 reads as 0)
 )
 
 // NumBarriers barriers follow SelBarrier.
@@ -140,6 +142,9 @@ func (ch *Channel) status(c *CPU, now int) byte {
 	if ch.rxReady(c, now) && ch.rd > 0 && ch.rd < len(ch.slot) {
 		s |= StMore
 	}
+	if ch.rxReady(c, now) && ch.rd < len(ch.slot) {
+		s |= StUnread
+	}
 	return s
 }
 
@@ -148,15 +153,24 @@ func (ch *Channel) take(now int) {
 	ch.Taken++
 }
 
-// fail records a protocol error of c on the selected object: every device
-// operation acts on the object SELECT names, so ERR is per object (and per
-// CPU), not global. It stays set until the next operation on that object
-// starts (a DATA write that starts an element or a signal, an ARRIVE) or
-// until ABORT, so an error left by an earlier operation does not show on
-// later, unrelated ones.
+// fail records a protocol error of CPU c on the selected object. ERR is
+// sticky: only ABORT on that object (or Start) clears it, and until then
+// the object refuses c's operations (refused). Every new error raises the
+// EV_ERR edge on c.
 func (m *Machine) fail(c *CPU, now int, format string, a ...any) {
 	c.err[c.sel] = true
+	m.raise(c, EvErr, now)
 	m.Errors = append(m.Errors, fmt.Sprintf("t=%d cpu%d pc=%04X: ", now, c.ID, c.pc)+fmt.Sprintf(format, a...))
+}
+
+// refused reports, and counts, an operation of c on an object whose ERR is
+// set (fail-stop): it has no effect and logs no new error.
+func (m *Machine) refused(c *CPU) bool {
+	if !c.err[c.sel] {
+		return false
+	}
+	m.Refused++
+	return true
 }
 
 // isPort reports whether address a is a Meduza port: the low byte names it
@@ -205,6 +219,9 @@ func (m *Machine) in(c *CPU, a uint16) byte {
 }
 
 func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
+	if m.refused(c) { // sticky ERR: barrier reads too (ADR 0059 §2)
+		return 0xFF
+	}
 	if b := m.barrier(c); b != nil {
 		return b.seenGen(now)
 	}
@@ -212,8 +229,9 @@ func (m *Machine) readData(c *CPU, ch *Channel, now int) byte {
 		m.fail(c, now, "DATA read on %02X with no element", c.sel)
 		return 0xFF
 	}
-	if ch.rd == 0 {
-		c.err[c.sel] = false // the first read of an element starts an operation
+	if c.lenQ[c.sel] { // CMD LEN: this read is the unread length
+		c.lenQ[c.sel] = false
+		return byte(len(ch.slot) - ch.rd)
 	}
 	if ch.rd == len(ch.slot) {
 		m.fail(c, now, "DATA read past the element on channel %d", c.sel)
@@ -298,10 +316,10 @@ func (m *Machine) out(c *CPU, a uint16, v byte) {
 // is kept as a mark that poisons the staged element, so the COMMIT that
 // follows drops it instead of publishing a truncated element.
 func (m *Machine) writeData(c *CPU, v byte, now int) {
+	if m.refused(c) {
+		return
+	}
 	if c.sel == SelSignal {
-		if len(c.sig) == 0 {
-			c.err[c.sel] = false // a new signal
-		}
 		if len(c.sig) >= 2 {
 			m.fail(c, now, "signal element longer than 2 bytes")
 			if len(c.sig) == 2 {
@@ -313,9 +331,6 @@ func (m *Machine) writeData(c *CPU, v byte, now int) {
 		return
 	}
 	ch := m.channel(c)
-	if int(c.sel) < NumChannels && len(c.tx[c.sel]) == 0 {
-		c.err[c.sel] = false // a new element
-	}
 	if ch == nil || ch.From != c.ID {
 		m.fail(c, now, "DATA write on %02X, not a channel this CPU sends on", c.sel)
 		return
@@ -345,8 +360,14 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 			c.sig = nil
 		}
 		c.err[c.sel] = false
+		if int(c.sel) < NumChannels {
+			c.lenQ[c.sel] = false
+		}
 		return
 	case CmdWait:
+		return
+	}
+	if m.refused(c) {
 		return
 	}
 	if b := m.barrier(c); b != nil {
@@ -392,7 +413,14 @@ func (m *Machine) cmd(c *CPU, v byte, now int) {
 			ch.slot, ch.rd, ch.commitT = staged, 0, now
 			ch.Commits++
 		}
+	case CmdLen:
+		if ch.To != c.ID || !ch.rxReady(c, now) {
+			m.fail(c, now, "LEN on channel %d with no element for this CPU", n)
+			return
+		}
+		c.lenQ[n] = true
 	case CmdTake:
+		c.lenQ[n] = false
 		if !ch.rxReady(c, now) {
 			m.fail(c, now, "TAKE on channel %d with no element", n)
 			return

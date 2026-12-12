@@ -403,8 +403,17 @@ func TestProtocolErrors(t *testing.T) {
 	load(t, m, `
   ld a,1
   out (MD_CMD),a    ; COMMIT with nothing staged
+  out (MD_DATA),a   ; refused: ERR is sticky
+  in a,(MD_STAT)
+  ld ($9002),a
+  ld a,CMD_ABORT
+  out (MD_CMD),a
+  ld a,1
   out (MD_DATA),a
   out (MD_CMD),a    ; 1 byte on a channel of width 2
+  ld a,CMD_ABORT
+  out (MD_CMD),a
+  ld a,1
   out (MD_DATA),a
   out (MD_DATA),a
   out (MD_CMD),a    ; OK
@@ -433,6 +442,9 @@ func TestProtocolErrors(t *testing.T) {
 	}
 	if s := m.CPUs[0].RAM[0x9000]; s != StErr {
 		t.Fatalf("status %02X, want ERR only", s)
+	}
+	if s := m.CPUs[0].RAM[0x9002]; s&StErr == 0 || m.Refused != 1 {
+		t.Fatalf("status after the refused write %02X, %d refused", s, m.Refused)
 	}
 	if id := m.CPUs[0].RAM[0x9001]; id != 0 {
 		t.Fatalf("CPU ID %d", id)
@@ -509,7 +521,7 @@ d1:
 	if s[0x9000] != StClosed || s[0x9001] != StClosed|StDelivered {
 		t.Fatalf("sender status %02X then %02X", s[0x9000], s[0x9001])
 	}
-	if r[0x9000] != StRxReady|StClosed || r[0x9005] != StClosed {
+	if r[0x9000] != StRxReady|StClosed|StUnread || r[0x9005] != StClosed {
 		t.Fatalf("receiver status %02X then %02X", r[0x9000], r[0x9005])
 	}
 	if got := r[0x9001:0x9005]; !bytes.Equal(got, []byte{0x11, 0x22, 0x33, 0x44}) {
@@ -531,8 +543,9 @@ d1:
 	if ch := m.Channel(0); ch.Commits != 1 || ch.Taken != 1 {
 		t.Fatalf("%d commits, %d taken", ch.Commits, ch.Taken)
 	}
-	if len(m.Errors) != 2 || !strings.Contains(m.Errors[0], "DATA read") || !strings.Contains(m.Errors[1], "TAKE on channel 0 with no element") {
-		t.Fatalf("errors %q", m.Errors)
+	// the extra read is the error; the extra TAKE after it is refused
+	if len(m.Errors) != 1 || !strings.Contains(m.Errors[0], "DATA read") || m.Refused != 1 {
+		t.Fatalf("errors %q, %d refused", m.Errors, m.Refused)
 	}
 	t.Logf("sender polled %d times while the receiver held the element", int(s[0x9002])|int(s[0x9003])<<8)
 }
