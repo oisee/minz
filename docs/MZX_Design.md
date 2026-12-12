@@ -379,7 +379,7 @@ or headless):
 
 ```bash
 mzx-headless --model next --sdcard card.img --keys 160:SPACE --keys 200:DOWN --keys 210:ENTER \
-  --type '300:.piver -p\n' --uart1-cmd "farend --opt" --uart-log uart.log --frames 900
+  --type '300:.command args\n' --uart1-cmd "farend --opt" --uart-log uart.log --frames 900
 ```
 
 A device is asked for its next byte when the line is free: straight after the previous byte,
