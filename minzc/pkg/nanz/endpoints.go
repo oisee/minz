@@ -459,7 +459,40 @@ func (p *parser) checkEndpoints(m *hir.Module) error {
 				err = e
 			}
 		}
+		locals := map[string]bool{}
+		for _, prm := range f.Params {
+			locals[prm.Name] = true
+		}
 		walkHIR(f.Body, func(n any) bool {
+			switch x := n.(type) {
+			case *hir.VarDeclStmt:
+				locals[x.Name] = true
+			case *hir.ForRangeStmt:
+				locals[x.Var] = true
+			case *hir.ForEachStmt:
+				locals[x.Var] = true
+			case *hir.GenForStmt:
+				locals[x.Var] = true
+			case *hir.TupleLetStmt:
+				for _, n := range x.Names {
+					locals[n] = true
+				}
+			}
+			return true
+		})
+		walkHIR(f.Body, func(n any) bool {
+			// A function that takes endpoints is only ever called directly:
+			// as a value it could be called with anything.
+			switch x := n.(type) {
+			case *hir.VarRefExpr:
+				if g := funcs[x.Name]; g != nil && endpointParams(g) != nil && !locals[x.Name] {
+					fail(fmt.Errorf("%s: %s takes endpoints and cannot be used as a value (call it directly)", f.Name, x.Name))
+				}
+			case *hir.AddrOfExpr:
+				if g := funcs[x.Sym]; g != nil && endpointParams(g) != nil && !locals[x.Sym] {
+					fail(fmt.Errorf("%s: %s takes endpoints and cannot be used as a value (call it directly)", f.Name, x.Sym))
+				}
+			}
 			switch x := n.(type) {
 			case *hir.CallExpr:
 				callee := funcs[x.Fn]

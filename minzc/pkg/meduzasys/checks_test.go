@@ -52,6 +52,7 @@ func TestRejected(t *testing.T) {
 		{"field", "fun f(o: send u8) -> u8 { return o.n }", "has no field n"},
 		{"not an endpoint arg", "fun h(a: send u8) { }\nfun f() { h(3) }", "must be a send endpoint"},
 		{"remote", "fun f(o: remote send u8) { }", "not implemented"},
+		{"function value", "fun h(a: send u8) { }\nfun f() -> u8 { let g = h\n return 0 }", "cannot be used as a value"},
 		// §4 element types
 		{"pointer elem", "fun f(o: send ^u8) { }", "not a channel element type"},
 		{"bare array", "fun f(o: send [u8; 4]) { }", "bare array"},
