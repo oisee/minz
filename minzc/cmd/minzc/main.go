@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/minz/minzc/pkg/abap"
 	"github.com/minz/minzc/pkg/ast"
 	"github.com/minz/minzc/pkg/blockprof"
 	"github.com/minz/minzc/pkg/codegen"
@@ -938,10 +937,7 @@ func compileViaHIR(sourceFile string) error {
 			return fmt.Errorf("C89/ObjC compile: %w", err)
 		}
 	case ".abap":
-		hirMod, err = abap.Compile(string(src), filepath.Base(sourceFile), hir.TargetFromString(target))
-		if err == nil && runtimeMode == "agon-z80" {
-			err = abap.BindAgonZ80Runtime(hirMod)
-		}
+		hirMod, err = compileABAP(string(src), filepath.Base(sourceFile), hir.TargetFromString(target), runtimeMode == "agon-z80")
 		if err != nil {
 			return fmt.Errorf("ABAP compile: %w", err)
 		}
