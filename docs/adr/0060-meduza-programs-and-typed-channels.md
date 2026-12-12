@@ -2,8 +2,9 @@
 
 ## Status
 
-Accepted for step 1. Drafted 2026-12-11, revised after one critic round
-(codex); open questions decided 2026-12-12 (see "Decided"). It is the first compiler step
+Step 1 implemented (branch `meduza-lang`, 2026-12-12; see "Step 1 as
+built"). Drafted 2026-12-11, revised after one critic round (codex); open
+questions decided 2026-12-12 (see "Decided"). It is the first compiler step
 towards ADR 0059's goal (the compiler places computation on CPUs and
 channels): one Nanz source describes a whole Meduza program, the placement is
 still written by hand. Network channels (ADR 0059, "Remote channels") are a
@@ -320,6 +321,30 @@ Alice handed these to the implementer; the reasoning is in
   array lengths, struct names, field names and order.
 - Reachability and `@asm`: every identifier in a reachable `@asm` body that
   names a function or global is a use.
+
+## Step 1 as built
+
+- Parser (`pkg/nanz/endpoints.go`): endpoint parameters, methods,
+  `for v in inp`, the `system` block, the §2 checks over the parsed module.
+  `remote`, `net` and `cpu auto` are refused as not implemented.
+- `pkg/meduzasys`: block checks and numbering, per-CPU clone,
+  specialisation, lowering to `chan.nanz`, close flags, stub, pruning,
+  images, manifest, `WriteDir`. `pkg/meduza`: `CtlFail`, `CPU.FailStop`,
+  `Manifest`, `LoadManifest`. CLI: `mz prog.nanz --meduza -o dir`, `mzm`.
+  Example: `docs/meduza/examples/scope.nanz`.
+- Tests (`pkg/meduzasys`): Scope against a Go model; the ping-pong of
+  `pkg/meduza` as one program, 8 scheduler seeds; 54 sources that must be
+  refused (§2, §4, §5); contextual `send`/`recv`; numbering; 1- and
+  255-byte elements; helper clones; one CLOSE after an explicit close;
+  `for` fail-stop (code and channel reported, code after the loop not run);
+  early `break` (deadlock); stages moved to other CPUs; write and load a
+  manifest.
+- Measured: the typed ping-pong round trip with elements in globals is
+  2136 T against 2137 T for the hand-wired original (the lowering adds
+  nothing); with local struct variables it is 2348 T, the cost of the code
+  generator's stack frames, not of the channels. Images of Scope: 374, 416
+  and 578 bytes; one clone per stage; 10-16 library functions pruned per
+  image.
 
 ## Consequences
 
