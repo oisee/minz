@@ -99,9 +99,7 @@ func Check(m *hir.Module) (*Plan, error) {
 		ch.N = next
 		used[next] = ch
 	}
-	for _, ch := range all {
-		pl.Channels = append(pl.Channels, ch)
-	}
+	pl.Channels = append(pl.Channels, all...)
 	sort.Slice(pl.Channels, func(i, j int) bool { return pl.Channels[i].N < pl.Channels[j].N })
 
 	for _, c := range sys.CPUs {
@@ -819,7 +817,7 @@ func localNames(f *hir.Func) map[string]bool {
 
 func asmIdents(code string) []string {
 	return strings.FieldsFunc(code, func(r rune) bool {
-		return !(r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+		return r != '_' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
 	})
 }
 

@@ -43,7 +43,7 @@ func main() {
 		os.Exit(2)
 	}
 	path := flag.Arg(0)
-	flag.CommandLine.Parse(flag.Args()[1:]) // flags after the manifest
+	_ = flag.CommandLine.Parse(flag.Args()[1:]) // flags after the manifest; ExitOnError
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
@@ -138,7 +138,7 @@ func readSymbols(path string) (map[string]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	out := map[string]int{}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {

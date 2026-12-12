@@ -143,7 +143,6 @@ jobs:
         run: |
           go test ./pkg/nanz -skip '^TestShowcaseCompileAssemble$' -count=1
           go test ./cmd/minzc -run '^(TestMetaSpecialize.*|TestMetaSelections.*|TestCLIImportedMetafunctionSizeGoal)$' -count=1
-          go test ./pkg/meduza ./pkg/meduzasys -count=1
       - name: Run Z3 demo through Nanz on mzv
         id: z3_demo
         run: ../examples/zmachine/zork-west-demo/smoke.sh "$RUNNER_TEMP/mzv"

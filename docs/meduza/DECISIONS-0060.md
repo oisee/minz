@@ -81,3 +81,12 @@ logged here. Each entry: what, why, alternatives.
     is preferred); a user function `s__ch0` collided with a clone (clones are
     `__md_<f>__ch<n>`); a global was pruned when a local of the same name
     existed in another scope (a name of a global now always keeps it).
+21. **The meduza tests stay out of `ci.yml` in this PR.** Ten autosiril
+    receipts pin the SHA-256 of `.github/workflows/ci.yml`; one added
+    `go test ./pkg/meduza ./pkg/meduzasys` line failed the frozen echo
+    replay ("refresh complete echo evidence"). Refreshing ten chained
+    receipts for one line is out of proportion here, and #420 does not run
+    these packages in CI either. Follow-up: one small PR that adds the line
+    together with the receipt refresh, coordinated with minz-m2. Until then
+    the packages are run by hand (`pkg/hir`, `pkg/meduza`, `pkg/meduzasys`,
+    `pkg/nanz` green on 2026-12-12).
