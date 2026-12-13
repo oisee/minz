@@ -64,10 +64,12 @@
 //     with ports $7FFD/$1FFD/$DFFD and NextRegs $8C/$8E (paging.go), the
 //     DivMMC with port $E3 and automap (divmmc.go), the SPI port and an SDHC
 //     card in SPI mode backed by a card image (sdcard.go), NextReg $02
-//     resets, the I2C lines of an empty bus.
+//     resets, the I2C lines of an empty bus;
+//   - the two UARTs (uart.go): FIFOs, status, prescaler and frame
+//     registers, bytes moving at the programmed baud rate, their interrupts,
+//     and a far-end SerialDevice per UART (AttachUART).
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
-// the UART (and so its interrupts; the status port reads idle),
 // the NMI and stackless NMI, the Multiface,
 // ULA+, the Timex screen modes (port $FF), the Pentagon and Profi paging
 // modes ($8F, port $EFF7), the ULA half-pixel scroll ($68 bit 2), flash
@@ -188,8 +190,9 @@ type Machine struct {
 	div      divState // DivMMC (divmmc.go)
 	card     *sdCard  // SD card 0 on the SPI port, nil when none (sdcard.go)
 	spi      spiState
-	i2c      [2]byte  // I2C SCL, SDA output latches (ports $103B, $113B)
-	sys      *sysBoot // the ROMs of a system boot (boot.go), nil otherwise
+	i2c      [2]byte   // I2C SCL, SDA output latches (ports $103B, $113B)
+	sys      *sysBoot  // the ROMs of a system boot (boot.go), nil otherwise
+	uart     uartState // the two UARTs (uart.go)
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -228,6 +231,7 @@ func New() *Machine {
 	m.frameT, m.frameSpd = m.FrameT(), m.Speed()
 	m.im2.lastAck = -1
 	m.ctc.reset()
+	m.uart.powerOn()
 	m.coreVer = [2]byte{CoreVersion, CoreSubVersion}
 	return m
 }
@@ -255,6 +259,7 @@ func (m *Machine) resetRegs() {
 	}
 	m.Regs[0x85], m.Regs[0x89] = 0x8F, 0x8F
 	m.Regs[0x0A] = 0x01 // mouse DPI 01 (nr_0a_mouse_dpi initial value)
+	m.Regs[0x7F] = 0xFF // user register (nextreg.txt $7F: soft reset 0xff)
 	m.Regs[0x6E] = 0x6C
 	m.Regs[0x6F] = 0x0C
 	// DivMMC entry points (nextreg.txt $B8-$BB soft reset values)
@@ -777,6 +782,8 @@ func (m *Machine) in(a uint16) byte {
 			return (m.l2Port&2)<<6 | (m.p7ffd&8)<<3 | m.portFF&0x3F
 		case 0x40: // the palette index, auto-incremented by the writes
 			return m.palIdx
+		case 0xA0: // zxnext.vhd: bits 5-3 and 0 read back
+			return m.Regs[0xA0] & 0x39
 		case 0x41: // nextreg.txt $41: reads the 8-bit colour at the index
 			return byte(m.palette[m.palSel()][m.palIdx] >> 1)
 		case 0x44: // $44 reads the second byte: bit 0 blue LSB, bit 7 L2 priority
@@ -808,17 +815,8 @@ func (m *Machine) in(a uint16) byte {
 		// drives (a released line floats high); the RTC driver sees no
 		// acknowledge. UNVERIFIED: the core's pull-ups on an empty bus.
 		return 0xFE | m.i2c[a>>12&1]
-	case a == 0x133B || a == 0x143B:
-		// UART (not modelled, still counted as unmodelled): the status
-		// reads "Tx empty, nothing received" and Rx an empty buffer (0),
-		// so a driver polling for a reply gives up instead of hanging.
-		if m.unm != nil {
-			m.unm.port(m, a, false)
-		}
-		if a == 0x133B {
-			return 0x10
-		}
-		return 0
+	case isUARTPort(a): // UART ports $133B-$163B (uart.go)
+		return m.uartIn(a)
 	case a == 0x303B:
 		return m.spriteStatus()
 	case isDMAPort(a):
@@ -872,6 +870,8 @@ func (m *Machine) out(a uint16, v byte) {
 		m.spiExchange(v)
 	case a == 0x103B, a == 0x113B:
 		m.i2c[a>>12&1] = v & 1
+	case isUARTPort(a): // UART ports $133B-$163B (uart.go)
+		m.uartOut(a, v)
 	case a&0xFF == 0x57:
 		m.spriteAttrWrite(v)
 	case a&0xFF == 0x5B:

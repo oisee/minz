@@ -112,8 +112,15 @@ func (m *Machine) AttachSD(dir string, writable bool) error {
 // SetSDRate sets the modelled transfer rate in bytes per second (0 = unlimited).
 func (m *Machine) SetSDRate(bytesPerSecond float64) { m.files().rate = bytesPerSecond }
 
-// Close releases host files held by the machine.
+// Close releases host files held by the machine and closes the UART
+// devices that are io.Closers.
 func (m *Machine) Close() {
+	for i := range m.uart.ch {
+		if c, ok := m.uart.ch[i].dev.(io.Closer); ok {
+			c.Close()
+		}
+		m.uart.ch[i].dev = nil
+	}
 	if m.card != nil && m.card.img != nil {
 		m.card.img.Close()
 	}

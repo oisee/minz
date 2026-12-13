@@ -228,7 +228,7 @@ func (m *Machine) catchUp(now int) {
 	c := &m.cop
 	for {
 		const none = 1 << 62
-		rowT, sprT, copT, rstT, intT, ctcT := none, none, none, none, none, none
+		rowT, sprT, copT, rstT, intT, ctcT, uartT := none, none, none, none, none, none, none
 		if m.rowNext < ScreenH {
 			rowT = m.rowT(m.rowNext)
 		}
@@ -253,7 +253,11 @@ func (m *Machine) catchUp(now int) {
 		if m.ctc.next < ctcNone {
 			ctcT = m.ctc.next >> 3
 		}
-		first := min(rowT, sprT, copT, rstT, intT, ctcT)
+		uartTick := m.uartNext()
+		if uartTick < uartNever {
+			uartT = int((uartTick - m.uart.base + 7) / 8)
+		}
+		first := min(rowT, sprT, copT, rstT, intT, ctcT, uartT)
 		if first > now {
 			return
 		}
@@ -270,6 +274,8 @@ func (m *Machine) catchUp(now int) {
 			m.intSource(im2Line, intT)
 		case ctcT:
 			m.ctcRun(m.ctc.next)
+		case uartT:
+			m.uartAdvance(uartTick)
 		case sprT:
 			m.spriteRow(m.sprNext, m.sprBuf[m.sprNext&1][:])
 			m.sprNext++
@@ -284,6 +290,7 @@ func (m *Machine) catchUp(now int) {
 func (m *Machine) finishFrame() {
 	m.dma.reqT -= m.frameT // the frame loop rebases CPU time after this
 	m.catchUp(m.frameBaseT() - 1)
+	m.uartFrameEnd()
 	m.ctcRebase(m.frameT / m.frameSpd * 8)
 	for m.rowNext < ScreenH {
 		if m.sprNext <= m.rowNext {

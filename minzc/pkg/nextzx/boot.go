@@ -460,6 +460,7 @@ func (m *Machine) softReset() {
 	m.cop.mode, m.cop.pc, m.cop.wr, m.cop.waiting = 0, 0, 0, false
 	m.im2 = im2State{lastAck: -1}
 	m.ctc.reset()
+	m.uartReset(false)
 	m.dma = dmaState{}
 	m.div.e3, m.div.held, m.div.mapped = 0, false, false
 	m.spi.cs, m.spi.miso = 0xFF, 0xFF
