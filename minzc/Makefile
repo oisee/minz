@@ -21,6 +21,11 @@ all-but: mz mza mze mzn mzr mzrun mztap mzd mzlsp #skip mzv mzx
 mz:
 	go build -o mz ./cmd/minzc
 
+# The compiler without the ABAP frontend: about half the size, for small hosts.
+# Cross-build example: GOOS=linux GOARCH=arm GOARM=6 make mz-small
+mz-small:
+	CGO_ENABLED=0 go build -tags noabap -ldflags="-s -w" -o mz-small ./cmd/minzc
+
 # Build the assembler
 mza:
 	go build -o mza ./cmd/mza
