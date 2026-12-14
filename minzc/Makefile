@@ -12,6 +12,14 @@ MZX_GIT_COMMIT = $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 MZX_BUILD_DATE = $(shell date -u '+%Y-%m-%d %H:%M:%S UTC')
 MZX_LDFLAGS = -X 'main.version=$(MZX_VERSION)' -X 'main.buildNum=$(MZX_BUILD_NUM)' -X 'main.gitCommit=$(MZX_GIT_COMMIT)' -X 'main.buildDate=$(MZX_BUILD_DATE)'
 
+# Commit stamp for the compiler. `go build` embeds one by itself only in the
+# main checkout; builds from a git worktree would otherwise report "unknown".
+MZ_VERSION_PKG = github.com/minz/minzc/pkg/version
+MZ_GIT_COMMIT = $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+MZ_GIT_MODIFIED = $(shell git diff --quiet HEAD -- 2>/dev/null && echo false || echo true)
+MZ_COMMIT_DATE = $(shell git show -s --format=%cI HEAD 2>/dev/null || echo unknown)
+MZ_LDFLAGS = -X '$(MZ_VERSION_PKG).GitCommit=$(MZ_GIT_COMMIT)' -X '$(MZ_VERSION_PKG).GitModified=$(MZ_GIT_MODIFIED)' -X '$(MZ_VERSION_PKG).CommitDate=$(MZ_COMMIT_DATE)'
+
 # Build all tools
 .PHONY: all
 all: mz mza mze mzv mzn mzr mzrun mztap mzd mzx mzlsp vir-oracle
@@ -19,12 +27,12 @@ all-but: mz mza mze mzn mzr mzrun mztap mzd mzlsp #skip mzv mzx
 
 # Build the main compiler
 mz:
-	go build -o mz ./cmd/minzc
+	go build -ldflags "$(MZ_LDFLAGS)" -o mz ./cmd/minzc
 
 # The compiler without the ABAP frontend: about half the size, for small hosts.
 # Cross-build example: GOOS=linux GOARCH=arm GOARM=6 make mz-small
 mz-small:
-	CGO_ENABLED=0 go build -tags noabap -ldflags="-s -w" -o mz-small ./cmd/minzc
+	CGO_ENABLED=0 go build -tags noabap -ldflags="-s -w $(MZ_LDFLAGS)" -o mz-small ./cmd/minzc
 
 # Build the assembler
 mza:
