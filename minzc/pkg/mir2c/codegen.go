@@ -43,6 +43,10 @@ func cSym(name string) string {
 
 // Compile translates a MIR2 module to a C99 translation unit.
 func Compile(m *mir2.Module) (string, error) {
+	// Port I/O (@in8/@out8/@in16/@out16) exists only on the Z80 targets.
+	if err := mir2.RejectUnsupportedOps(m, "mir2c", mir2.OpIn8, mir2.OpOut8, mir2.OpIn16, mir2.OpOut16); err != nil {
+		return "", err
+	}
 	g := &gen{sb: &strings.Builder{}, mod: m}
 	g.emitModule()
 	return g.sb.String(), nil

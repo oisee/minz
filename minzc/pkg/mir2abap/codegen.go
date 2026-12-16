@@ -29,7 +29,7 @@ func abapSym(name string) string {
 
 // Compile translates a MIR2 module to an ABAP REPORT.
 func Compile(m *mir2.Module) (string, error) {
-	if err := mir2.RejectUnsupportedOps(m, "mir2abap", mir2.OpSDiv, mir2.OpSMod); err != nil {
+	if err := mir2.RejectUnsupportedOps(m, "mir2abap", mir2.OpSDiv, mir2.OpSMod, mir2.OpIn8, mir2.OpOut8, mir2.OpIn16, mir2.OpOut16); err != nil {
 		return "", err
 	}
 	g := &gen{sb: &strings.Builder{}, mod: m}

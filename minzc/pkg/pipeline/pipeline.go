@@ -300,6 +300,9 @@ func compileHIRSteps(hm *hir.Module, opts ...Options) (Steps, error) {
 	if err := hir.CheckIterChains(hm); err != nil {
 		return Steps{}, err
 	}
+	if err := hir.CheckPortIO(hm); err != nil {
+		return Steps{}, err
+	}
 	if err := hir.Verify(hm); err != nil {
 		return Steps{}, err
 	}

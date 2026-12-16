@@ -745,7 +745,13 @@
     "TestEZ80EarlyExitBound",
     "TestBlockProfileRoundTrip",
     "TestBlockProfileStale",
-    "TestBlockProfileRandomCounts"
+    "TestBlockProfileRandomCounts",
+    "TestPortIOCodeShape",
+    "TestPortIOFlagsAcrossIN",
+    "TestPortIOFuzz",
+    "TestPortIOIntrinsics",
+    "TestPortIONonZ80Backend",
+    "TestPortIORejected"
   ],
   "deep": [
     "TestByteWordFusionAudit",

@@ -19,7 +19,7 @@ import (
 // CompileBinary translates a MIR2 module to WASM binary format.
 // Returns raw .wasm bytes that can be loaded by any WASM runtime.
 func CompileBinary(m *mir2.Module) ([]byte, error) {
-	if err := mir2.RejectUnsupportedOps(m, "mir2wasm binary", mir2.OpSDiv, mir2.OpSMod); err != nil {
+	if err := mir2.RejectUnsupportedOps(m, "mir2wasm binary", mir2.OpSDiv, mir2.OpSMod, mir2.OpIn8, mir2.OpOut8, mir2.OpIn16, mir2.OpOut16); err != nil {
 		return nil, err
 	}
 	e := &encoder{mod: m}

@@ -995,36 +995,29 @@ func (vm *VM) execInst(fr *frame, inst *Inst) error {
 		result = zeroValue
 
 	// ── Port I/O ─────────────────────────────────────────────────────────────
-	case OpIn8:
-		port := uint16(inst.Imm & 0xFF)
-		if vm.Ports != nil {
-			result = Value{I: int64(vm.Ports.ReadPort(port))}
-		} else {
-			result = zeroValue
+	// The port is Imm, or a register: Src[0] of an input, Src[1] of an
+	// output. in8/out8 address the low byte only (the high byte is not
+	// defined by the language; the VM passes 0).
+	case OpIn8, OpIn16, OpOut8, OpOut16:
+		in := inst.Op == OpIn8 || inst.Op == OpIn16
+		portReg := inst.Src[0]
+		if !in {
+			portReg = inst.Src[1]
 		}
-	case OpOut8:
-		port := uint16(inst.Imm & 0xFF)
-		val := byte(fr.get(inst.Src[0]).I & 0xFF)
-		if vm.Ports != nil {
-			vm.Ports.WritePort(port, val)
+		port := uint16(inst.Imm)
+		if portReg != NoReg {
+			port = uint16(fr.get(portReg).I)
 		}
-		result = zeroValue
-	case OpIn16:
-		// 16-bit port address, 8-bit data (Z80: IN r,(C) with BC=port)
-		port := uint16(inst.Imm & 0xFFFF)
-		if vm.Ports != nil {
-			result = Value{I: int64(vm.Ports.ReadPort(port))}
-		} else {
-			result = zeroValue
-		}
-	case OpOut16:
-		// 16-bit port address, 8-bit data (Z80: OUT (C),r with BC=port)
-		port := uint16(inst.Imm & 0xFFFF)
-		val := byte(fr.get(inst.Src[0]).I & 0xFF)
-		if vm.Ports != nil {
-			vm.Ports.WritePort(port, val)
+		if inst.Op == OpIn8 || inst.Op == OpOut8 {
+			port &= 0xFF
 		}
 		result = zeroValue
+		switch {
+		case in && vm.Ports != nil:
+			result = Value{I: int64(vm.Ports.ReadPort(port))}
+		case !in && vm.Ports != nil:
+			vm.Ports.WritePort(port, byte(fr.get(inst.Src[0]).I&0xFF))
+		}
 
 	default:
 		return fmt.Errorf("mir2.VM: unhandled opcode %s", inst.Op)
