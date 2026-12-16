@@ -10,8 +10,9 @@ const (
 	EvClosed  = StClosed  // level: some channel to this CPU is closed
 	EvBarrier = 1 << 4    // edge: a barrier this CPU belongs to completed a generation
 	EvSignal  = 1 << 5    // edge: another CPU signalled this one
+	EvErr     = 1 << 6    // edge: a new protocol error of this CPU (any object)
 
-	edgeBits = EvBarrier | EvSignal
+	edgeBits = EvBarrier | EvSignal | EvErr
 )
 
 // The IM 2 vector is $F0 + 2b for the lowest set bit b of INT: bit 0 (RX)
@@ -180,7 +181,6 @@ func (b *Barrier) seenGen(now int) byte {
 func (m *Machine) arrive(c *CPU, b *Barrier, now int) {
 	bit := uint16(1) << c.ID
 	k := c.sel - SelBarrier
-	c.err[c.sel] = false // a new operation on the barrier
 	switch {
 	case b.members&bit == 0:
 		m.fail(c, now, "arrival at barrier %d by a non-member", k)

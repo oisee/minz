@@ -60,17 +60,18 @@ type CPU struct {
 	RAM  [0x10000]byte
 
 	m       *Machine
-	started bool      // running or able to run (false: asleep since reset)
-	exited  bool      // wrote CtlExit: will not run again
-	nmiAt   []int     // scheduled NMI times, ascending
-	pc      uint16    // PC of the step being executed (for the trace)
-	src     byte      // event bits presented on INT for this step
-	sel     byte      // SELECT register
-	mask    byte      // event mask (port $EB)
-	err     [256]bool // protocol error per object, indexed by SELECT (STATUS bit 7)
-	tx      [][]byte  // staged, uncommitted element per channel this CPU sends on
-	sig     []byte    // staged signal mask (events.go)
-	latch   [8]latch  // edge events (events.go)
+	started bool              // running or able to run (false: asleep since reset)
+	exited  bool              // wrote CtlExit: will not run again
+	nmiAt   []int             // scheduled NMI times, ascending
+	pc      uint16            // PC of the step being executed (for the trace)
+	src     byte              // event bits presented on INT for this step
+	sel     byte              // SELECT register
+	mask    byte              // event mask (port $EB)
+	err     [256]bool         // protocol error per object, indexed by SELECT (STATUS bit 7)
+	lenQ    [NumChannels]bool // CMD LEN armed: the next DATA read on the channel is the length
+	tx      [][]byte          // staged, uncommitted element per channel this CPU sends on
+	sig     []byte            // staged signal mask (events.go)
+	latch   [8]latch          // edge events (events.go)
 }
 
 // Running reports whether the CPU has started and not exited.
@@ -129,8 +130,9 @@ type Machine struct {
 	// the repeated HALT of a sleeping CPU).
 	TraceInstr bool
 
-	Trace  []Event
-	Errors []string // protocol errors (writing to a full channel, ...)
+	Trace   []Event
+	Refused int      // operations refused on an object with ERR set (fail-stop)
+	Errors  []string // protocol errors (writing to a full channel, ...)
 }
 
 // Options configure a machine.
@@ -195,14 +197,31 @@ func (m *Machine) Enabled() bool { return m.enabled }
 // Start starts (or restarts) CPU n at entry, at the machine's current time:
 // the earliest time of the other running CPUs, or its own if later. It is a
 // reset of the CPU and of its state in the device: SELECT, MASK, errors,
-// staged bytes, latched edges and scheduled NMIs are cleared. Channel and
-// barrier state is not the CPU's and stays.
+// staged bytes, a pending LEN, latched edges (EV_ERR included) and
+// scheduled NMIs are cleared, and so is what the CPU had half done in
+// shared objects (see below). Committed elements, CLOSE and completed
+// barrier generations stay.
 func (m *Machine) Start(n int, entry uint16) {
 	c := m.CPUs[n]
 	c.Core.Reset(entry)
 	c.started, c.exited = true, false
 	c.nmiAt, c.src, c.sel, c.mask, c.err = nil, 0, 0, 0, [256]bool{}
 	c.tx, c.sig, c.latch = make([][]byte, NumChannels), nil, [8]latch{}
+	c.lenQ = [NumChannels]bool{}
+	// What the restarted program had half done in shared objects goes too:
+	// its arrival in a barrier's current generation (it will arrive again)
+	// and a partial read of an element it receives (it will read it again).
+	// Committed elements, CLOSE and completed generations stay (ADR 0059).
+	for _, b := range m.bar {
+		if b != nil {
+			b.arrived &^= 1 << c.ID
+		}
+	}
+	for _, ch := range m.used {
+		if ch.To == c.ID {
+			ch.rd = 0
+		}
+	}
 	t := -1
 	for _, o := range m.CPUs {
 		if o != c && o.Running() && (t < 0 || o.Time() < t) {
