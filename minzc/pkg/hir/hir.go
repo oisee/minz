@@ -131,6 +131,10 @@ type Module struct {
 	// excluded from the HIR fingerprints.
 	MethodCallLines map[*CallExpr]int  `json:"-" fingerprint:"-"` // x.name(...) calls naming no declared function → line
 	MethodSyntax    map[*CallExpr]bool `json:"-" fingerprint:"-"` // x.name(...) calls named like chain methods
+
+	// System is the `system Name { ... }` block (ADR 0060); nil for ordinary
+	// programs.
+	System *System `json:",omitempty" fingerprint:"omitzero"`
 }
 
 // FuncByName returns the first HIR function with the given name, or nil.
@@ -179,6 +183,10 @@ type Param struct {
 	Ty       mir2.Ty
 	RegClass mir2.RegClass // 0 (ClassGeneral) = auto-assign; non-zero overrides classForParam
 	SMC      bool          // @smc: baked as LD HL,imm16 immediate — not a register param
+	// Endpoint marks a channel endpoint parameter (`send T` / `recv T`, ADR
+	// 0060). Ty is then TyU8: the channel number until per-CPU
+	// specialisation replaces it with a constant.
+	Endpoint *Endpoint `json:",omitempty" fingerprint:"omitzero"`
 }
 
 // ── Statements ────────────────────────────────────────────────────────────────

@@ -545,6 +545,7 @@ type methodCallSite struct {
 }
 
 type parser struct {
+	ep               epState // typed channel endpoints (endpoints.go)
 	methodCalls      []methodCallSite
 	literalTypeErr   error   // delayed diagnostic after forward signatures are known
 	typeContext      *parser // visible caller types/methods for generated declarations
@@ -945,6 +946,16 @@ func (p *parser) parseModule() (*hir.Module, error) {
 	for !p.l.is(tokEOF) {
 		t := p.l.peek()
 		switch {
+		case p.isSystemBlockStart():
+			if m.System != nil {
+				return nil, fmt.Errorf("line %d: a program has one system block (system %s is on line %d)", t.line, m.System.Name, m.System.Line)
+			}
+			sys, err := p.parseSystemBlock()
+			if err != nil {
+				return nil, err
+			}
+			m.System = sys
+
 		case t.kind == tokIdent && t.val == "struct":
 			st, err := p.parseStructDecl()
 			if err != nil {
@@ -1374,6 +1385,9 @@ func (p *parser) parseModule() (*hir.Module, error) {
 	}
 
 	p.recordMethodCallLines(m)
+	if err := p.checkEndpoints(m); err != nil {
+		return nil, err
+	}
 
 	m.Warnings = p.warnings
 	return m, nil
@@ -3190,14 +3204,22 @@ func (p *parser) parseFunDecl(isExtern bool) (*hir.Func, error) {
 				p.varEnumType[pname.val] = tname.val
 			}
 		}
-		pty, ifaceName, ptrElem, err := p.parseParamType()
+		endpoint, isEndpoint, err := p.parseEndpointType()
 		if err != nil {
+			return nil, err
+		}
+		var pty mir2.Ty
+		var ifaceName string
+		var ptrElem *mir2.StructTy
+		if isEndpoint {
+			pty = mir2.TyU8
+		} else if pty, ifaceName, ptrElem, err = p.parseParamType(); err != nil {
 			return nil, err
 		}
 		if p.lastCallable != nil {
 			paramCallables[pname.val] = p.lastCallable
 		}
-		params = append(params, hir.Param{Name: pname.val, Ty: pty, RegClass: regClass, SMC: smcParam})
+		params = append(params, hir.Param{Name: pname.val, Ty: pty, RegClass: regClass, SMC: smcParam, Endpoint: endpoint})
 		paramIfaceNames = append(paramIfaceNames, ifaceName)
 		paramPtrElems = append(paramPtrElems, ptrElem)
 		if p.l.is(tokComma) {
@@ -3320,6 +3342,9 @@ func (p *parser) parseFunDecl(isExtern bool) (*hir.Func, error) {
 		RetTys:   retTys,
 		IsExtern: isExtern,
 	}
+	savedEndpoints := p.ep.endpoints
+	p.ep.endpoints = endpointParams(f)
+	defer func() { p.ep.endpoints = savedEndpoints }()
 
 	if isExtern || !p.l.is(tokLBrace) {
 		// No body
@@ -5084,6 +5109,13 @@ func (p *parser) parseFor() (hir.Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
+	if vr, ok := base.(*hir.VarRefExpr); ok && p.ep.endpoints[vr.Name] != nil {
+		var explicit mir2.Ty
+		if explicitElemTy {
+			explicit = elemTy
+		}
+		return p.parseEndpointFor(varTok, explicit, vr)
+	}
 	p.warnUninitInExpr(base)
 	p.uninitVars = nil // stop tracking inside loops (conservative)
 
@@ -6375,6 +6407,12 @@ func (p *parser) parsePostfix(base hir.Expr) (hir.Expr, error) {
 			if err != nil {
 				return nil, err
 			}
+			if vr, ok := base.(*hir.VarRefExpr); ok && p.ep.endpoints[vr.Name] != nil {
+				if base, err = p.parseEndpointMethod(vr, fieldTok); err != nil {
+					return nil, err
+				}
+				continue
+			}
 
 			// Check for qualified module call: mod.func(...) or mod.sub.func(...)
 			if vr, ok := base.(*hir.VarRefExpr); ok && p.importedModules != nil && p.importedModuleRoot(vr.Name) {
@@ -6946,7 +6984,9 @@ func (p *parser) parsePrimary() (hir.Expr, error) {
 				name = alias
 			}
 		}
-		return &hir.VarRefExpr{Name: name, Ty: ty}, nil
+		ref := &hir.VarRefExpr{Name: name, Ty: ty}
+		p.noteEndpointRef(ref, t.line)
+		return ref, nil
 
 	case tokLParen:
 		p.l.next()
@@ -7252,6 +7292,7 @@ func (p *parser) resolveCall(base hir.Expr, args []hir.Expr) (hir.Expr, error) {
 				outer[n] = ty
 			}
 			p.lambdaScopes[f] = outer
+			p.noteLambdaEndpoints(f)
 			return &hir.VarRefExpr{Name: lambdaName, Ty: retTy}, nil
 		}
 	}
@@ -7475,6 +7516,7 @@ func (p *parser) parseLambda() (hir.Expr, error) {
 		outer[n] = ty
 	}
 	p.lambdaScopes[f] = outer
+	p.noteLambdaEndpoints(f)
 
 	return &hir.VarRefExpr{Name: name, Ty: retTy}, nil
 }

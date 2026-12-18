@@ -1,0 +1,42 @@
+// Scope: a sensor, a smoothing filter and a display on three CPUs, joined
+// by typed channels (ADR 0060). Build: mz scope.nanz --meduza -o out/
+// Run: mzm out/Scope.meduza.json
+import meduza.chan { * }
+
+struct Sample { t: u16, v: u8 }
+
+fun sensor(out: send Sample) {
+    var s: Sample
+    for t in 0..1000 {
+        s.t = t
+        s.v = u8(t & 0xFF)
+        out.send(s)
+    }
+}
+
+fun smooth(inp: recv Sample, out: send u8) {
+    var acc: u16 = 0
+    for s in inp {
+        acc = acc - acc / 8 + u16(s.v)
+        out.send(u8(acc / 8))
+    }
+}
+
+global last_level: u8
+global count: u16
+
+fun show(inp: recv u8) {
+    for v in inp {
+        last_level = v
+        count = count + 1
+    }
+}
+
+system Scope {
+    chan raw: Sample
+    chan level: u8
+
+    cpu 1: sensor(raw)
+    cpu 2: smooth(raw, level)
+    cpu 0: show(level)
+}

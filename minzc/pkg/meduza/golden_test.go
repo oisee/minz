@@ -7,14 +7,16 @@ import (
 	"testing"
 )
 
-// Golden traces of the ping-pong (format: TraceBytes). A change here means
+// Golden traces of the ping-pong (format: TraceBytes). Updated when STATUS
+// gained bit 6 UNREAD: with that bit masked the traces equal the earlier
+// golden ones, so timing did not change. A change here means
 // the observable timing of the model changed: say why in the commit.
 // Checked on two linux/amd64 machines with the same test binary.
 var golden = map[string]string{
-	"take/poll": "c6d48c3037e9f624b67b63021e1e6e9177911d438b00299c7b8293c664b36c24",
-	"take/im1":  "e86797ed7d06b01a0f6cb8e788d4364549012f4976eeaa296f16ee55f1bff8b9",
-	"take/im2":  "b2c77c003f11a654b063785f716b69d295445c842a5db28d0cc1820e2345c03f",
-	"auto/im1":  "477be2b5d833419a89dad2497e29c10c2e60b983f98b864cf5e4b52c80302e62",
+	"take/poll": "df0c2f3365163a385817d1e2f607aa9bf91ab9aaa594f3142207cae360c98ddb",
+	"take/im1":  "fb5cd5dc8825de0133f6ee5549ab2d65ec809fcf0dee103a1b176e1685a691bc",
+	"take/im2":  "bf26d8899c32d28adece814c9393e1c672367afae0563483f37bfbe6a9cc8735",
+	"auto/im1":  "7c046fa538b8950c7cd2e0b9326445b6ee05a1ad61a25df3bf0ee9d592859966",
 }
 
 func TestGoldenTrace(t *testing.T) {
