@@ -46,9 +46,11 @@ func TestMMUAndNextRegPorts(t *testing.T) {
 func TestSpeedAndWaitStates(t *testing.T) {
 	for _, c := range []struct {
 		speed byte
+		wait  bool // CPUReadWait28
 		nopT  int
-	}{{0, 4}, {1, 4}, {2, 4}, {3, 5}} {
+	}{{0, false, 4}, {1, false, 4}, {2, false, 4}, {3, false, 4}, {0, true, 4}, {3, true, 5}} {
 		m := New()
+		m.CPUReadWait28 = c.wait
 		m.SetNextReg(0x07, c.speed)
 		m.Load(0x8000, []byte{0, 0, 0, 0})
 		m.CPU.SetPC(0x8000)
@@ -57,21 +59,28 @@ func TestSpeedAndWaitStates(t *testing.T) {
 			m.step()
 		}
 		if got := m.CPU.Tstates - t0; got != 4*c.nopT {
-			t.Errorf("speed %d: 4 NOPs %d T, want %d", c.speed, got, 4*c.nopT)
+			t.Errorf("speed %d wait %v: 4 NOPs %d T, want %d", c.speed, c.wait, got, 4*c.nopT)
 		}
 		if m.FrameT() != FrameT35<<c.speed {
 			t.Errorf("speed %d: frame %d", c.speed, m.FrameT())
 		}
 	}
-	// a Z80N instruction pays the wait on its fetches and operands at 28 MHz
-	m := New()
-	m.SetNextReg(0x07, 3)
-	m.Load(0x8000, []byte{0xED, 0x91, 0x7F, 0x00}) // NEXTREG $7F,0 (20 T + 4)
-	m.CPU.SetPC(0x8000)
-	t0 := m.CPU.Tstates
-	m.step()
-	if m.CPU.Tstates-t0 != 24 {
-		t.Fatalf("NEXTREG at 28 MHz: %d T", m.CPU.Tstates-t0)
+	// with CPUReadWait28 a Z80N instruction pays the wait on its fetches
+	// and operands at 28 MHz; without it, its nominal 20 T
+	for _, c := range []struct {
+		wait bool
+		want int
+	}{{false, 20}, {true, 24}} {
+		m := New()
+		m.CPUReadWait28 = c.wait
+		m.SetNextReg(0x07, 3)
+		m.Load(0x8000, []byte{0xED, 0x91, 0x7F, 0x00}) // NEXTREG $7F,0
+		m.CPU.SetPC(0x8000)
+		t0 := m.CPU.Tstates
+		m.step()
+		if m.CPU.Tstates-t0 != c.want {
+			t.Fatalf("NEXTREG at 28 MHz, wait %v: %d T, want %d", c.wait, m.CPU.Tstates-t0, c.want)
+		}
 	}
 }
 
@@ -171,15 +180,17 @@ func TestRunUntilHalt(t *testing.T) {
 	prog := []byte{0x06, 10, 0x10, 0xFE, 0xF3, 0x76} // LD B,10; DJNZ $; DI; HALT
 	for _, c := range []struct {
 		speed byte
+		wait  bool // CPUReadWait28
 		want  int
-	}{{0, 7 + 9*13 + 8 + 4}, {3, 9 + 9*15 + 10 + 5}} {
+	}{{0, false, 7 + 9*13 + 8 + 4}, {3, false, 7 + 9*13 + 8 + 4}, {3, true, 9 + 9*15 + 10 + 5}} {
 		m := New()
+		m.CPUReadWait28 = c.wait
 		m.SetNextReg(0x07, c.speed)
 		m.Load(0x8000, prog)
 		m.CPU.SetPC(0x8000)
 		got, ok := m.RunUntilHalt(5)
 		if !ok || got != c.want {
-			t.Errorf("speed %d: %d T (halted %v), want %d", c.speed, got, ok, c.want)
+			t.Errorf("speed %d wait %v: %d T (halted %v), want %d", c.speed, c.wait, got, ok, c.want)
 		}
 	}
 }

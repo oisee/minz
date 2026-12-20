@@ -28,6 +28,19 @@ type VideoMode struct {
 	// Screen area: 256x192 pixels (32x24 characters, 8x8 each)
 	ScreenWidth  int // always 256
 	ScreenHeight int // always 192
+
+	// IntLength is how long INT is held low from the frame start, in
+	// T-states; 0 means 32 (the 48K value, used for every mode without its
+	// own).
+	IntLength int
+}
+
+// IntT returns the INT pulse length in T-states (IntLength, or 32).
+func (m *VideoMode) IntT() int {
+	if m.IntLength > 0 {
+		return m.IntLength
+	}
+	return 32
 }
 
 // TStatesPerFrame returns total T-states in one frame.
@@ -75,6 +88,37 @@ var ModePentagon128 = &VideoMode{
 	TotalPixelHeight:  304, // 64 + 192 + 48
 	ScreenWidth:       256,
 	ScreenHeight:      192,
+}
+
+// ModeScorpion is the Scorpion ZS 256 timing: 312 lines of 224 T-states
+// (69888 T per frame) at 3.5 MHz, INT held for 36 T-states, the screen at
+// the 48K's position (top-left pixel 14336 T after INT = line 64), no
+// contention. Sources: libspectrum timings.c (the Fuse machine table,
+// timings_frame_scorpion: 24+128+32+40 T per line, 48+192+48+24 lines,
+// interrupt_length 36, top_left_pixel 14336; the same values since at least
+// libspectrum 1.0.0) and ZXMAK2 UlaScorpionYellow.cs (frame 69888, line
+// 224, first paper line 64). They disagree on the INT length: ZXMAK2 uses
+// 32 ("according to fuse"), Fuse itself 36; 36 is used here. UNVERIFIED on
+// hardware. Not modelled: the extra wait ZXMAK2 adds to M1 cycles above
+// $4000 (aligning them to an even T-state), the turbo mode, the later
+// "green" board's 70784 T frame.
+var ModeScorpion = &VideoMode{
+	Name:              "Scorpion",
+	CPUClockHz:        3500000,
+	TStatesPerLine:    224,
+	LinesPerFrame:     312,
+	FirstScreenLine:   64,
+	FirstScreenTState: 24,
+	ContentionPattern: nil, // no contention
+	BorderTop:         48,
+	BorderBottom:      56,
+	BorderLeft:        48,
+	BorderRight:       48,
+	TotalPixelWidth:   352,
+	TotalPixelHeight:  296,
+	ScreenWidth:       256,
+	ScreenHeight:      192,
+	IntLength:         36,
 }
 
 // FrameAction is the type of ULA action at a given T-state.

@@ -57,6 +57,8 @@ MZX is the MinZ toolchain's ZX Spectrum emulator. It's a T-state accurate emulat
 | **48K** | `--model 48k` | 69888 T/frame, 48 border top | 48KB RAM + 16KB ROM | Standard Spectrum |
 | **128K** | `--model 128k` | 70908 T/frame, 63 border top | 128KB RAM + 32KB ROM | AY, paging, 2 ROMs |
 | **Pentagon** | `--model pentagon` | 71680 T/frame, 64 border top | 128KB RAM + 32KB ROM | Russian clone timing |
+| **Scorpion ZS 256** | `--model scorpion` | 69888 T/frame (312 x 224 T), INT 36 T, no contention | 256KB RAM, ports `$7FFD` + `$1FFD` | Scorpion frame timing (Fuse/libspectrum `timings.c`; ZXMAK2 agrees on the frame, uses a 32 T INT) |
+| Scorpion memory only | `--model scorpion-memory` | 71680 T/frame (Pentagon timing) | 256KB RAM, ports `$7FFD` + `$1FFD` | Kept for compatibility |
 
 ---
 
@@ -140,7 +142,7 @@ Shifted punctuation (e.g. Shift+8 = `*`) automatically maps to the correct Spect
 ### Machine Setup
 | Flag | Description |
 |------|-------------|
-| `--model` | Machine model: `48k`, `128k`, `pentagon` |
+| `--model` | Machine model: `48k`, `128k`, `pentagon`, `scorpion`, `scorpion-memory` (headless also `pentagon256`/`512`/`1024`) |
 | `--rom` | Custom ROM file |
 | `--rom1` | Second ROM (128K models) |
 | `--scale` | Display scale: 1-4 (default 2) |
@@ -451,6 +453,22 @@ command line is overridden by the system at once); the first-boot welcome page i
 at frame 82 (1.6 s); with SPACE pressed at frame 120 the start menu is complete at frame 141.
 Headless, 300 frames of this boot take about 1.3 s on a desktop machine. `pkg/mzxmobile` has
 `Emu.BootSDCard(path)`.
+
+CPU speed (NextReg `$07`, `--speed`): the frame is 70908 T at 3.5 MHz and 2x, 4x, 8x that at
+7, 14 and 28 MHz, and instructions take their nominal T-states at every speed. A 35 T busy
+loop on a real Next (issue 3 board, core 3.3.3) runs 2014 / 4040 / 8092 / 16196 passes per
+frame at 3.5 / 7 / 14 / 28 MHz, exactly 2x per step, so the model charges no CPU wait state
+at 28 MHz (`pkg/nextzx/speed28_test.go` checks those counts within 1 %). The core does raise a
+one-clock wait pulse on 28 MHz memory reads (`zxnext.vhd`, `sram_wait_n`); the zxnDMA feels it
+in a 2-clock read cycle (above), the CPU does not measurably. `--cpu-wait28`
+(`Machine.CPUReadWait28`) restores the earlier model, one wait per CPU read cycle at 28 MHz
+(the same loop: 13191 passes, 81 %), for comparison. Untested on hardware: loops in other
+memory regions (bank 5, page 14) and loops dominated by data reads.
+
+`--sd-rate N` charges N bytes per second of emulated time for the esxDOS reads and writes of
+`--sd DIR` (default 0: no time). esxDOS file reads on a real Next measured 437000 to 730000
+bytes per second depending on block size and card, so a value in that range times streaming
+code realistically.
 
 `mzx --model next --help`
 lists all its flags (`--nex`, `--dot`, `--snx`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,

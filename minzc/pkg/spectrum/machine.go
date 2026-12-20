@@ -116,8 +116,17 @@ func NewPentagon128(rom0, rom1 []byte) (*Machine, error) {
 
 // NewScorpionMemory256 uses Scorpion 16-bank paging with existing Pentagon
 // timing/peripherals. It does not emulate Scorpion ROM, disk hardware or turbo.
+// Kept for compatibility; NewScorpion256 adds the Scorpion's frame timing.
 func NewScorpionMemory256(rom0, rom1 []byte) (*Machine, error) {
 	return newBankedMachine(rom0, rom1, true)
+}
+
+// NewScorpion256 is a Scorpion ZS 256: the 16-bank paging of
+// NewScorpionMemory256 (ports $7FFD and $1FFD) with the Scorpion's own
+// frame timing (ModeScorpion: 69888 T, 312 x 224, INT 36 T). It does not
+// emulate the Scorpion ROMs, disk hardware or turbo.
+func NewScorpion256(rom0, rom1 []byte) (*Machine, error) {
+	return newBankedMachineMode(rom0, rom1, true, 128, ModeScorpion)
 }
 
 // NewPentagon creates a Pentagon with 128, 256, 512 or 1024 KB of RAM (see
@@ -134,7 +143,10 @@ func newBankedMachine(rom0, rom1 []byte, scorpionMemory bool) (*Machine, error) 
 }
 
 func newBankedMachineKB(rom0, rom1 []byte, scorpionMemory bool, ramKB int) (*Machine, error) {
-	mode := ModePentagon128
+	return newBankedMachineMode(rom0, rom1, scorpionMemory, ramKB, ModePentagon128)
+}
+
+func newBankedMachineMode(rom0, rom1 []byte, scorpionMemory bool, ramKB int, mode *VideoMode) (*Machine, error) {
 	mem := NewMemory128K(mode)
 	if scorpionMemory {
 		mem.EnableScorpionPaging()
@@ -231,17 +243,14 @@ func (m *Machine) EnableTurboSoundN(n int) error {
 }
 
 // RunFrame executes one complete frame (1/50th of a second).
-// intLength is how long the ULA holds INT low, in T-states (32 on the 48K; the
-// 128K's 36 is not distinguished).
-const intLength = 32
-
 // serviceInt offers the pending frame interrupt to the CPU. INT is a level
-// held for intLength T-states, not an instant: a program that has interrupts
+// held for Mode.IntT() T-states (32 unless the mode sets IntLength; the
+// 128K's 36 is not distinguished), not an instant: a program that has interrupts
 // disabled at the frame boundary but executes EI inside the window still
 // takes the interrupt, and the instruction after EI always runs first.
 func (m *Machine) serviceInt() {
 	switch {
-	case m.CPU.Tstates() >= intLength:
+	case m.CPU.Tstates() >= m.Mode.IntT():
 		m.intPending = false
 	case m.CPU.IFF1() && !m.afterEI:
 		m.CPU.Interrupt()

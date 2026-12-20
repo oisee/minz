@@ -39,7 +39,7 @@ func main() {
 	demoFlag := flag.String("demo", "", "Launch an embedded demo")
 	demoList := flag.Bool("list-demos", false, "List embedded demos")
 	demoRoot := flag.String("data-dir", "", "Persistent demo data directory")
-	modelFlag := flag.String("model", "48k", "Machine profile: 48k, 128k, pentagon, pentagon256, pentagon512, pentagon1024, scorpion-memory")
+	modelFlag := flag.String("model", "48k", "Machine profile: 48k, 128k, pentagon, pentagon256, pentagon512, pentagon1024, scorpion-memory, scorpion")
 	romFlag := flag.String("rom", "", "Path to ROM file")
 	snapshotFlag := flag.String("snapshot", "", "Path to .sna snapshot file")
 	trdFlag := flag.String("trd", "", "TR-DOS disk image (.trd or .scl): booted with RUN \"boot\", or attached when a program is supplied")
@@ -93,7 +93,7 @@ func main() {
 			}
 		}
 		machine, err = spectrum.New48K(romData)
-	case "128k", "pentagon", "pentagon256", "pentagon512", "pentagon1024", "scorpion-memory":
+	case "128k", "pentagon", "pentagon256", "pentagon512", "pentagon1024", "scorpion-memory", "scorpion":
 		romData := embedded48ROM
 		if *romFlag != "" {
 			romData, err = os.ReadFile(*romFlag)
@@ -107,15 +107,9 @@ func main() {
 		if len(romData) == 32768 {
 			rom0, rom1 = romData[:16384], romData[16384:]
 		}
-		if *modelFlag == "scorpion-memory" {
-			machine, err = spectrum.NewScorpionMemory256(rom0, rom1)
-		} else if kb, ok := map[string]int{"pentagon256": 256, "pentagon512": 512, "pentagon1024": 1024}[*modelFlag]; ok {
-			machine, err = spectrum.NewPentagon(rom0, rom1, kb)
-		} else {
-			machine, err = spectrum.NewPentagon128(rom0, rom1)
-		}
+		machine, err = newBankedModel(*modelFlag, rom0, rom1)
 	default:
-		log.Fatalf("unknown machine model %s (48k, 128k, pentagon, pentagon256, pentagon512, pentagon1024, scorpion-memory)", *modelFlag)
+		log.Fatalf("unknown machine model %s (48k, 128k, pentagon, pentagon256, pentagon512, pentagon1024, scorpion-memory, scorpion)", *modelFlag)
 	}
 	if err != nil {
 		log.Fatalf("Machine init: %v", err)
@@ -150,7 +144,7 @@ func main() {
 	if machine.Memory.PentagonPages() > 8 && *saveSnapshotFlag != "" {
 		log.Fatal("SNA cannot preserve Pentagon extended pages; extended snapshot format not implemented")
 	}
-	if *modelFlag == "scorpion-memory" && *saveSnapshotFlag != "" {
+	if machine.Memory.ScorpionPagingEnabled() && *saveSnapshotFlag != "" {
 		log.Fatal("SNA cannot preserve Scorpion extended banks; extended snapshot format not implemented")
 	}
 	if *trdFlag != "" {
