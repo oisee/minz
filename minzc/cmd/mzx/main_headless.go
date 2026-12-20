@@ -201,12 +201,11 @@ func main() {
 	}
 	// Load TAP
 	if *tapFlag != "" {
-		// TAP loading in headless: just load via trap
-		tapData, err := formats.LoadTAP(*tapFlag)
-		if err != nil {
+		// The same rule as the windowed build: the tape is served by the
+		// LD-BYTES trap, and LOAD "" is entered unless a snapshot was loaded.
+		if err := installHeadlessTape(machine, *tapFlag, *snapshotFlag == ""); err != nil {
 			log.Fatalf("TAP: %v", err)
 		}
-		_ = tapData // TODO: install tape trap
 	}
 
 	// --run shortcut
@@ -505,3 +504,17 @@ func (s *stringSlice) Set(v string) error {
 // suppressStderr / restoreStderr stubs for headless
 func suppressStderr() {}
 func restoreStderr()  {}
+
+// installHeadlessTape attaches a .tap file through the ROM loader trap and,
+// when autoLoad is set, waits for the ROM to start and enters LOAD "".
+func installHeadlessTape(m *spectrum.Machine, path string, autoLoad bool) error {
+	tap, err := formats.LoadTAP(path)
+	if err != nil {
+		return err
+	}
+	formats.InstallTAPTrap(m, tap)
+	if autoLoad {
+		formats.AutoLoadTAP(m)
+	}
+	return nil
+}
