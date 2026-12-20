@@ -20,9 +20,16 @@ func (m *Machine) sound(frameT int) {
 	l, r, tl, tr := m.frameL, m.frameR, m.chipL, m.chipR
 	clear(l)
 	clear(r)
-	for _, ay := range m.AY {
+	ts := m.Regs[0x08]&0x02 != 0 // TurboSound enable
+	for c, ay := range m.AY {
 		ay.PSGEndFrame()
 		ay.RenderSamples(tl, tr, n)
+		if !ts && c != m.ayCur {
+			// turbosound.vhd: with turbosound_en_i = 0 only the selected
+			// chip's output passes; the others keep running, silent.
+			// UNVERIFIED in time: the enable is sampled at the frame end.
+			continue
+		}
 		for i := 0; i < n; i++ {
 			l[i] += tl[i] / 3
 			r[i] += tr[i] / 3
