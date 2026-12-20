@@ -66,6 +66,9 @@ func main() {
 	ayChipsFlag := flag.Int("ay-chips", 0, "AY chips in all, 1-3 (3: ZX Spectrum Next TurboSound selection, $FD = chip 2); 128k/pentagon")
 	psgFlag := flag.String("psg", "", "Write PREFIX_chipN.psg: the AY register writes of each chip (recording starts on its first write)")
 	wavFlag := flag.String("wav", "", "Write the AY output (both chips mixed with --turbosound) as a 44.1 kHz stereo WAV")
+	symbolsFlag := flag.String("symbols", "", "mza symbol file (mza -s) naming the markers of --assert-window")
+	var windowFlags stringSlice
+	flag.Var(&windowFlags, "assert-window", "NAME[@ANCHOR]=LO..HI: every execution of marker NAME must come LO..HI T after ANCHOR (int = the frame interrupt, the default; another marker; or NAME itself for the period within a frame). Repeatable; exit status 1 when one fails. Uncontended timing: use --model pentagon")
 	flag.Parse()
 	keys, keyErr := loadKeyScript(*keyScriptFlag)
 	if keyErr != nil {
@@ -290,6 +293,32 @@ func main() {
 		}
 	}
 
+	var windows *windowChecker
+	if len(windowFlags) > 0 {
+		if *symbolsFlag == "" {
+			log.Fatal("--assert-window needs --symbols FILE (mza -s) to find its markers")
+		}
+		if *trdFlag != "" || *rzxFlag != "" {
+			log.Fatal("--assert-window cannot combine with --trd or --rzx")
+		}
+		syms, err := loadSymbols(*symbolsFlag)
+		if err != nil {
+			log.Fatalf("--symbols: %v", err)
+		}
+		var specs []windowSpec
+		for _, w := range windowFlags {
+			spec, err := parseWindowSpec(w)
+			if err != nil {
+				log.Fatal(err)
+			}
+			specs = append(specs, spec)
+		}
+		if windows, err = newWindowChecker(specs, syms); err != nil {
+			log.Fatal(err)
+		}
+		windows.install(machine)
+	}
+
 	// Parse frame count
 	frames, _ := strconv.Atoi(*framesFlag)
 	if frames < 1 {
@@ -447,6 +476,12 @@ func main() {
 
 	if saved > 0 {
 		fmt.Fprintf(os.Stderr, "Saved %d frames\n", saved)
+	}
+	if windows != nil {
+		if err := windows.report(os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
 	}
 	fmt.Fprintf(os.Stderr, "Done.\n")
 }
