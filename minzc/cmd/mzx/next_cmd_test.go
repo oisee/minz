@@ -212,3 +212,66 @@ func TestRunNextWideScreenshot(t *testing.T) {
 		}
 	}
 }
+
+// Timex hi-res (port $FF = %110): the --wide screenshot shows the 512-pixel
+// bitmap at full width, in the port $FF colour (bits 5-3 = 0: black ink on
+// bright white paper, which also colours the border); without --wide the
+// left pixel of each pair.
+func TestRunNextTimexHiResScreenshot(t *testing.T) {
+	dir := t.TempDir()
+	prog := []byte{
+		0xF3,
+		0x3E, 0x06, 0xD3, 0xFF, // LD A,6; OUT ($FF),A: hi-res, ink 0
+		0x21, 0x00, 0x40, 0x11, 0x01, 0x40, 0x01, 0xFF, 0x17, // LD HL,$4000; LD DE,$4001; LD BC,$17FF
+		0x36, 0xAA, 0xED, 0xB0, // LD (HL),$AA; LDIR: first bitmap %10101010, second bitmap 0
+		0x18, 0xFE,
+	}
+	bin := filepath.Join(dir, "p.bin")
+	if err := os.WriteFile(bin, prog, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	black, white := [3]uint32{0, 0, 0}, [3]uint32{0xFFFF, 0xFFFF, 0xFFFF}
+	for _, wide := range []bool{false, true} {
+		shot := filepath.Join(dir, "shot.png")
+		args := []string{"--model", "next", "--run", bin + "@$8000", "--frames", "2", "--screenshot", shot}
+		if wide {
+			args = append(args, "--wide")
+		}
+		runNext(args)
+		f, err := os.Open(shot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(f)
+		_ = f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rgb := func(x, y int) [3]uint32 {
+			r, g, b, _ := img.At(x, y).RGBA()
+			return [3]uint32{r, g, b}
+		}
+		if got := rgb(0, 0); got != white {
+			t.Errorf("wide %v: border %v, want bright white", wide, got)
+		}
+		// screen pixel 0 of row 0: window x 32 (wide 64), y 32
+		x0, want1 := 32, black // 320: pixels 0 and 1 are half-pixels 0 and 2, both ink
+		if wide {
+			x0, want1 = 64, white // wide: half-pixel 1 is paper
+		}
+		if got := rgb(x0, 32); got != black {
+			t.Errorf("wide %v: first pixel %v, want ink", wide, got)
+		}
+		if got := rgb(x0+1, 32); got != want1 {
+			t.Errorf("wide %v: second pixel %v, want %v", wide, got, want1)
+		}
+		// the second bitmap (half-pixels 8-15 of each column) is paper
+		x8 := 32 + 4
+		if wide {
+			x8 = 64 + 8
+		}
+		if got := rgb(x8, 32); got != white {
+			t.Errorf("wide %v: second bitmap pixel %v, want paper", wide, got)
+		}
+	}
+}

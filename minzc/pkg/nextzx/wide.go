@@ -2,7 +2,8 @@ package nextzx
 
 // Wide output: the window at 640x256, a half-pixel per column, for the
 // sources that are 640 pixels wide (the tilemap in 80x32 mode, NextReg $6B
-// bit 6, and Layer 2 in 640x256x4, $70 bits 5-4 = 2). The 320x256
+// bit 6, Layer 2 in 640x256x4, $70 bits 5-4 = 2, and the ULA in Timex
+// hi-res, port $FF bit 2: video.go timexFetch). The 320x256
 // framebuffer (Framebuffer) is not affected: it keeps the left half-pixel of
 // those sources, as before.
 //
@@ -36,6 +37,7 @@ type wideState struct {
 	fb       []byte // RGBA WideW x ScreenH
 	rowL2R   [ScreenW]pix
 	rowTileR [ScreenW]pix
+	rowULAR  [ScreenW]ulaPix
 	this     bool // a 640-wide row in the frame being rendered
 	active   bool // ... in the last rendered frame
 }
@@ -93,13 +95,14 @@ func doubleRows(dst, src []byte, y0, y1 int) {
 // wideRow completes window row y of the wide output after renderRow has
 // drawn it into the 320 buffer. l2Wide and tmWide tell whether Layer 2 and
 // the tilemap were 640 wide on the row (their right half-pixels are then in
-// rowL2R and rowTileR).
-func (m *Machine) wideRow(y int, l2Wide, tmWide bool, st *mixState) {
+// rowL2R and rowTileR); ulaWide whether the ULA was in hi-res (its right
+// half-pixels are computed here, into rowULAR).
+func (m *Machine) wideRow(y int, l2Wide, tmWide, ulaWide bool, st *mixState) {
 	w := m.wide
 	if y == 0 {
 		w.this = false
 	}
-	if !l2Wide && !tmWide {
+	if !l2Wide && !tmWide && !ulaWide {
 		doubleRows(w.fb, m.fb, y, y+1)
 	} else {
 		w.this = true
@@ -111,12 +114,19 @@ func (m *Machine) wideRow(y int, l2Wide, tmWide bool, st *mixState) {
 		if tmWide {
 			tm = w.rowTileR[:]
 		}
+		ula := m.rowULA[:]
+		if ulaWide {
+			ula = w.rowULAR[:]
+			for x := range ula {
+				ula[x] = m.ulaPixelHalf(x, y, 1)
+			}
+		}
 		s := m.fb[y*ScreenW*4 : (y+1)*ScreenW*4]
 		d := w.fb[y*WideW*4 : (y+1)*WideW*4]
 		for x := 0; x < ScreenW; x++ {
 			binary.LittleEndian.PutUint32(d[8*x:], binary.LittleEndian.Uint32(s[4*x:]))
 		}
-		m.mixRow(st, y, m.rowULA[:], false, tm, sp, l2, d[4:], 8)
+		m.mixRow(st, y, ula, false, tm, sp, l2, d[4:], 8)
 	}
 	if y == ScreenH-1 {
 		w.active = w.this
