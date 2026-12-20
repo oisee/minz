@@ -57,6 +57,8 @@ MZX is the MinZ toolchain's ZX Spectrum emulator. It's a T-state accurate emulat
 | **48K** | `--model 48k` | 69888 T/frame, 48 border top | 48KB RAM + 16KB ROM | Standard Spectrum |
 | **128K** | `--model 128k` | 70908 T/frame, 63 border top | 128KB RAM + 32KB ROM | AY, paging, 2 ROMs |
 | **Pentagon** | `--model pentagon` | 71680 T/frame, 64 border top | 128KB RAM + 32KB ROM | Russian clone timing |
+| **Scorpion ZS 256** | `--model scorpion` | 69888 T/frame (312 x 224 T), INT 36 T, no contention | 256KB RAM, ports `$7FFD` + `$1FFD` | Scorpion frame timing (Fuse/libspectrum `timings.c`; ZXMAK2 agrees on the frame, uses a 32 T INT) |
+| Scorpion memory only | `--model scorpion-memory` | 71680 T/frame (Pentagon timing) | 256KB RAM, ports `$7FFD` + `$1FFD` | Kept for compatibility |
 
 ---
 
@@ -140,7 +142,7 @@ Shifted punctuation (e.g. Shift+8 = `*`) automatically maps to the correct Spect
 ### Machine Setup
 | Flag | Description |
 |------|-------------|
-| `--model` | Machine model: `48k`, `128k`, `pentagon` |
+| `--model` | Machine model: `48k`, `128k`, `pentagon`, `scorpion`, `scorpion-memory` (headless also `pentagon256`/`512`/`1024`) |
 | `--rom` | Custom ROM file |
 | `--rom1` | Second ROM (128K models) |
 | `--scale` | Display scale: 1-4 (default 2) |
