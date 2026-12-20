@@ -243,7 +243,7 @@ func TestRunNextTimexHiResScreenshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		img, err := png.Decode(f)
-		f.Close()
+		_ = f.Close()
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -101,7 +101,7 @@ func (m *Machine) WriteUnmodelled(w io.Writer) {
 			m.Regs[0x6A]&0x20 != 0, m.Regs[0x6A], m.Regs[0x32], m.Regs[0x33])
 	}
 	if u.timex > 0 {
-		fmt.Fprintf(w, "timex: %d port $FF / NextReg $69 writes selecting a screen mode, now mode %d (port $FF %02X, shadow screen %v)\n", u.timex, m.portFF&7, m.portFF, m.p7ffd&8 != 0)
+		_, _ = fmt.Fprintf(w, "timex: %d port $FF / NextReg $69 writes selecting a screen mode, now mode %d (port $FF %02X, shadow screen %v)\n", u.timex, m.portFF&7, m.portFF, m.p7ffd&8 != 0)
 	}
 	if s := &m.ctc; s.ch[0].state+s.ch[1].state+s.ch[2].state+s.ch[3].state != 0 {
 		fmt.Fprintf(w, "ctc: ZC/TO counts %d %d %d %d, control words %02X %02X %02X %02X, interrupt enables $C5 %02X\n",
