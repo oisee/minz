@@ -40,7 +40,8 @@
 //   - layer order ($15: the six orders and the two blend modes with the $68
 //     blend source), stencil mode, global transparency $14, fallback colour
 //     $4A, all eight palettes ($40-$44);
-//   - TurboSound Next (three AY chips through port $FFFD) and the beeper
+//   - TurboSound Next (three AY chips through port $FFFD, enabled by
+//     NextReg $08 bit 1; when disabled only the selected AY is heard) and the beeper
 //     (port $FE bits 4 EAR and 3 MIC on write, mixed at the T-state of each
 //     change; sound.go);
 //   - the Spectrum key matrix on port $FE reads (SetKey; bits 5-7 read 1)
@@ -219,6 +220,12 @@ func New() *Machine {
 		m.div.rom[i] = 0xFF
 	}
 	m.resetRegs()
+	// TurboSound enable: the core's hard reset value is 0 (nextreg.txt $08
+	// bit 1), but the firmware sets it from config.ini "turbosound" (default
+	// 1, boot.go fwDefaults) before any program runs. Programs started here
+	// without a card boot (--run, --nex, --dot, --snx) see it as the
+	// firmware's default leaves it; BootFromCard applies the card's setting.
+	m.Regs[0x08] |= 0x02
 	m.clip = [4][4]byte{{0, 255, 0, 191}, {0, 255, 0, 191}, {0, 255, 0, 191}, {0, 159, 0, 255}}
 	for p := 0; p < 8; p++ {
 		for i := 0; i < 256; i++ {
@@ -903,9 +910,18 @@ func (m *Machine) out(a uint16, v byte) {
 	case a&0xF003 == 0xD001 && a&0xF7 != 0xF1:
 		m.outDFFD(v)
 	case a&0xC002 == 0xC000: // $FFFD (ports.txt; AY clock 1.75 MHz per zxnext_top_issue5.vhd)
-		// Not modelled: the $08 bit 1 TurboSound enable and the L/R enable bits.
+		// Not modelled: the L/R enable bits.
 		if v&0x9C == 0x9C {
-			// TurboSound Next: %1LR111cc selects AY (cc: 11 = AY1, 10 = AY2, 01 = AY3)
+			// TurboSound Next: %1LR111cc selects AY (cc: 11 = AY1, 10 = AY2,
+			// 01 = AY3), only while NextReg $08 bit 1 enables TurboSound
+			// (turbosound.vhd: the select needs turbosound_en_i = 1). When it
+			// is clear the write changes nothing, the selected AY stays as
+			// it is ("frozen", nextreg.txt $08) and it is the only one heard
+			// (sound.go). A select byte is never a register number (the core
+			// latches one only with bits 7-5 = 000).
+			if m.Regs[0x08]&0x02 == 0 {
+				return
+			}
 			switch v & 3 {
 			case 3:
 				m.ayCur = 0

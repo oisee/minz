@@ -294,7 +294,10 @@ which also colours the border; the 320x256 framebuffer shows the left pixel of e
 640x256 output both), all off while the shadow screen is shown; and LoRes (NextReg `$15` bit 7) replaces it
 inside the ULA clip window: 128x96 at 8 bits from bank 5 (`$4000`/`$6000` halves) or Radastan
 at 4 bits (`$6A` bit 5, display file from Timex port `$FF` bit 0 XOR `$6A` bit 4), palette
-offset `$6A` bits 3-0, scroll `$32`/`$33`, after the core's `lores.vhd`; sound is TurboSound (3 AY) plus the beeper
+offset `$6A` bits 3-0, scroll `$32`/`$33`, after the core's `lores.vhd`; sound is TurboSound (3 AY; NextReg `$08` bit 1
+enables the chip select on `$FFFD`: when clear, selects are ignored and only the selected AY,
+AY 1 after reset, is heard; it starts set, as the firmware's default `turbosound=1` leaves
+it, and a card boot takes it from `config.ini`) plus the beeper
 (port `$FE` bits 4 EAR and 3 MIC on write, placed at the T-state of each change, levels from
 the core's `audio_mixer.vhd`). Interrupts: the frame and line interrupts as pulses, or in
 hardware IM2 mode (NextReg `$C0` bit 0) as held, vectored requests on the core's device
