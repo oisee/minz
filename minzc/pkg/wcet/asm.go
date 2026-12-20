@@ -58,7 +58,7 @@ func BuildAsm(r *z80asm.Result, nextExt bool) (*Program, []string, error) {
 		if IsData(mnemonic) {
 			continue
 		}
-		p.addNode(line.Address, line.Bytes, text, mnemonic, nil)
+		p.addNode(line.Address, line.Bytes, text, mnemonic, nil, line.LineNumber)
 	}
 	labelsAt := map[int][]string{}
 	for name, pc := range r.Symbols {

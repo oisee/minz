@@ -168,6 +168,11 @@ type AsmExtra struct {
 	Clobbers ClassSet // classes clobbered but not listed in Outs
 	// Lexical instruction effects, not a CFG/SP/INT/SMC preservation certificate.
 	Effects []z80effects.Effect
+	// DeclaredWrites are registers the block may write although its text
+	// does not: set only for the block of the delay(N) builtin, which becomes
+	// fillers after codegen (docs/Exact_Time.md). The proven write set of the
+	// function and the allocator's clobbers include them. Zero for user asm.
+	DeclaredWrites z80effects.Registers
 }
 
 // WritesFlags reports whether the template may leave the CPU flags holding

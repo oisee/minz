@@ -30,3 +30,28 @@ func HasBudgets(m *Module) bool {
 	}
 	return false
 }
+
+// Exact is a function's @exact or @exact(N) attribute (docs/Exact_Time.md).
+// The pipeline balances the function on the final Z80 image so that every
+// call takes the same number of T-states (Target when non-zero), or fails.
+type Exact struct {
+	Target int64 // 0: any constant
+	File   string
+	Line   int
+}
+
+// Pos is the attribute's "file:line" position.
+func (e *Exact) Pos() string { return fmt.Sprintf("%s:%d", e.File, e.Line) }
+
+// HasExact reports whether any function of m carries @exact.
+func HasExact(m *Module) bool {
+	if m == nil {
+		return false
+	}
+	for _, f := range m.Funcs {
+		if f != nil && f.Exact != nil {
+			return true
+		}
+	}
+	return false
+}

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+
+	"github.com/minz/minzc/pkg/z80effects"
 )
 
 // LoopBound is a proved trip count for the loop whose emitted header is at a
@@ -21,6 +23,11 @@ type LoopBound struct {
 type Facts struct {
 	// Loops maps an emitted loop header address to its proved bound.
 	Loops map[int]LoopBound
+	// FlagPrune drops the arm of a conditional jump, return or call whose
+	// flag holds a value, proved on every path to it, that contradicts the
+	// arm (flags.go). The exact-time fillers (RET cc and JR cc never taken)
+	// rely on it; without it both arms of such a filler are costed.
+	FlagPrune bool
 	// Guards maps the header of a rotated loop (the body S whose test was
 	// repeated at the latch) to the address of the original header test H,
 	// which then only guards entry. With a proved positive trip count, H
@@ -68,6 +75,9 @@ type FuncCost struct {
 	Budget *int64 `json:"budget,omitempty"`
 	// Slices describes a @slices function: present only for those.
 	Slices *SliceCost `json:"slices,omitempty"`
+	// Exact is the cost of an @exact function, equal to Min and Max
+	// (docs/Exact_Time.md); absent for other functions.
+	Exact *int64 `json:"exact,omitempty"`
 }
 
 // SliceCost is the iteration count the compiler chose for a @slices
@@ -209,6 +219,10 @@ type analyzer struct {
 	// depth is, per function that passed the stack check, the stack depth
 	// in bytes before each instruction, relative to the entry.
 	depth map[*Func]map[int]int
+	// known caches the flag values proved at each instruction (flags.go).
+	known map[*Func]map[int]flagState
+	// live caches liveness (live.go), per function.
+	live map[*Func]map[int]z80effects.Registers
 }
 
 // patchedRange reports whether an absolute store writes into [addr, addr+n).
@@ -224,7 +238,43 @@ func (a *analyzer) patchedRange(addr, n int) bool {
 // Analyze bounds every function of the program. target names the backend
 // for the report ("z80" or "z80n").
 func Analyze(p *Program, facts Facts, target string) *Report {
-	a := &analyzer{p: p, facts: facts, done: map[*Func]*summary{}, inSCC: map[*Func]map[*Func]bool{}, patched: map[*Func][]string{}, stores: map[int]bool{}, depth: map[*Func]map[int]int{}}
+	a := newAnalyzer(p, facts)
+	a.run()
+	r := &Report{Version: 1, Target: target, Model: "cpu-uncontended", Functions: []FuncCost{}, Mode: p.Mode, Assumptions: assumptions(p)}
+	for _, f := range p.Funcs {
+		s := a.done[f]
+		fc := FuncCost{Name: f.Name, Min: s.c.min, Reasons: s.reasons, Callees: s.callees, Loops: s.loops, Status: "unbounded", Address: f.Entry, Size: s.size}
+		if fc.Reasons == nil {
+			fc.Reasons = []string{}
+		}
+		if fc.Callees == nil {
+			fc.Callees = []string{}
+		}
+		if fc.Loops == nil {
+			fc.Loops = []LoopCost{}
+		}
+		if len(s.reasons) == 0 && s.c.max != inf {
+			m := s.c.max
+			fc.Max = &m
+			fc.Status = "bounded"
+			steps, callees := s.c.path.steps()
+			self := m - callees
+			fc.SelfMax = &self
+			if len(steps) > 0 {
+				fc.WorstPath = steps
+			}
+		}
+		r.Functions = append(r.Functions, fc)
+	}
+	return r
+}
+
+func newAnalyzer(p *Program, facts Facts) *analyzer {
+	return &analyzer{p: p, facts: facts, done: map[*Func]*summary{}, inSCC: map[*Func]map[*Func]bool{}, patched: map[*Func][]string{}, stores: map[int]bool{}, depth: map[*Func]map[int]int{}}
+}
+
+// run bounds every function, callees first.
+func (a *analyzer) run() {
 	a.findPatches()
 	for _, scc := range a.sccs() {
 		set := map[*Func]bool{}
@@ -258,33 +308,6 @@ func Analyze(p *Program, facts Facts, target string) *Report {
 			}
 		}
 	}
-	r := &Report{Version: 1, Target: target, Model: "cpu-uncontended", Functions: []FuncCost{}, Mode: p.Mode, Assumptions: assumptions(p)}
-	for _, f := range p.Funcs {
-		s := a.done[f]
-		fc := FuncCost{Name: f.Name, Min: s.c.min, Reasons: s.reasons, Callees: s.callees, Loops: s.loops, Status: "unbounded", Address: f.Entry, Size: s.size}
-		if fc.Reasons == nil {
-			fc.Reasons = []string{}
-		}
-		if fc.Callees == nil {
-			fc.Callees = []string{}
-		}
-		if fc.Loops == nil {
-			fc.Loops = []LoopCost{}
-		}
-		if len(s.reasons) == 0 && s.c.max != inf {
-			m := s.c.max
-			fc.Max = &m
-			fc.Status = "bounded"
-			steps, callees := s.c.path.steps()
-			self := m - callees
-			fc.SelfMax = &self
-			if len(steps) > 0 {
-				fc.WorstPath = steps
-			}
-		}
-		r.Functions = append(r.Functions, fc)
-	}
-	return r
 }
 
 // findPatches finds absolute stores into opcode bytes or into any byte of a
@@ -324,8 +347,19 @@ func (a *analyzer) findPatches() {
 	}
 }
 
-// raw returns the transfers of node n without callee costs.
+// raw returns the transfers of node n without callee costs. With
+// Facts.FlagPrune, the arm of a conditional instruction whose flag has a
+// known value that contradicts it is dropped (flags.go).
 func (a *analyzer) raw(f *Func, n *Node) []edge {
+	es := a.rawAll(f, n)
+	if a.facts.FlagPrune {
+		es = a.pruneByFlags(f, n, es)
+	}
+	return es
+}
+
+// rawAll returns every transfer of node n, without callee costs.
+func (a *analyzer) rawAll(f *Func, n *Node) []edge {
 	in := n.Instr
 	at := a.p.label(n.PC)
 	dest := func(to int, c cost) edge {
@@ -554,33 +588,7 @@ func (a *analyzer) function(f *Func) (s *summary) {
 			a.depth[f] = depth
 		}
 	}
-	// Edges with callee costs folded in; pruning marks are applied later.
-	edges := map[int][]edge{}
-	callees := map[string]bool{}
-	for _, pc := range nodes {
-		for _, e := range a.raw(f, a.p.Nodes[pc]) {
-			if e.reason != "" {
-				s.reasons = addReason(s.reasons, e.reason)
-			}
-			if e.callee >= 0 {
-				c, name, reason := a.callee(f, e.callee)
-				callees[name] = true
-				if reason != "" {
-					s.reasons = addReason(s.reasons, reason)
-				}
-				if a.brokenCallee(e.callee) {
-					s.broken = true
-				}
-				c.path = callTrail(name, e.to == exitPC, c.max)
-				e.c = e.c.add(c)
-			}
-			edges[pc] = append(edges[pc], e)
-		}
-	}
-	for name := range callees {
-		s.callees = append(s.callees, name)
-	}
-	sort.Strings(s.callees)
+	edges := a.foldEdges(f, nodes, s)
 
 	g := newGraph(f.Entry, nodes, edges)
 	if !g.reducible() {
@@ -611,6 +619,38 @@ func (a *analyzer) function(f *Func) (s *summary) {
 		s.loops = append(s.loops, l.report)
 	}
 	return s
+}
+
+// foldEdges returns the edges of f's nodes with callee costs folded in;
+// pruning marks are applied later. Reasons and callees go to s.
+func (a *analyzer) foldEdges(f *Func, nodes []int, s *summary) map[int][]edge {
+	edges := map[int][]edge{}
+	callees := map[string]bool{}
+	for _, pc := range nodes {
+		for _, e := range a.raw(f, a.p.Nodes[pc]) {
+			if e.reason != "" {
+				s.reasons = addReason(s.reasons, e.reason)
+			}
+			if e.callee >= 0 {
+				c, name, reason := a.callee(f, e.callee)
+				callees[name] = true
+				if reason != "" {
+					s.reasons = addReason(s.reasons, reason)
+				}
+				if a.brokenCallee(e.callee) {
+					s.broken = true
+				}
+				c.path = callTrail(name, e.to == exitPC, c.max)
+				e.c = e.c.add(c)
+			}
+			edges[pc] = append(edges[pc], e)
+		}
+	}
+	for name := range callees {
+		s.callees = append(s.callees, name)
+	}
+	sort.Strings(s.callees)
+	return edges
 }
 
 // brokenCallee reports whether the function entered at addr breaks stack
@@ -725,10 +765,7 @@ func reaches(edges map[int][]edge, from, to, avoid int) bool {
 func (a *analyzer) summarize(f *Func, g *graph, l *loop, byHead map[int]*loop, s *summary) {
 	b, proved := a.facts.Loops[l.head]
 	counter, counted := a.counterLoop(f, g, l)
-	var overshoot func(pc int, e edge) bool
-	if proved && !counted && !b.Counted && b.Trips >= 0 {
-		overshoot = func(pc int, e edge) bool { return a.overshoot(g, l, pc, e) }
-	}
+	overshoot := a.loopSkip(f, g, l, counted)
 	paths := g.walk(l.head, l.head, l.members, byHead, overshoot)
 	iter, repeats := paths[backPC]
 	delete(paths, backPC)
@@ -828,6 +865,16 @@ func (a *analyzer) summarize(f *Func, g *graph, l *loop, byHead map[int]*loop, s
 		}
 		l.report.Trips = &[2]int64{lo, hi}
 	}
+}
+
+// loopSkip returns the proved-infeasible edges of loop l's region (see
+// overshoot), or nil.
+func (a *analyzer) loopSkip(f *Func, g *graph, l *loop, counted bool) func(pc int, e edge) bool {
+	b, proved := a.facts.Loops[l.head]
+	if proved && !counted && !b.Counted && b.Trips >= 0 {
+		return func(pc int, e edge) bool { return a.overshoot(g, l, pc, e) }
+	}
+	return nil
 }
 
 // overshoot recognizes the impossible second exit of a proved non-wrapping

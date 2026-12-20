@@ -1,0 +1,42 @@
+// Border stripes with cycle-exact scanlines (docs/Exact_Time.md)
+//
+// One OUT (254),A per scanline. A new colour is fetched from a table every
+// 8 lines, so the loop body has two paths of different length. Under
+// @exact the compiler pads the shorter path; @exact(224) on the loop makes
+// every iteration exactly one scanline (224 T on a Pentagon / 48K).
+//
+// Build and check (uncontended timing: use the Pentagon model):
+//   mz exact_border_stripes.nanz -o stripes.sna
+//   mz exact_border_stripes.nanz -o stripes.a80 --emit-costs stripes.json
+//   mza stripes.a80 -o stripes.bin -s stripes.sym
+//   mzx --model pentagon --snapshot stripes.sna --frames 5 \
+//       --symbols stripes.sym --assert-window stripe_out@stripe_out=224..224
+// stripes.json shows the loop's "iter": [224, 224]; the header of
+// stripes() in stripes.a80 says "; exact: ... T per call".
+
+global colours: [u8; 24] = [1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0]
+
+// Straight-line, so its cost is exact: an @exact caller may call it.
+fun border(@z80_a c: u8) {
+  @mark("stripe_out")
+  asm z80 (in c) { OUT (0xFE), A }
+}
+
+@exact
+fun stripes() {
+  var c: u8 = 0
+  @exact(224) for i in 0..192 {
+    if (i & 7) == 0 {
+      c = colours[i >> 3]
+    }
+    border(c)
+  }
+}
+
+fun main() {
+  loop {
+    // The ROM's frame interrupt needs IY; wait for it, then run with DI.
+    asm z80 { LD IY, 0x5C3A / IM 1 / EI / HALT / DI }
+    stripes()
+  }
+}

@@ -1,0 +1,33 @@
+// A port write at a fixed time after a sync point (docs/Exact_Time.md)
+//
+// step() takes one of two paths depending on data. Because it is @exact,
+// its OUT always happens the same number of T-states after the "sync"
+// marker, every frame. mzx checks it; drop @exact and the check fails.
+//
+//   mz exact_mark_window.nanz -o window.sna
+//   mz exact_mark_window.nanz -o window.a80 && mza window.a80 -o window.bin -s window.sym
+//   mzx --model pentagon --snapshot window.sna --frames 8 --symbols window.sym \
+//       --assert-window write@sync=0..200
+// The report prints the measured range and the slack to both edges.
+
+global pattern: [u8; 4] = [0, 3, 0, 5]
+global step_no: u8 = 0
+global total: u8 = 0
+
+@exact
+fun step(v: u8) {
+  if v != 0 {
+    total = total + v
+  }
+  @mark("write")
+  asm z80 { LD A, 2 / OUT (0xFE), A }
+}
+
+fun main() {
+  loop {
+    asm z80 { LD IY, 0x5C3A / IM 1 / EI / HALT / DI }
+    @mark("sync")
+    step(pattern[step_no & 3])
+    step_no = step_no + 1
+  }
+}

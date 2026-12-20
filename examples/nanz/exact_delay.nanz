@@ -1,0 +1,25 @@
+// delay(N): wait exactly N T-states (docs/Exact_Time.md)
+//
+// delay(N) becomes the shortest filler of exactly N T that changes no live
+// register or flag: NOP, JP $+3, LD r,0, INC rr, RET cc / JR cc that never
+// branch, and a DJNZ loop for long waits. It may use F, B and C.
+//
+// The markers measure it in the emulator:
+//   mz exact_delay.nanz -o delay.sna
+//   mz exact_delay.nanz -o delay.a80 && mza delay.a80 -o delay.bin -s delay.sym
+//   mzx --model pentagon --snapshot delay.sna --frames 2 --symbols delay.sym \
+//       --assert-window after@before=1000..1000 --assert-window after_odd@after=37..37
+
+global count: u16 = 0
+
+fun main() {
+  asm z80 { DI }
+  loop {
+    @mark("before")
+    delay(1000)
+    @mark("after")
+    delay(37)
+    @mark("after_odd")
+    count = count + 1
+  }
+}

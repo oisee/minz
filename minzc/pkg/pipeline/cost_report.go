@@ -34,6 +34,19 @@ func CostReport(s Steps) (*wcet.Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cost report: %w", err)
 	}
+	facts := imageCostFacts(s, prog)
+	target := "z80"
+	if s.z80n {
+		target = "z80n"
+	}
+	report := wcet.Analyze(prog, facts, target)
+	attachBudgets(report, s)
+	attachExact(report, s)
+	return report, nil
+}
+
+// imageCostFacts returns the loop proofs of s mapped onto the decoded image.
+func imageCostFacts(s Steps, prog *wcet.Program) wcet.Facts {
 	// The scorer's label mapping reads only symbols and instruction owners.
 	// Take them from the decoded program: assembleVariant refuses some
 	// listings (data with a colon in a string) that the report handles.
@@ -52,13 +65,8 @@ func CostReport(s Steps) (*wcet.Report, error) {
 			im.costFacts(f, facts)
 		}
 	}
-	target := "z80"
-	if s.z80n {
-		target = "z80n"
-	}
-	report := wcet.Analyze(prog, facts, target)
-	attachBudgets(report, s)
-	return report, nil
+	facts.FlagPrune = s.timing
+	return facts
 }
 
 // costFacts adds f's proved loop bounds. An address with two different
