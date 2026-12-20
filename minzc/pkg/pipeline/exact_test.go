@@ -417,3 +417,42 @@ func TestExactExamplesCompile(t *testing.T) {
 		}
 	}
 }
+
+// TestUserAsmClobberListUnchanged: only the delay(N) builtin's block counts
+// its declared registers as written. A user asm block whose explicit clobber
+// list names more than its text writes compiles exactly as with the list of
+// what it writes, as before exact time existed.
+func TestUserAsmClobberListUnchanged(t *testing.T) {
+	src := `global g: u8 = 0
+fun leaf(a: u8, b: u8, c: u8) -> u8 {
+  var x: u8 = a + b
+  var y: u8 = b ^ c
+  asm z80 CLOB { LD (g), A }
+  return x + y + c
+}
+fun main() { var r: u8 = leaf(1, 2, 3)
+  g = r }
+`
+	compile := func(clob string) Steps {
+		t.Helper()
+		s, err := exactCompile(t, strings.Replace(src, "CLOB", clob, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range s.MIR2Module.Funcs {
+			for _, b := range f.Blocks {
+				for _, x := range b.Insts {
+					if x.Asm != nil && x.Asm.DeclaredWrites != 0 {
+						t.Fatalf("%s: user asm got DeclaredWrites %v", clob, x.Asm.DeclaredWrites)
+					}
+				}
+			}
+		}
+		return s
+	}
+	narrow := compile("")
+	wide := compile("(clob A, B, C, D, E, F)")
+	if narrow.Assembly != wide.Assembly {
+		t.Fatalf("an over-declared user clob list changed the output\n--- auto\n%s\n--- (clob A, B, C, D, E, F)\n%s", narrow.Assembly, wide.Assembly)
+	}
+}

@@ -105,6 +105,7 @@ func (p *parser) parseDelay() (hir.Stmt, error) {
 		Target:      "z80",
 		Code:        fmt.Sprintf("; @delay %d %s", n, p.markerPos(kw.line)),
 		ClobberRegs: []string{"F", "B", "C"},
+		Delay:       true,
 	}, nil
 }
 

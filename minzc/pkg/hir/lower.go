@@ -1695,7 +1695,7 @@ func (l *lowerer) lowerStmt(s Stmt) bool {
 		}
 		l.bld.Asm(code, ins, outs, clobbers, retTy, retCls)
 		l.bld.Cur.Insts[len(l.bld.Cur.Insts)-1].Asm.Effects = z80effects.Block(code)
-		if !st.ClobberAll && !st.ClobberAuto {
+		if st.Delay {
 			var declared z80effects.Registers
 			for _, reg := range st.ClobberRegs {
 				declared |= z80effects.Register(reg)
@@ -4861,7 +4861,7 @@ func renameStmt(s Stmt, from, to string, lineage ...map[Stmt]LoopLineage) (renam
 		return &AsmStmt{
 			Target: st.Target, Code: st.Code, ClobberAll: st.ClobberAll,
 			Ins: renameOp(st.Ins), Outs: renameOp(st.Outs),
-			RetReg: st.RetReg, ClobberRegs: st.ClobberRegs, ClobberAuto: st.ClobberAuto,
+			RetReg: st.RetReg, ClobberRegs: st.ClobberRegs, ClobberAuto: st.ClobberAuto, Delay: st.Delay,
 		}
 	case *IfStmt:
 		var els *Block

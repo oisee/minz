@@ -406,6 +406,11 @@ type AsmStmt struct {
 	RetReg      string       // physical register name from (ret REG), e.g. "A", "HL"
 	ClobberRegs []string     // explicit clobber list from (clob A, F); nil = auto
 	ClobberAuto bool         // true when clobbers should be auto-computed from asm text
+	// Delay marks the block the delay(N) builtin generates (docs/Exact_Time.md):
+	// its text is a marker that becomes fillers after codegen, so its explicit
+	// clobber list counts as written (mir2.AsmExtra.DeclaredWrites). User asm
+	// blocks never set it.
+	Delay bool `json:",omitempty"`
 }
 
 func (*AsmStmt) hirStmt() {}

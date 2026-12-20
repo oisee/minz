@@ -46,7 +46,7 @@ func (a *AsmExtra) EffectiveClobbers() ClassSet {
 		return 0
 	}
 	if facts := AnalyzeAsm(a.Template); facts.Analysable() && !facts.Returns {
-		// The text's writes, and what an explicit list declares beyond them.
+		// The text's writes, plus the delay(N) builtin's declared registers.
 		return Z80WrittenClasses(facts.Writes | a.DeclaredWrites)
 	}
 	return a.Clobbers

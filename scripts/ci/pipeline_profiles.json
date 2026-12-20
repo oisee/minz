@@ -50,6 +50,7 @@
     "TestExactExamplesCompile",
     "TestDelayExactCosts",
     "TestDelayKeepsLiveValues",
+    "TestUserAsmClobberListUnchanged",
     "TestByteAbsDiffCFGNativeCAndNanz",
     "TestByteCompareWithWordOperandNative",
     "TestByteCopyOrderedLDIRNative",
