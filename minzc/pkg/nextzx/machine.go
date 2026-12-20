@@ -3,7 +3,8 @@
 //
 // Modelled:
 //   - the Z80N CPU (pkg/z80n), 1792 KB of RAM in 8 KB pages behind MMU0-7,
-//     the CPU speed register with the 28 MHz wait state on memory reads;
+//     the CPU speed register (no CPU wait state at 28 MHz by default, as
+//     measured; CPUReadWait28 restores one wait per read cycle);
 //   - video timing selectable per mode (timing.go: vga50 default with the
 //     128K geometry, vga50-48k, pentagon, vga60, vga60-48k, and the core 2.x
 //     hdmi50), the frame interrupt and the line interrupt as 32/36-cycle
@@ -202,6 +203,18 @@ type Machine struct {
 	i2c      [2]byte   // I2C SCL, SDA output latches (ports $103B, $113B)
 	sys      *sysBoot  // the ROMs of a system boot (boot.go), nil otherwise
 	uart     uartState // the two UARTs (uart.go)
+
+	// CPUReadWait28 charges one wait state on every CPU memory read cycle
+	// (opcode fetch, operand and data read) at 28 MHz, the behaviour of
+	// earlier versions of this model. Off by default: zxnext.vhd raises a
+	// one-clock wait pulse (sram_wait_n) on such reads, but on a real
+	// machine (issue 3 board, core 3.3.3) a 35 T busy loop runs 16196
+	// passes per 567264 T frame at 28 MHz, 2.001 times the 14 MHz count
+	// and within 0.1 % of 35 T per pass, so T80 does not stretch these
+	// cycles measurably; with the wait the model ran 13181 passes (43 T
+	// per pass). The zxnDMA read wait (dma.go) is a different consumer of
+	// the same pulse, sampled only in its READ_4 state, and is unchanged.
+	CPUReadWait28 bool
 }
 
 // New returns a Next after reset: MMU 255,255,10,11,4,5,0,1, 3.5 MHz, Layer 2
@@ -668,10 +681,10 @@ func (m *Machine) stepCPU() {
 			defer m.divRetn() // RETN (any ED x5 but RETI): divmmc_retn_seen
 		}
 		if t, ok := z80n.Exec(c, busAdapter{m}); ok {
-			// 28 MHz: one wait state on every memory read cycle (zxnext.vhd,
-			// "wait states on memory read cycles at 28MHz"): the opcode and
-			// operand fetches and the data read of the copy/OUTINB group.
-			if m.Regs[0x07]&3 == 3 {
+			// CPUReadWait28 at 28 MHz: one wait state on every memory read
+			// cycle (the opcode and operand fetches and the data read of the
+			// copy/OUTINB group).
+			if m.cpuReadWait() == 1 {
 				t += size + z80nDataReads(op)
 			}
 			c.Tstates += t
@@ -711,8 +724,12 @@ func (b busAdapter) NextReg(r, v byte)      { b.m.nextRegFrom(nrSrcInstr, r, v, 
 
 type mem struct{ m *Machine }
 
-func (x *mem) wait() int {
-	if x.m.Regs[0x07]&3 == 3 {
+func (x *mem) wait() int { return x.m.cpuReadWait() }
+
+// cpuReadWait is the wait state charged on a CPU memory read cycle: 1 at
+// 28 MHz with CPUReadWait28 set, else 0 (see CPUReadWait28).
+func (m *Machine) cpuReadWait() int {
+	if m.CPUReadWait28 && m.Regs[0x07]&3 == 3 {
 		return 1
 	}
 	return 0
