@@ -428,6 +428,33 @@ func (m *Machine) dmaBusy() bool {
 	return d.active && (d.holds || m.CPU.Tstates >= d.reqT && !m.dmaDelay())
 }
 
+// DMABusy reports whether the DMA owns the bus at this instruction boundary:
+// the next step moves a DMA byte and executes no instruction (a
+// per-instruction hook can skip such steps).
+func (m *Machine) DMABusy() bool { return m.dmaBusy() }
+
+// dmaDuring charges dt clocks of firmware time (an esxDOS transfer trap,
+// esxdos.go) and lets an active DMA run inside them as on the machine,
+// where the DMA keeps taking the bus while the firmware's code reads the
+// card: every byte that falls due inside the call is transferred at its
+// clock, and the clocks the DMA holds the bus move the end of the call on by
+// as much. With the DMA idle it is exactly Tstates += dt.
+func (m *Machine) dmaDuring(dt int) {
+	d, c := &m.dma, m.CPU
+	end := c.Tstates + dt
+	for d.active && (d.holds || d.reqT < end) {
+		if !d.holds && d.reqT > c.Tstates {
+			c.Tstates = d.reqT
+		}
+		t0 := c.Tstates
+		if !m.dmaStep() { // e.g. waiting for an interrupt ($CC-$CE)
+			break
+		}
+		end += c.Tstates - t0
+	}
+	c.Tstates = end
+}
+
 // dmaIntEn reports whether NextRegs $CC-$CE let interrupt device dev (im2.go
 // numbering) interrupt the DMA (zxnext.vhd im2_dma_int_en).
 func (m *Machine) dmaIntEn(dev int) bool {

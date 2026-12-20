@@ -43,7 +43,10 @@ package nextzx
 // Timing: a trapped call costs 21 T (RST + RET); a read or write of n bytes
 // adds n / rate seconds of CPU time when a rate is set (SetSDRate), so
 // streaming programs can be timed against a modelled card speed. The default
-// rate is unlimited (no extra time). UNVERIFIED: the real per-call time of
+// rate is unlimited (no extra time). An active zxnDMA keeps running inside
+// that time (dma.go dmaDuring): its bytes land at their own clocks and the
+// clocks it holds the bus lengthen the call, as the firmware's code would be
+// held on the machine. UNVERIFIED: the real per-call time of
 // the firmware is not documented and not modelled. Registers the document
 // lists as changed but gives no value for (AF, BC, DE, HL besides the
 // results) are left as they were.
@@ -217,7 +220,7 @@ func (m *Machine) esxCall() {
 	}
 	charge := func(n int) {
 		if fs.rate > 0 && n > 0 {
-			c.Tstates += int(float64(n) * m.timing.ClockHz * float64(m.Speed()) / fs.rate)
+			m.dmaDuring(int(float64(n) * m.timing.ClockHz * float64(m.Speed()) / fs.rate))
 		}
 	}
 	switch fn {
