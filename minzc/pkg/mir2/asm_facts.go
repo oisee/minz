@@ -46,7 +46,8 @@ func (a *AsmExtra) EffectiveClobbers() ClassSet {
 		return 0
 	}
 	if facts := AnalyzeAsm(a.Template); facts.Analysable() && !facts.Returns {
-		return Z80WrittenClasses(facts.Writes)
+		// The text's writes, and what an explicit list declares beyond them.
+		return Z80WrittenClasses(facts.Writes | a.DeclaredWrites)
 	}
 	return a.Clobbers
 }

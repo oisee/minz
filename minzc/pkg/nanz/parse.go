@@ -545,6 +545,13 @@ type methodCallSite struct {
 }
 
 type parser struct {
+	// marks holds the @mark names seen so far (docs/Exact_Time.md);
+	// delayDeclared caches whether the source declares its own delay.
+	marks         map[string]int
+	delayDeclared *bool
+	inExactFun    bool // parsing the body of an @exact function
+	exactLoops    int  // @exact(N) loops numbered so far
+
 	methodCalls      []methodCallSite
 	literalTypeErr   error   // delayed diagnostic after forward signatures are known
 	typeContext      *parser // visible caller types/methods for generated declarations
@@ -1013,7 +1020,13 @@ func (p *parser) parseModule() (*hir.Module, error) {
 			// @extern fun ...  or  @extern(0xNNNN) fun ...
 			p.l.next()
 			attr := p.l.peek()
-			if attr.kind == tokIdent && (attr.val == "budget" || attr.val == "slices") {
+			if attr.kind == tokIdent && attr.val == "exact" {
+				f, err := p.parseExactFun()
+				if err != nil {
+					return nil, err
+				}
+				m.Funcs = append(m.Funcs, f)
+			} else if attr.kind == tokIdent && (attr.val == "budget" || attr.val == "slices") {
 				f, cursor, err := p.parseBudgetedFun()
 				if err != nil {
 					return nil, err
@@ -4367,7 +4380,16 @@ func (p *parser) parseStmt() (stmt hir.Stmt, err error) {
 				}
 				return p.parseMetaStmt(metaSrc, name.val)
 			}
+			if name.val == "mark" {
+				return p.parseMark()
+			}
+			if name.val == "exact" {
+				return p.parseExactLoop()
+			}
 		}
+	}
+	if t.kind == tokIdent && t.val == "delay" && p.l.peekN(1).kind == tokLParen && !p.userDelay() {
+		return p.parseDelay()
 	}
 
 	switch {

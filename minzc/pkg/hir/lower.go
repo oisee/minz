@@ -1695,6 +1695,13 @@ func (l *lowerer) lowerStmt(s Stmt) bool {
 		}
 		l.bld.Asm(code, ins, outs, clobbers, retTy, retCls)
 		l.bld.Cur.Insts[len(l.bld.Cur.Insts)-1].Asm.Effects = z80effects.Block(code)
+		if !st.ClobberAll && !st.ClobberAuto {
+			var declared z80effects.Registers
+			for _, reg := range st.ClobberRegs {
+				declared |= z80effects.Register(reg)
+			}
+			l.bld.Cur.Insts[len(l.bld.Cur.Insts)-1].Asm.DeclaredWrites = declared
+		}
 		l.bld.F.Attrs.HasAsm = true
 		return false
 

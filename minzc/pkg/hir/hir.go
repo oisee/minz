@@ -125,6 +125,7 @@ type Module struct {
 	StrKinds             []mir2.StringKind // encoding per string (SString/LString/CString)
 	Warnings             []string          // use-before-init and other diagnostic warnings
 	Asserts              []Assert          // top-level compile-time assertions (each gets fresh VM)
+	UsesDelay            bool              `json:",omitempty"` // some body calls the delay(N) builtin (docs/Exact_Time.md)
 	Sandboxes            []Sandbox         // grouped assertions (shared VM per sandbox)
 
 	// Frontend diagnostic side tables for CheckIterChains; not semantics, so
@@ -171,6 +172,8 @@ type Func struct {
 	IsIO           bool   // true = effectful (IO); false = pure (compile-time safe)
 	// Budget is a @budget(N) or @slices(N) attribute; nil for most functions.
 	Budget *Budget `json:",omitempty" fingerprint:"omitzero"`
+	// Exact is an @exact or @exact(N) attribute; nil for most functions.
+	Exact *Exact `json:",omitempty" fingerprint:"omitzero"`
 }
 
 // Param is a typed, named function parameter.

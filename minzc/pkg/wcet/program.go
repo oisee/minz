@@ -15,6 +15,9 @@ type Node struct {
 	Text  string // upper-case source text without label or comment
 	Instr Instr
 	Owner *Func
+	// Line is the 1-based line of the instruction in the assembled source
+	// (the listing's line number).
+	Line int
 }
 
 // Func is one function of the image: a "; fun NAME(" section of compiled
@@ -105,6 +108,9 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 			if !ok { // the emitter sanitizes names such as "safe_div?"
 				pc, ok = r.Symbols[sanitize(name)]
 			}
+			if !ok { // and prefixes names that spell a register ("f" is v_f)
+				pc, ok = r.Symbols["v_"+sanitize(name)]
+			}
 			if ok && name != "" {
 				owner = &Func{Name: name, Entry: pc, Line: i + 1}
 				p.Funcs = append(p.Funcs, owner)
@@ -139,7 +145,7 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 		if IsData(mnemonic) {
 			continue
 		}
-		p.addNode(line.Address, line.Bytes, text, mnemonic, f)
+		p.addNode(line.Address, line.Bytes, text, mnemonic, f, line.LineNumber)
 	}
 	// A runtime label that labels no instruction (a table) is not a function.
 	for _, f := range pending {
@@ -168,7 +174,7 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 }
 
 // addNode decodes one instruction of the listing.
-func (p *Program) addNode(addr int, bytes []byte, text, mnemonic string, owner *Func) {
+func (p *Program) addNode(addr int, bytes []byte, text, mnemonic string, owner *Func, line int) {
 	in, err := Decode(addr, bytes, mnemonic, p.nextExt)
 	if err != nil {
 		// Refused when reached, like any unmodelled encoding.
@@ -176,7 +182,7 @@ func (p *Program) addNode(addr int, bytes []byte, text, mnemonic string, owner *
 	} else if !supportedEncoding(bytes) {
 		in.Kind = Unsupported
 	}
-	p.Nodes[addr] = &Node{PC: addr, Bytes: bytes, Text: text, Instr: in, Owner: owner}
+	p.Nodes[addr] = &Node{PC: addr, Bytes: bytes, Text: text, Instr: in, Owner: owner, Line: line}
 	opcodes := 1
 	if b := bytes[0]; b == 0xcb || b == 0xed || b == 0xdd || b == 0xfd {
 		opcodes = 2

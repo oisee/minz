@@ -620,8 +620,12 @@ func exactWritesWith(f *Func, asm string, known map[string]map[string]bool) (map
 	case len(f.Contract.Returns) == 1 && isZ80WideInt(f.Contract.Returns[0].Ty):
 		return nil, "wide-return"
 	}
+	var declared z80effects.Registers
 	for _, b := range f.Blocks {
 		for _, x := range b.Insts {
+			if x.Op == OpAsm && x.Asm != nil {
+				declared |= x.Asm.DeclaredWrites
+			}
 			switch {
 			case (x.Op == OpCall || x.Op == OpCallCond) && x.Sym != f.Name && known[x.Sym] != nil:
 				// Proven callee: its writes are added where the body calls it.
@@ -659,7 +663,13 @@ func exactWritesWith(f *Func, asm string, known map[string]map[string]bool) (map
 			calls[sanitizeIdent(name)] = r
 		}
 	}
-	return bodyWritesWith(sanitizeIdent(f.Name), asm, calls)
+	writes, reason := bodyWritesWith(sanitizeIdent(f.Name), asm, calls)
+	if reason == "" && declared != 0 {
+		for name := range writeNames(declared) {
+			writes[name] = true
+		}
+	}
+	return writes, reason
 }
 
 type bodyInsn struct {

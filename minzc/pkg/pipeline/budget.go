@@ -79,7 +79,7 @@ func compileBudgeted(hm *hir.Module, opts ...Options) (Steps, error) {
 		opt = opts[0]
 	}
 	if len(budgeted) == 0 || opt.noBudgetCheck {
-		return compileHIRSteps(hm, opts...)
+		return compileTimed(hm, opts...)
 	}
 	if err := budgetTargetError(budgeted[0], opt); err != nil {
 		return Steps{}, err
@@ -87,7 +87,7 @@ func compileBudgeted(hm *hir.Module, opts ...Options) (Steps, error) {
 	if !z80Image(opt) {
 		// Another backend: no image to bound. @slices functions keep the
 		// frontend's K, the whole loop per call.
-		return compileHIRSteps(hm, opts...)
+		return compileTimed(hm, opts...)
 	}
 	var sliced []*hir.Func
 	for _, f := range budgeted {
@@ -102,7 +102,7 @@ func compileBudgeted(hm *hir.Module, opts ...Options) (Steps, error) {
 			return Steps{}, err
 		}
 	}
-	s, err := compileHIRSteps(hm, opts...)
+	s, err := compileTimed(hm, opts...)
 	if err != nil || opt.SkipZ80Emission || s.Assembly == "" {
 		return s, err
 	}

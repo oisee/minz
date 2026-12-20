@@ -53,6 +53,12 @@ type Steps struct {
 	Budgets map[string]FunctionBudget
 	// SliceSearch records the trial compiles that chose @slices counts.
 	SliceSearch SliceSearchStats
+	// Exact holds the cost of each @exact function by name
+	// (docs/Exact_Time.md); nil without them. timing is set when the image
+	// holds exact-time code (delay fillers or balanced functions): the cost
+	// report then uses known flag values (wcet.Facts.FlagPrune).
+	Exact  map[string]int64
+	timing bool
 
 	UnsignedPairComparePolicy mir2.UnsignedPairComparePolicy // resolved policy replayed by native re-codegen
 	DisableLoopRotation       bool                           // replayed by native re-codegen
