@@ -212,3 +212,26 @@ func TestRunNextWideScreenshot(t *testing.T) {
 		}
 	}
 }
+
+// --cpu-wait28 turns the earlier one-wait-per-read 28 MHz model back on;
+// without it the machine runs 28 MHz code at nominal speed.
+func TestNextCPUWait28Flag(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "p.bin")
+	if err := os.WriteFile(bin, []byte{0x76}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{{nil, false}, {[]string{"--cpu-wait28"}, true}} {
+		args := append([]string{"--model", "next", "--run", bin + "@8000"}, c.args...)
+		m, err := newNextMachine(parseNextArgs(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.CPUReadWait28 != c.want {
+			t.Errorf("%v: CPUReadWait28 = %v, want %v", c.args, m.CPUReadWait28, c.want)
+		}
+		m.Close()
+	}
+}

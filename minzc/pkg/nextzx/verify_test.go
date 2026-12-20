@@ -491,20 +491,27 @@ func TestLoadNEXOfficialLoader(t *testing.T) {
 	}
 }
 
-// At 28 MHz every memory read gets a wait state, data reads of the Z80N
-// copy instructions included (zxnext.vhd).
+// With CPUReadWait28, at 28 MHz every memory read gets a wait state, data
+// reads of the Z80N copy instructions included; without it (the default,
+// as measured on hardware) LDIX takes its nominal 16 T.
 func TestZ80NDataReadWait(t *testing.T) {
-	m := New()
-	m.SetNextReg(0x07, 3)
-	m.Load(0x8000, []byte{0xED, 0xA4}) // LDIX
-	m.CPU.SetPC(0x8000)
-	m.CPU.SetHL(0x9000)
-	m.CPU.SetDE(0xA000)
-	m.CPU.SetBC(5)
-	m.CPU.Tstates = 0
-	m.step()
-	if m.CPU.Tstates != 16+2+1 {
-		t.Fatalf("LDIX at 28 MHz: %d T, want 19", m.CPU.Tstates)
+	for _, c := range []struct {
+		wait bool
+		want int
+	}{{false, 16}, {true, 16 + 2 + 1}} {
+		m := New()
+		m.CPUReadWait28 = c.wait
+		m.SetNextReg(0x07, 3)
+		m.Load(0x8000, []byte{0xED, 0xA4}) // LDIX
+		m.CPU.SetPC(0x8000)
+		m.CPU.SetHL(0x9000)
+		m.CPU.SetDE(0xA000)
+		m.CPU.SetBC(5)
+		m.CPU.Tstates = 0
+		m.step()
+		if m.CPU.Tstates != c.want {
+			t.Fatalf("LDIX at 28 MHz, wait %v: %d T, want %d", c.wait, m.CPU.Tstates, c.want)
+		}
 	}
 }
 

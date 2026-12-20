@@ -42,8 +42,9 @@ package nextzx
 //
 // Timing: a trapped call costs 21 T (RST + RET); a read or write of n bytes
 // adds n / rate seconds of CPU time when a rate is set (SetSDRate), so
-// streaming programs can be timed against a modelled card speed. The default
-// rate is unlimited (no extra time). UNVERIFIED: the real per-call time of
+// streaming programs can be timed against a modelled card speed (esxDOS file
+// reads on a real Next measured 437000-730000 bytes per second, by block
+// size and card). The default rate is unlimited (no extra time). UNVERIFIED: the real per-call time of
 // the firmware is not documented and not modelled. Registers the document
 // lists as changed but gives no value for (AF, BC, DE, HL besides the
 // results) are left as they were.
