@@ -17,12 +17,14 @@
 //   - the copper ($60-$64, four start modes, WAIT/MOVE at 28 MHz cycle
 //     timing through the NextReg write path, the line offset $64);
 //   - the ULA screen and border through the ULA palette, with its clip window
-//     and hardware scroll ($26/$27), and the ULANext attribute mode ($43
-//     bit 0, format $42; video.go ulaNextIndex);
+//     and hardware scroll ($26/$27), the ULANext attribute mode ($43
+//     bit 0, format $42; video.go ulaNextIndex) and the Timex screen modes
+//     (port $FF bits 2-0 or NextReg $69: second display file, hi-colour,
+//     hi-res; video.go timexFetch);
 //   - LoRes in place of the ULA screen ($15 bit 7; video.go loresIndex):
 //     128x96 at 8 bits or Radastan 4 bits ($6A), palette offset, scroll
-//     $32/$33, the ULA clip window and palette; the Timex port $FF latch
-//     only for the Radastan display file;
+//     $32/$33, the ULA clip window and palette, the Radastan display file
+//     from port $FF bit 0;
 //   - Layer 2 (256x192 and 320x256 at 8 bpp, 640x256 at 4 bpp: the left
 //     pixel of each pair in the 320x256 framebuffer, both in the optional
 //     640x256 output of wide.go) with palette offset, scroll ($16/$17/$71),
@@ -71,7 +73,7 @@
 //
 // Not modelled: the EAR input (port $FE bit 6 on read), ULA contention,
 // the NMI and stackless NMI, the Multiface,
-// ULA+, the Timex screen modes (port $FF), the Pentagon and Profi paging
+// ULA+, the Pentagon and Profi paging
 // modes ($8F, port $EFF7), the ULA half-pixel scroll ($68 bit 2), flash
 // attributes, raster effects inside a row, reading sprite attributes or
 // patterns back, the FPGA boot ROM and firmware (config mode, NextReg $04).
@@ -171,7 +173,7 @@ type Machine struct {
 	intEnd      int        // CPU T-state at which the pulse ends
 	l2Off       byte       // port $123B bank offset (written with bit 4 set)
 	p7ffd       byte       // port $7FFD latch (bit 3 is also NextReg $69 bit 6)
-	portFF      byte       // Timex port $FF latch (bits 5-0 also NextReg $69 bits 5-0); only bit 0 is used, as the Radastan display file
+	portFF      byte       // Timex port $FF latch (bits 5-0 also NextReg $69 bits 5-0): screen mode (bits 2-0), hi-res colour (5-3)
 
 	dma     dmaState    // zxnDMA (dma.go)
 	beep    beeperState // port $FE EAR/MIC (sound.go)
