@@ -37,8 +37,9 @@ import (
 // in the official loader, which refuses V1.3 files) to the tilemap palette
 // for a tilemap screen. Each screen sets port $123B (Layer 2 on for the
 // Layer 2 screen, off otherwise), $15 (1, or $81 for LoRes) and port $FF
-// (0, or 3 for LoRes) as nexload.asm lines 440-477 do; the last one loaded
-// wins. Timex HiRes / HiColour screens are refused (not modelled). The
+// (0, 3 for LoRes, 2 for HiColour, 6 + header byte 138 bits 5-3 for HiRes)
+// as nexload.asm lines 440-511 do; the last one loaded wins. HiRes and
+// HiColour screens go to $4000 and $6000 of bank 5 like LoRes. The
 // border is the header's (byte 11) only when a loading screen is present,
 // else 0 (nexload.asm lines 319 and 512).
 //
@@ -86,7 +87,7 @@ var nexLoaderULA = [16]byte{
 type nexScreen struct {
 	bit, flags2 byte
 	size        int
-	l2mode      int // -1: ULA, Timex or tilemap, -2: LoRes
+	l2mode      int // -1: ULA or tilemap, -2: LoRes, -3: Timex HiRes, -4: Timex HiColour
 	name        string
 }
 
@@ -94,8 +95,8 @@ var nexScreens = []nexScreen{
 	{bit: 0x01, size: 49152, l2mode: 0, name: "Layer 2 256x192"},
 	{bit: 0x02, size: 6912, l2mode: -1, name: "ULA"},
 	{bit: 0x04, size: 12288, l2mode: -2, name: "LoRes"},
-	{bit: 0x08, size: 12288, l2mode: -1, name: "Timex HiRes"},
-	{bit: 0x10, size: 12288, l2mode: -1, name: "Timex HiColour"},
+	{bit: 0x08, size: 12288, l2mode: -3, name: "Timex HiRes"},
+	{bit: 0x10, size: 12288, l2mode: -4, name: "Timex HiColour"},
 	{bit: 0x40, flags2: 1, size: 81920, l2mode: 1, name: "Layer 2 320x256"},
 	{bit: 0x40, flags2: 2, size: 81920, l2mode: 2, name: "Layer 2 640x256"},
 	{bit: 0x40, flags2: 3, size: 0, l2mode: -1, name: "tilemap"},
@@ -167,9 +168,6 @@ func (m *Machine) LoadNEX(b []byte) error {
 		if flags&s.bit == 0 || s.flags2 != 0 && s.flags2 != b[152] {
 			continue
 		}
-		if s.l2mode == -1 && s.bit != 0x02 && s.flags2 != 3 {
-			return fmt.Errorf("nex: %s loading screen not supported", s.name)
-		}
 		screens = append(screens, s)
 	}
 	if flags&0x40 != 0 && len(screens) == 0 || flags&0x20 != 0 {
@@ -221,6 +219,16 @@ func (m *Machine) LoadNEX(b []byte) error {
 			m.out(0x123B, 0)
 			m.SetNextReg(0x15, 0x81)
 			m.setPortFF(3)
+		case s.l2mode == -3 || s.l2mode == -4: // HiRes (lines 479-494), HiColour (lines 496-510)
+			copy(m.pages[10][:], data[:6144])
+			copy(m.pages[11][:], data[6144:])
+			m.out(0x123B, 0)
+			m.SetNextReg(0x15, 1)
+			if s.l2mode == -3 {
+				m.setPortFF(b[138]&0x38 | 6)
+			} else {
+				m.setPortFF(2)
+			}
 		default: // Layer 2 (lines 440-447)
 			m.SetNextReg(0x12, 9)
 			m.LoadPages(18, data)
