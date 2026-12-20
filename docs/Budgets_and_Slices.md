@@ -6,6 +6,8 @@ T-states, and to fail the build when it cannot. `@slices(N)` splits a
 counted loop into calls that each fit `N`. The proof is the cost report of
 the final Z80 image ([Cost report](Cost_Report.md), ADR 0057). Design:
 [ADR 0058](adr/0058-budgets-and-sliced-loops.md).
+For code that must take an exact number of T-states (min = max), see
+[Exact time](Exact_Time.md).
 
 ## `@budget(N)`
 

@@ -166,6 +166,7 @@ peephole, branch relaxation and trampolines), with:
 | `reasons` | why `max` is `null` (empty when bounded) |
 | `callees` | functions called or tail-called |
 | `budget` | optional: the function's `@budget` or `@slices` limit in T-states ([Budgets](Budgets_and_Slices.md)); absent otherwise |
+| `exact` | optional: the cost of an `@exact` function, equal to `min` and `max` ([Exact time](Exact_Time.md)); absent otherwise |
 | `slices` | optional, `@slices` functions only: `k` iterations per call, `trips`, `calls` per pass, `min`/`max` T per call |
 | `loops[].label` | the loop's header label in the `.a80` |
 | `loops[].trips` | `[lo, hi]` body iterations allowed by the proof, `null` without one; `lo < hi` when the loop can leave early |
