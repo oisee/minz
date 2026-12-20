@@ -580,10 +580,6 @@ func TestLoadNEXScreenAndHandle(t *testing.T) {
 	if string([]byte{m.Peek(0x9000), m.Peek(0x9001), m.Peek(0x9002), m.Peek(0x9003)}) != "TAIL" || m.CPU.BC() != 4 {
 		t.Fatalf("handle read: BC=%d", m.CPU.BC())
 	}
-	h[10] = 0x08
-	if err := New().LoadNEX(append(h, make([]byte, 20000)...)); err == nil {
-		t.Fatal("Timex HiRes screen accepted")
-	}
 }
 
 // TestULAShadowScreen: NextReg $69 bit 6 shows bank 7 (page 14) instead of

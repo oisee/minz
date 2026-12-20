@@ -40,10 +40,10 @@ type unmodelled struct {
 	timex        int // port $FF / NextReg $69 writes selecting a Timex screen mode (bits 2-0 not 0)
 }
 
-// setPortFF latches Timex port $FF (port writes and NextReg $69 bits 5-0).
-// The model uses bit 0 only, as the Radastan LoRes display file; the Timex
-// screen modes it selects for the ULA (bits 2-0: second display file,
-// hi-colour, hi-res) are not modelled and are counted here.
+// setPortFF latches Timex port $FF (port writes and NextReg $69 bits 5-0):
+// bits 2-0 the ULA's screen mode (video.go timexMode), bits 5-3 the hi-res
+// colour; bit 0 is also the Radastan LoRes display file. Writes selecting a
+// screen mode are counted for the feature report.
 func (m *Machine) setPortFF(v byte) {
 	m.portFF = v
 	if m.unm != nil && v&7 != 0 {
@@ -101,7 +101,7 @@ func (m *Machine) WriteUnmodelled(w io.Writer) {
 			m.Regs[0x6A]&0x20 != 0, m.Regs[0x6A], m.Regs[0x32], m.Regs[0x33])
 	}
 	if u.timex > 0 {
-		fmt.Fprintf(w, "timex screen modes without a model: %d port $FF / NextReg $69 writes with bits 2-0 set (last port $FF value %02X; bit 0 only selects the Radastan display file)\n", u.timex, m.portFF)
+		_, _ = fmt.Fprintf(w, "timex: %d port $FF / NextReg $69 writes selecting a screen mode, now mode %d (port $FF %02X, shadow screen %v)\n", u.timex, m.portFF&7, m.portFF, m.p7ffd&8 != 0)
 	}
 	if s := &m.ctc; s.ch[0].state+s.ch[1].state+s.ch[2].state+s.ch[3].state != 0 {
 		fmt.Fprintf(w, "ctc: ZC/TO counts %d %d %d %d, control words %02X %02X %02X %02X, interrupt enables $C5 %02X\n",

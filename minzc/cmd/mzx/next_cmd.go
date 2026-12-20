@@ -158,7 +158,7 @@ Headless outputs:
   --trace-unmodelled      after the run, list the NextRegs and ports the program used that
                           the model ignores (writes, reads, first frame), the UARTs' rate,
                           frame and device when changed, whether hw IM2, ULANext and the beeper were used,
-                          LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts
+                          LoRes enables, Timex screen mode selections, and the CTC channels' ZC/TO counts
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
@@ -240,13 +240,13 @@ attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
 priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen
-and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
+and ULANext, the Timex screen modes (second display file, hi-colour, hi-res), LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
 (28 MHz, register reset), dot commands and .snx snapshots started as NextZXOS starts them, TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA (with the $CC-$CE interrupt break-in), the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
 port $FE reads, the Kempston mouse, the two UARTs (FIFOs, status, baud rate timing, frame
 register, interrupts, NextReg $A0 routing). Not modelled: the EAR input, contention,
-ULA+, the Timex screen modes, the Multiface and NMI, the Pentagon/$EFF7 paging modes, sub-row raster effects. With
+ULA+, flash attributes, the Multiface and NMI, the Pentagon/$EFF7 paging modes, sub-row raster effects. With
 --sdcard: ROM banking ($7FFD/$1FFD/$DFFD, $8C, $8E), DivMMC (port $E3, automap entry points
 $B8-$BB), the SPI SD card (ports $E7/$EB), soft reset ($02). Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
