@@ -287,11 +287,19 @@ DI:HALT             # Trigger on dead CPU (DI + HALT)
 ### ZX Spectrum Next (`--model next`, headless)
 
 `--model next` runs the Next subset in `pkg/nextzx` (the header of `machine.go` lists what
-is modelled and what is not). The ULA screen supports the classic attribute layout and
-ULANext (NextReg `$43` bit 0, format `$42`), and LoRes (NextReg `$15` bit 7) replaces it
+is modelled and what is not). The ULA screen supports the classic attribute layout,
+ULANext (NextReg `$43` bit 0, format `$42`) and the Timex screen modes from port `$FF` bits 2-0
+(or their alias NextReg `$69`), after the core's `zxula.vhd`: the second display file at bank 5
+offset `$2000`, hi-colour (one attribute per 8x1 cell at the pixel byte + `$2000`) and hi-res
+(512 pixels from the two bitmaps, in the port `$FF` bits 5-3 ink and its complement as paper,
+which also colours the border; the 320x256 framebuffer shows the left pixel of each pair, the
+640x256 output both), all off while the shadow screen is shown; and LoRes (NextReg `$15` bit 7) replaces it
 inside the ULA clip window: 128x96 at 8 bits from bank 5 (`$4000`/`$6000` halves) or Radastan
 at 4 bits (`$6A` bit 5, display file from Timex port `$FF` bit 0 XOR `$6A` bit 4), palette
-offset `$6A` bits 3-0, scroll `$32`/`$33`, after the core's `lores.vhd`; sound is TurboSound (3 AY) plus the beeper
+offset `$6A` bits 3-0, scroll `$32`/`$33`, after the core's `lores.vhd`; sound is TurboSound (3 AY; NextReg `$08` bit 1
+enables the chip select on `$FFFD`: when clear, selects are ignored and only the selected AY,
+AY 1 after reset, is heard; it starts set, as the firmware's default `turbosound=1` leaves
+it, and a card boot takes it from `config.ini`) plus the beeper
 (port `$FE` bits 4 EAR and 3 MIC on write, placed at the T-state of each change, levels from
 the core's `audio_mixer.vhd`). Interrupts: the frame and line interrupts as pulses, or in
 hardware IM2 mode (NextReg `$C0` bit 0) as held, vectored requests on the core's device
@@ -319,7 +327,7 @@ headless `--mouse-click N` holds the left button for frames N to N+4. The Next k
 (cursor keys, DELETE, EDIT, EXTEND, CAPS LOCK, `;` `,` `.` ...) read in NextRegs `$B0`/`$B1`
 and enter their CAPS/SYMBOL SHIFT combination in the matrix unless NextReg `$68` bit 4 is set
 (`Machine.SetExtendedKeys`, `pkg/nextzx/extkeys.go`); in the window the arrows, Backspace, Esc,
-Tab, Caps Lock and unshifted `;` `,` `.` drive them. Not modelled include ULA+, the Timex screen modes, the Multiface and the NMI button,
+Tab, Caps Lock and unshifted `;` `,` `.` drive them. Not modelled include ULA+, flash attributes, the Multiface and the NMI button,
 contention and the EAR input. Programs can be started directly, without the system:
 `--dot FILE [--dot-args "..."]` starts a dot command as the system does (first
 8 KB at `$2000` in DivMMC RAM, HL = arguments or 0, BC = command line, file open after
@@ -330,7 +338,8 @@ document leaves open).
 
 The picture is a 320x256 window (the 256x192 screen with a 32-pixel border). Two sources
 are 640 pixels wide: the tilemap in 80x32 mode (NextReg `$6B` bit 6; the system's
-80-column text uses it) and Layer 2 in 640x256x4 (`$70` bits 5-4 = 2). The 320x256
+80-column text uses it), Layer 2 in 640x256x4 (`$70` bits 5-4 = 2) and the ULA in Timex
+hi-res (port `$FF` bits 2-0 = `%110`). The 320x256
 framebuffer (`Machine.Framebuffer`, the `render` frame CRC, `--screenshot` and
 `--dump-frames` by default) keeps the left pixel of each pair there, and is unchanged by
 what follows. The 640x256 output (`pkg/nextzx/wide.go`; `Machine.SetWideOutput(true)`,
@@ -445,6 +454,22 @@ at frame 82 (1.6 s); with SPACE pressed at frame 120 the start menu is complete 
 Headless, 300 frames of this boot take about 1.3 s on a desktop machine. `pkg/mzxmobile` has
 `Emu.BootSDCard(path)`.
 
+CPU speed (NextReg `$07`, `--speed`): the frame is 70908 T at 3.5 MHz and 2x, 4x, 8x that at
+7, 14 and 28 MHz, and instructions take their nominal T-states at every speed. A 35 T busy
+loop on a real Next (issue 3 board, core 3.3.3) runs 2014 / 4040 / 8092 / 16196 passes per
+frame at 3.5 / 7 / 14 / 28 MHz, exactly 2x per step, so the model charges no CPU wait state
+at 28 MHz (`pkg/nextzx/speed28_test.go` checks those counts within 1 %). The core does raise a
+one-clock wait pulse on 28 MHz memory reads (`zxnext.vhd`, `sram_wait_n`); the zxnDMA feels it
+in a 2-clock read cycle (above), the CPU does not measurably. `--cpu-wait28`
+(`Machine.CPUReadWait28`) restores the earlier model, one wait per CPU read cycle at 28 MHz
+(the same loop: 13191 passes, 81 %), for comparison. Untested on hardware: loops in other
+memory regions (bank 5, page 14) and loops dominated by data reads.
+
+`--sd-rate N` charges N bytes per second of emulated time for the esxDOS reads and writes of
+`--sd DIR` (default 0: no time). esxDOS file reads on a real Next measured 437000 to 730000
+bytes per second depending on block size and card, so a value in that range times streaming
+code realistically.
+
 `mzx --model next --help`
 lists all its flags (`--nex`, `--dot`, `--snx`, `--run`, `--load`, `--load-page`, `--frames N`, `--screenshot`,
 `--dump-frames`, `--wide`, `--until-halt`, `--video`, `--sd`, ...). The per-frame profile, the
@@ -459,7 +484,7 @@ snapshot dump and the unmodelled-access trace:
 | `--snap-dir DIR` | Snapshot directory (default `snap_N`) |
 | `--nrlog FILE` | One text line per NextReg write the program makes, streamed: `frame line t reg val pc src` (frame from 0; line as `$1E`/`$1F` read it; t in 3.5 MHz T from the frame interrupt; reg, val, pc in hex; src `port`, `nextreg`, `copper` with pc = the MOVE's index, or `dma`). Loader writes are not logged (`pkg/nextzx/nrlog.go`) |
 | `--nrlog-frames FROM-TO` | With `--nrlog`: only frames FROM..TO (inclusive, either end optional) |
-| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), the UARTs' baud rate, frame and device when not at power-on state, whether hardware IM2, ULANext and the beeper were used, LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts: a quick first look at why a program written for the real machine misbehaves |
+| `--trace-unmodelled` | After the run, list the NextRegs and ports the program used that the model ignores (writes, reads, first frame), the UARTs' baud rate, frame and device when not at power-on state, whether hardware IM2, ULANext and the beeper were used, LoRes enables, Timex screen mode selections, and the CTC channels' ZC/TO counts: a quick first look at why a program written for the real machine misbehaves |
 
 Profile line (all T-states are CPU T-states at the frame's speed):
 

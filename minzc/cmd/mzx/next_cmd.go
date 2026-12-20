@@ -127,6 +127,10 @@ Loading (both modes):
                           decimal, or hex with $ or 0x)
   --rom FILE              16 KB ROM for slots 0-1 (default: none, reads $FF)
   --speed N               start at CPU speed N (0-3 = 3.5/7/14/28 MHz)
+  --cpu-wait28            charge one wait state on every CPU memory read cycle at 28 MHz
+                          (the earlier model: about 81 % of nominal speed for typical code).
+                          Default off: a real Next runs CPU-bound code at 28 MHz at 2x its
+                          14 MHz speed (measured, issue 3 board, core 3.3.3)
   --core-version V        what NextRegs $01/$0E read, MAJOR.MINOR.SUB (default 3.02.03, the
                           core the model follows); only the version check sees it
   --video NAME            video timing: vga50 (default, 128K geometry 228x311),
@@ -135,7 +139,9 @@ Loading (both modes):
                           the window always runs 50 frames per second
   --sd DIR                serve esxDOS file calls (RST $08) from DIR, read-only
   --sd-write              allow the esxDOS calls to create and write files in DIR
-  --sd-rate N             charge N bytes/second for esxDOS reads/writes (default 0 = unlimited)
+  --sd-rate N             charge N bytes/second for esxDOS reads/writes (default 0 = unlimited);
+                          esxDOS file reads on a real Next measured 437000-730000 bytes/second
+                          depending on block size and card
 
 Headless outputs:
   --frames N              frames to run (50 Hz; default 50)
@@ -152,7 +158,7 @@ Headless outputs:
   --trace-unmodelled      after the run, list the NextRegs and ports the program used that
                           the model ignores (writes, reads, first frame), the UARTs' rate,
                           frame and device when changed, whether hw IM2, ULANext and the beeper were used,
-                          LoRes enables, Timex screen mode writes, and the CTC channels' ZC/TO counts
+                          LoRes enables, Timex screen mode selections, and the CTC channels' ZC/TO counts
   --until-halt            stop at HALT with interrupts disabled and print the T-states used
                           (at the speed set by --speed or by the program)
   --peek ADDR:LEN         print LEN bytes at ADDR (current mapping) after the run (repeatable)
@@ -234,13 +240,13 @@ attribute mirror registers, mirror/rotate, scale, relative sprites, clip,
 priority, per-line cycle budget), tilemap (40x32 and 80x32, attributes,
 text and 512-tile modes, scroll, clip), layer order $15, blend modes and
 stencil, global transparency and fallback colour, all palettes, ULA screen
-and ULANext, LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
+and ULANext, the Timex screen modes (second display file, hi-colour, hi-res), LoRes (128x96 8-bit and Radastan 4-bit, scroll, palette offset), esxDOS file traps, .nex loading as the official loader does it
 (28 MHz, register reset), dot commands and .snx snapshots started as NextZXOS starts them, TurboSound Next (3 x AY at 1.75 MHz), the beeper
 (port $FE EAR/MIC writes), the zxnDMA (with the $CC-$CE interrupt break-in), the CTC (4 channels, timer/counter,
 chaining, interrupts), machine ID and core version 3.02.03, the key matrix on
 port $FE reads, the Kempston mouse, the two UARTs (FIFOs, status, baud rate timing, frame
 register, interrupts, NextReg $A0 routing). Not modelled: the EAR input, contention,
-ULA+, the Timex screen modes, the Multiface and NMI, the Pentagon/$EFF7 paging modes, sub-row raster effects. With
+ULA+, flash attributes, the Multiface and NMI, the Pentagon/$EFF7 paging modes, sub-row raster effects. With
 --sdcard: ROM banking ($7FFD/$1FFD/$DFFD, $8C, $8E), DivMMC (port $E3, automap entry points
 $B8-$BB), the SPI SD card (ports $E7/$EB), soft reset ($02). Checked against the Next
 documentation and the official FPGA core sources; what they leave open is
@@ -269,6 +275,7 @@ type nextConfig struct {
 	clicks                    multiFlag
 	sdWrite                   bool
 	sdRate                    float64
+	cpuWait28                 bool
 	speed                     int
 	frames, every, from, snap int
 	shot, dump, wav, psg      string
@@ -337,6 +344,7 @@ func parseNextArgs(args []string) *nextConfig {
 	fs.StringVar(&c.uartLog, "uart-log", "", "")
 	fs.BoolVar(&c.sdWrite, "sd-write", false, "")
 	fs.Float64Var(&c.sdRate, "sd-rate", 0, "")
+	fs.BoolVar(&c.cpuWait28, "cpu-wait28", false, "")
 	fs.StringVar(&c.profile, "profile", "", "")
 	fs.StringVar(&c.tagPort, "profile-tag-port", "", "")
 	fs.StringVar(&c.fbcrc, "profile-fbcrc", "ula", "")
@@ -434,6 +442,7 @@ func newNextMachine(c *nextConfig) (*nextzx.Machine, error) {
 		return fail(err)
 	}
 	m.SetWideOutput(c.wide)
+	m.CPUReadWait28 = c.cpuWait28
 	if c.coreVersion != "" {
 		if err := m.SetCoreVersion(c.coreVersion); err != nil {
 			return fail(err)

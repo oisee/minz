@@ -102,7 +102,15 @@ type ulaPix struct {
 // ula_en, ula_mix_transparent does not). The border takes the paper entry
 // 16 + border colour (nextreg.txt $40); in ULANext mode 128 + border colour
 // (see ulaNextIndex).
-func (m *Machine) ulaPixel(x, y int) ulaPix {
+//
+// The Timex screen modes (timexMode, after zxula.vhd) change where the
+// pixel and attribute bytes come from and, in hi-res, the pixel width and
+// colours; half selects the left (0) or right (1) 14 MHz half-pixel, which
+// differ only in hi-res (the 320 framebuffer shows the left one, the wide
+// output both: wide.go).
+func (m *Machine) ulaPixel(x, y int) ulaPix { return m.ulaPixelHalf(x, y, 0) }
+
+func (m *Machine) ulaPixelHalf(x, y, half int) ulaPix {
 	pal := &m.palette[0]
 	if m.Regs[0x43]&2 != 0 {
 		pal = &m.palette[4]
@@ -112,13 +120,24 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 	var u ulaPix
 	next := m.Regs[0x43]&1 != 0 // ULANext (nextreg.txt $43 bit 0)
 	bgnd := false               // the colour is the fallback colour $4A (zxula.vhd ula_select_bgnd)
+	tm := m.timexMode()
 	if sx < 0 || sx >= 256 || sy < 0 || sy >= 192 {
-		idx = 16 + m.border
+		border := m.border
+		if tm&4 != 0 {
+			// Hi-res: the border is the paper of the port $FF colour
+			// attribute (zxula.vhd border_clr_tmx), bright.
+			at := timexHiResAttr(m.portFF)
+			border = at >> 3 & 7
+			if !next {
+				border += 8
+			}
+		}
+		idx = 16 + border
 		if next {
 			// zxula.vhd "ULAnext", border branch: paper base 128 + the border
 			// colour (attr bits 5-3, which hold it in the border); format
 			// $FF takes the fallback colour instead.
-			idx = 128 + m.border
+			idx = 128 + border&7
 			bgnd = m.Regs[0x42] == 0xFF
 		}
 		u.border = true
@@ -152,8 +171,14 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 		sx = (sx + int(m.Regs[0x26])) & 0xFF
 		sy = (sy + int(m.Regs[0x27])) % 192
 		addr := (sy&0xC0)<<5 | (sy&7)<<8 | (sy&0x38)<<2 | sx>>3
-		bit := scr[addr]>>(7-uint(sx&7))&1 != 0
-		at := scr[0x1800+(sy>>3)*32+sx>>3]
+		var bit bool
+		var at byte
+		if tm == 0 {
+			bit = scr[addr]>>(7-uint(sx&7))&1 != 0
+			at = scr[0x1800+(sy>>3)*32+sx>>3]
+		} else {
+			bit, at = m.timexFetch(tm, addr, sx, sy, half)
+		}
 		if next {
 			idx, bgnd = ulaNextIndex(at, m.Regs[0x42], bit)
 		} else {
@@ -169,6 +194,59 @@ func (m *Machine) ulaPixel(x, y int) ulaPix {
 	}
 	return m.ulaColour(u, pal, idx, bgnd)
 }
+
+// timexMode is the Timex screen mode, port $FF bits 2-0 (also written
+// through NextReg $69 bits 5-0), as the ULA sees it: zxula.vhd forces it to
+// 0 while the shadow screen is shown ("limit timex modes to bank 5 as bank
+// 7 only has 8k bram"). Bit 0 moves the display file to bank 5 offset
+// $2000, bit 1 is hi-colour, bit 2 hi-res (ports.txt: %000 standard, %001
+// second screen, %010 hi-colour, %110 hi-res).
+func (m *Machine) timexMode() byte {
+	if m.p7ffd&8 != 0 {
+		return 0
+	}
+	return m.portFF & 7
+}
+
+// timexHiResAttr is the attribute every hi-res pixel and the border use:
+// bright, ink = port $FF bits 5-3, paper = its complement (zxula.vhd
+// border_clr_tmx = "01" & not ff(5:3) & ff(5:3)).
+func timexHiResAttr(ff byte) byte {
+	c := ff >> 3 & 7
+	return 0x40 | (^c&7)<<3 | c
+}
+
+// timexFetch is the pixel bit and attribute of scrolled screen position
+// (sx, sy) in Timex mode tm (not 0), addr being the standard bitmap offset
+// of the position. zxula.vhd fetches two bytes per 8-pixel column, from
+// bank 5 (pages 10-11): the pixel byte at mode(0)*$2000 + addr and the
+// attribute byte at $2000 + addr when mode(1) is set (hi-colour: one
+// attribute per 8x1 cell) or else at mode(0)*$2000 + $1800 + the cell.
+// With mode(2) (hi-res) the two bytes are 16 pixels of 14 MHz each, pixel
+// byte first, shown with timexHiResAttr; the half-pixel half picks one of
+// the two in each 7 MHz pixel.
+func (m *Machine) timexFetch(tm byte, addr, sx, sy, half int) (bool, byte) {
+	base := int(tm&1) << 13
+	pb := bank5Byte(m, base+addr)
+	var ab byte
+	if tm&2 != 0 {
+		ab = bank5Byte(m, 0x2000+addr)
+	} else {
+		ab = bank5Byte(m, base+0x1800+(sy>>3)*32+sx>>3)
+	}
+	if tm&4 == 0 {
+		return pb>>(7-uint(sx&7))&1 != 0, ab
+	}
+	h := (sx&7)*2 + half
+	b := pb
+	if h >= 8 {
+		b = ab
+	}
+	return b>>(7-uint(h&7))&1 != 0, timexHiResAttr(m.portFF)
+}
+
+// bank5Byte is the byte at offset off (0-$3FFF) of bank 5.
+func bank5Byte(m *Machine, off int) byte { return m.pages[10+off>>13][off&(PageSize-1)] }
 
 // ulaColour completes u with palette entry idx (or the fallback colour when
 // bgnd) and the global transparency and "disable ULA" tests.
@@ -370,7 +448,7 @@ func (m *Machine) renderRow(y int) {
 	st := m.mixSetup()
 	m.mixRow(&st, y, ula, true, tm, sp, l2, m.fb[y*ScreenW*4:(y+1)*ScreenW*4], 4)
 	if w != nil {
-		m.wideRow(y, l2Wide, tmWide, &st)
+		m.wideRow(y, l2Wide, tmWide, m.timexMode()&4 != 0, &st)
 	}
 }
 
