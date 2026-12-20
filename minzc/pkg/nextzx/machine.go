@@ -142,6 +142,12 @@ type Machine struct {
 	keys      *spectrum.Keyboard // port $FE key matrix (SetKey)
 	Trace     func(pc uint16)    // optional per-instruction hook
 	NextReg   func(reg, v byte, frame uint64, t int)
+	// PortOut is an optional hook on every I/O write, by the CPU or the
+	// DMA, with the port, the value, the frame and the T-state (for a DMA
+	// write the clock of its read cycle). Observation only: the write is
+	// decoded as without it. It sees the writes to ports the model does not
+	// decode too, such as the DAC ports.
+	PortOut func(a uint16, v byte, frame uint64, t int)
 
 	timing   VideoTiming
 	frameSpd int // speed multiplier latched at the frame start
@@ -859,6 +865,9 @@ func (m *Machine) in(a uint16) byte {
 }
 
 func (m *Machine) out(a uint16, v byte) {
+	if m.PortOut != nil {
+		m.PortOut(a, v, m.frames, m.CPU.Tstates)
+	}
 	if m.prof != nil && m.prof.tagMatch(a) {
 		m.prof.setTag(v) // the port is not decoded otherwise
 	}

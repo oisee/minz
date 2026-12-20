@@ -44,7 +44,10 @@ package nextzx
 // adds n / rate seconds of CPU time when a rate is set (SetSDRate), so
 // streaming programs can be timed against a modelled card speed (esxDOS file
 // reads on a real Next measured 437000-730000 bytes per second, by block
-// size and card). The default rate is unlimited (no extra time). UNVERIFIED: the real per-call time of
+// size and card). The default rate is unlimited (no extra time). An active
+// zxnDMA keeps running inside that time (dma.go dmaDuring): its bytes land at
+// their own clocks and the clocks it holds the bus lengthen the call, as the
+// firmware's code would be held on the machine. UNVERIFIED: the real per-call time of
 // the firmware is not documented and not modelled. Registers the document
 // lists as changed but gives no value for (AF, BC, DE, HL besides the
 // results) are left as they were.
@@ -218,7 +221,7 @@ func (m *Machine) esxCall() {
 	}
 	charge := func(n int) {
 		if fs.rate > 0 && n > 0 {
-			c.Tstates += int(float64(n) * m.timing.ClockHz * float64(m.Speed()) / fs.rate)
+			m.dmaDuring(int(float64(n) * m.timing.ClockHz * float64(m.Speed()) / fs.rate))
 		}
 	}
 	switch fn {
