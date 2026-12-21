@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -178,4 +179,80 @@ func TestParseWindowSpec(t *testing.T) {
 	if _, err := resolveMark(syms, "c"); err == nil {
 		t.Fatal("missing marker must fail")
 	}
+}
+
+// TestAssertWindowWovenBeeper runs the woven beeper example (@at, stage 2a
+// of ADR 0061): both OUTs of every scanline come 112 T apart and every
+// scanline takes 224 T; a window one T off fails; the same work without
+// @at (and the loop written out by hand) misses the window; and the woven
+// background computes the right colour for every line.
+func TestAssertWindowWovenBeeper(t *testing.T) {
+	src := exampleSource(t, "exact_weave_beeper.nanz")
+	out, err := runWindows(t, src, 3, "edge@edge=224..224", "tone@tone=224..224", "edge@tone=112..112")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if strings.Count(out, "slack 0 T early / 0 T late") != 3 {
+		t.Fatalf("report: %s", out)
+	}
+	// One T off fails.
+	out, err = runWindows(t, src, 2, "edge@tone=113..113")
+	if err == nil || !strings.Contains(out, "measured 112..112 T") {
+		t.Fatalf("a window one T late must fail:\n%s", out)
+	}
+	// Without the weaver: same statements in source order.
+	plain := regexp.MustCompile(`@at\(\d+\) `).ReplaceAllString(src, "")
+	plain = strings.Replace(plain, "  for k in 0..6 {\n    h = h + k\n  }\n", "  h = h + 0\n  h = h + 1\n  h = h + 2\n  h = h + 3\n  h = h + 4\n  h = h + 5\n", 1)
+	if plain == src || strings.Contains(plain, "for k") {
+		t.Fatal("could not derive the unwoven program")
+	}
+	out, err = runWindows(t, plain, 2, "edge@edge=224..224", "edge@tone=112..112")
+	if err == nil || !strings.Contains(out, "edge@tone=112..112: FAIL") {
+		t.Fatalf("without @at the tone/edge distance must differ:\n%s", out)
+	}
+	// The background: at each edge the OUT writes the new colour, one less
+	// than the line before (mod 8), and the tone writes the old colour with
+	// the beeper bit. Two frames, from the first frame start.
+	m, syms := windowMachine(t, src)
+	edge, tone := markAddr(t, syms, "edge"), markAddr(t, syms, "tone")
+	var edges, tones []byte
+	m.SetExecTrap(min(edge, tone), max(edge, tone), func(pc uint16) bool {
+		a := byte(m.CPU.AF() >> 8)
+		switch pc {
+		case edge:
+			edges = append(edges, a)
+		case tone:
+			tones = append(tones, a)
+		}
+		return false
+	})
+	for i := 0; i < 3; i++ {
+		m.RunFrame()
+	}
+	if len(edges) < 2*192 || len(tones) != len(edges) {
+		t.Fatalf("%d edges, %d tones", len(edges), len(tones))
+	}
+	colour := byte(1)
+	for i := range edges {
+		if tones[i] != colour|0x10 {
+			t.Fatalf("line %d: tone wrote %#x, want %#x", i, tones[i], colour|0x10)
+		}
+		colour = (colour + 15) & 7
+		if edges[i] != colour {
+			t.Fatalf("line %d: edge wrote %#x, want %#x", i, edges[i], colour)
+		}
+	}
+	if frames := m.Memory.Read(syms["frames"]); int(frames) != len(edges)/192 {
+		t.Fatalf("frames = %d after %d lines", frames, len(edges))
+	}
+}
+
+// markAddr finds the address of @mark(name).
+func markAddr(t *testing.T, syms map[string]uint16, name string) uint16 {
+	t.Helper()
+	a, err := resolveMark(syms, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }

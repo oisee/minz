@@ -2,8 +2,10 @@
 
 ## Status
 
-Stage 1 accepted (this change, issue #431). Stages 2a–2d proposed.
-Date: 2026-12-20.
+Stage 1 accepted (issue #431). Stage 2a implemented (`@at` and the
+weaver, see below and [Exact_Time.md](../Exact_Time.md)). Stages 2b–2d
+proposed.
+Date: 2026-12-20; stage 2a 2026-12-21.
 
 ## Context
 
@@ -75,10 +77,31 @@ a fixed quantum (for example add a constant to a counter that measures
 time in loop turns). `@slices(exact N)` makes every call of a sliced
 function cost exactly N.
 
+### Stage 2a (implemented)
+
+- `@at(T)` / `@at(LO..HI)` on a statement of an `@exact` function body or
+  an `@exact(N)` loop body; the anchor is the statement's first port
+  access, else its first non-stack store.
+- Units are the final image's instructions and its balanced branches;
+  dependencies come from `pkg/z80effects` (registers, flags, memory with
+  constant addresses told apart, ports in order, calls and interrupt
+  changes as barriers). `for` loops with literal bounds in such a region
+  are unrolled by the front end; other loops are refused.
+- Exact scheduler: list scheduling in source order, then branch and bound
+  over (time, placed units, known flags) with memoisation; objective: all
+  windows hold, least filler before the last anchor, ties by source order.
+  Infeasible windows fail the build with the statements, windows and the
+  times their dependencies allow.
+- The cost report proves each anchor's time on the final image; code
+  without `@at` compiles as before.
+- Simplification against the model above: hard windows only; register
+  ownership stays as the allocator left it (no renaming), so code that
+  shares a register with a timed statement keeps its source order.
+
 ### Stages
 
 - **2a** weaver for a background task with a constant trip count
-  (unrolled); proves the solver; checked in mzx.
+  (unrolled); proves the solver; checked in mzx. Done.
 - **2b** coroutine background (`yield`, resume in a `JP` operand),
   `costof()`, `@slices(exact N)`, `@regs(alt)`.
 - **2c** importance, tolerance, `@optional`, grouping and order.

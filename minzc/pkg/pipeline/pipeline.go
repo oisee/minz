@@ -28,6 +28,7 @@ import (
 	"github.com/minz/minzc/pkg/mir2"
 	"github.com/minz/minzc/pkg/mir2llvm"
 	"github.com/minz/minzc/pkg/mir2wasm"
+	"github.com/minz/minzc/pkg/wcet"
 	"github.com/minz/minzc/pkg/z80asm"
 )
 
@@ -59,6 +60,8 @@ type Steps struct {
 	// report then uses known flag values (wcet.Facts.FlagPrune).
 	Exact  map[string]int64
 	timing bool
+	// Timed holds the woven @at statements of each @exact function.
+	Timed map[string][]wcet.TimedResult
 
 	UnsignedPairComparePolicy mir2.UnsignedPairComparePolicy // resolved policy replayed by native re-codegen
 	DisableLoopRotation       bool                           // replayed by native re-codegen

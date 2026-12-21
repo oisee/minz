@@ -13,6 +13,9 @@ version of cycle-exact code in MinZ (issue #431):
 - `@mark("name")`: a label in the image, for timing checks.
 - `mzx --assert-window`: the emulator checks that each marked point runs
   inside a window of T-states after an anchor, and reports the slack.
+- `@at(T)` / `@at(LO..HI)` on a statement inside an exact region: the
+  compiler weaves the region's other code around it so that the statement's
+  port write (or store) happens at that time (ADR 0061 stage 2a).
 
 Everything is proved on the **final Z80 image** with the cost report
 ([Cost report](Cost_Report.md), ADR 0057), the same analysis as
@@ -20,10 +23,9 @@ Everything is proved on the **final Z80 image** with the cost report
 model.
 
 Not in this version: self-accounting for code that cannot be balanced
-statically (a counter and a compensating jump into a sled), weaving a timed
-and an untimed process, contended timing (48K/128K ULA contention). A woven
-beeper (the second half of the issue's acceptance example) needs the weave
-and is left for later.
+statically (a counter and a compensating jump into a sled), background work
+that is not straight code once constant loops are unrolled (a coroutine
+background, ADR 0061 stage 2b), contended timing (48K/128K ULA contention).
 
 ## `@exact` and `@exact(N)`
 
@@ -225,6 +227,122 @@ Timing is the emulator's: uncontended on `--model pentagon`. On `48k` and
 `128k` contention applies, which the cost report does not model. Keep
 interrupts off (`DI`) inside exact code.
 
+## `@at`: timed statements and weaving
+
+```nanz
+@exact
+fun scanline() {
+  @at(21) @mark("tone") asm z80 { LD A, (cur) / SET 4, A / OUT (0xFE), A }
+  var h: u8 = cur
+  for k in 0..6 {
+    h = h + k
+  }
+  cur = h & 7
+  @at(133) @mark("edge") asm z80 { LD A, (cur) / OUT (0xFE), A }
+}
+```
+
+`@at(T)` or `@at(LO..HI)` stands before a statement of an **exact
+region**: the body of an `@exact` function, or the body of an `@exact(N)`
+loop (the innermost one around the statement). T is in T-states from the
+start of the region's body: the function's first instruction, or the first
+instruction of the loop body (one iteration starts there). The statement is
+**timed**; every other instruction of the region is **background**.
+
+The **anchor** of a timed statement is its first instruction with an effect
+outside the CPU: its first port access (`IN`/`OUT` family), otherwise its
+first memory store that is not a push. The anchor must start inside the
+window; the rest of the statement is code like any other. `@mark("x")`
+inside the timed statement, or written directly before or after `@at(...)`,
+labels the anchor itself, so `mzx --assert-window` measures what the window
+promises.
+
+### What the compiler does
+
+On the final image, after the usual balancing (branches only, no padding
+of targets yet):
+
+1. The region's body becomes a list of **units**: one per instruction, and
+   one per balanced `if` (the branch, both arms and their trampolines, with
+   one fixed cost). A `for` with literal bounds inside a region that holds
+   `@at` is unrolled by the front end (up to 64 turns) with the loop
+   variable replaced by its value; a loop that remains is refused.
+2. **Dependencies** keep the source order of every pair of units that
+   share a register or a flag (read/write, write/read, write/write), of
+   memory accesses where one writes (unless both addresses are distinct
+   constants; addresses through `HL`, `DE`, `BC`, `IX`, `IY` count as
+   constant when the source order loaded the pair with a constant), of port
+   accesses, and of calls, interrupt changes and unknown instructions with
+   everything.
+3. A **scheduler** looks for an order within the dependencies and
+   **fillers** (the stage-1 fillers, which touch no live register or flag)
+   so that every anchor starts in its window and the body takes exactly the
+   time its region leaves for it: `N` minus the loop control for an
+   `@exact(N)` loop, `N` minus the return for an `@exact(N)` function, its
+   own length for a plain `@exact` function. Fillers go just before an
+   anchor and at the end of the body. Among the schedules that work it
+   takes the one with the least filler before the last anchor (background
+   work as early as possible), ties broken by source order. The search is
+   exact: list scheduling in source order first, then branch and bound over
+   (time, units placed, known flags), so "no schedule" is a proof, not a
+   heuristic giving up (a step limit exists and says so when it is hit).
+4. The body is rewritten in the new order, balanced as usual (targets
+   padded), and the cost report proves each anchor's time on the final
+   image: one cost on every path from the start of the region, inside the
+   window.
+
+The `.a80` header of the function lists the result:
+
+```
+; exact: 154 T per call (balanced on the final image)
+; timed: exact_weave_beeper.nanz:31 @at(21): OUT ($FE),A starts at 21 T (woven)
+; timed: exact_weave_beeper.nanz:40 @at(133): OUT ($FE),A starts at 133 T (woven)
+```
+
+With `--emit-costs`, the function's entry has `"timed": [{"at": ..., "lo":
+..., "hi": ..., "t": ..., "anchor": ...}]`.
+
+### Writing woven code
+
+- Two statements that use the same register keep their order: in 2a
+  there is no register renaming. Code in the Z80's A register (almost all
+  arithmetic) therefore stays where the source puts it relative to a timed
+  statement that also uses A. Write background work between the timed
+  statements it should run between; the weaver then moves what is free,
+  pads the gaps and proves the times.
+- A gap of 1-3 T has no filler, and 5, 6 or 7 T need a free register or a
+  known flag. Not every window can be met; the error says why (below).
+- An inline `asm` block that writes A makes the allocator keep every value
+  that lives across it out of the general registers (its clobber list is
+  trusted as before). In a loop body this spills the loop counter; putting
+  the timed statements into a small `@exact` function called once per line
+  keeps the loop control in registers.
+
+### When there is no schedule
+
+The build fails and names the conflicting statements:
+
+```
+the body of f: cannot place the timed statements: t.nanz:7 @at(13): its anchor
+OUT ($FE),A at .mark_out can start at 33 T or later given its dependencies
+(33 T of work must run before it)
+```
+
+| Message | When |
+|---|---|
+| `... @at(W): its anchor X can start at E..L T given its dependencies (...)` | the window misses everything the dependencies allow (E: all work it depends on runs first; L: all work that depends on it runs after) |
+| `... @at(A) and ... @at(B): the second anchor (...) must follow the first (...) by at least D T, the windows allow at most M T` | two timed statements closer than the work between them |
+| `no order of the body and safe fillers puts every anchor in its window (...)` | each window alone is reachable, together they are not (typically a 1-3 T gap), with each statement's reachable range |
+| `a loop remains in the woven body at .L, N turns` | a loop the front end did not unroll (more than 64 turns, `break`, a bound that is not a literal, a `while`) |
+| `the anchor X is inside a branch` | the timed statement's anchor is in an `if` |
+| `the timed statement has no port access and no memory store to time` | nothing to anchor |
+| `@at needs an @exact function (or an @exact(N) loop inside one) around it` | `@at` elsewhere |
+| `@at times a statement with an effect; a declaration has none` | `@at var ...` |
+| `an iteration takes I T (body B T, loop control C T), D T over @exact(N)` | the background alone does not fit |
+
+Code without `@at` compiles exactly as before: the weave runs only for
+images that hold `@at` statements.
+
 ## Examples
 
 - [`examples/nanz/exact_border_stripes.nanz`](../examples/nanz/exact_border_stripes.nanz):
@@ -236,6 +354,14 @@ interrupts off (`DI`) inside exact code.
 - [`examples/nanz/exact_mark_window.nanz`](../examples/nanz/exact_mark_window.nanz):
   an `@exact` function with a data-dependent branch writes the port the same
   number of T after a sync point every frame.
+- [`examples/nanz/exact_weave_beeper.nanz`](../examples/nanz/exact_weave_beeper.nanz):
+  border stripes with a woven beeper. Each 224 T scanline writes port 254
+  twice, `@at(21)` (old colour, beeper bit set) and `@at(133)` (new colour,
+  beeper bit clear); the next colour, with a constant inner loop, is woven
+  into the gap. `mzx --assert-window edge@edge=224..224
+  --assert-window tone@tone=224..224 --assert-window edge@tone=112..112`
+  passes with zero slack; `edge@tone=113..113` fails; the same statements
+  without `@at` measure 108 T.
 
 ## Refusals
 

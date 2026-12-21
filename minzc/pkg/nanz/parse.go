@@ -551,6 +551,7 @@ type parser struct {
 	delayDeclared *bool
 	inExactFun    bool // parsing the body of an @exact function
 	exactLoops    int  // @exact(N) loops numbered so far
+	timedStmts    int  // @at statements numbered so far
 
 	methodCalls      []methodCallSite
 	literalTypeErr   error   // delayed diagnostic after forward signatures are known
@@ -4385,6 +4386,9 @@ func (p *parser) parseStmt() (stmt hir.Stmt, err error) {
 			}
 			if name.val == "exact" {
 				return p.parseExactLoop()
+			}
+			if name.val == "at" {
+				return p.parseAt()
 			}
 		}
 	}
