@@ -78,6 +78,9 @@ type FuncCost struct {
 	// Exact is the cost of an @exact function, equal to Min and Max
 	// (docs/Exact_Time.md); absent for other functions.
 	Exact *int64 `json:"exact,omitempty"`
+	// Timed lists the woven @at statements of an @exact function with the
+	// proved start of each anchor (docs/Exact_Time.md); absent otherwise.
+	Timed []TimedResult `json:"timed,omitempty"`
 }
 
 // SliceCost is the iteration count the compiler chose for a @slices

@@ -66,6 +66,10 @@ type ExactRequest struct {
 	Pending map[string]bool
 	// Round numbers the labels this round creates.
 	Round int
+	// NoTarget balances branches only: no @exact(N) loop header or
+	// function target is padded. The weaver (weave.go) runs on such a
+	// product and fills the remaining time itself.
+	NoTarget bool
 }
 
 // Balance runs one balancing round on the function of req. source is the
@@ -114,62 +118,15 @@ func (b *balancer) newLabel(kind string) string {
 }
 
 func (b *balancer) run() (*ExactResult, error) {
-	a, f := b.a, b.f
-	s := &summary{}
-	for _, r := range a.patched[f] {
-		s.reasons = addReason(s.reasons, r)
+	waiting, err := b.setup()
+	if err != nil {
+		return nil, err
 	}
-	if a.inSCC[f] != nil {
-		return nil, fmt.Errorf("is recursive; exact code cannot recurse")
-	}
-	nodes := a.reach(f)
-	if len(nodes) == 0 {
-		return nil, fmt.Errorf("has no code at its entry")
-	}
-	b.last = a.p.Nodes[nodes[len(nodes)-1]]
-	edges := a.foldEdges(f, nodes, s)
-	g := newGraph(f.Entry, nodes, edges)
-	if !g.reducible() {
-		return nil, fmt.Errorf("has irreducible control flow")
-	}
-	loops := g.loops()
-	byHead := map[int]*loop{}
-	for _, l := range loops {
-		byHead[l.head] = l
-	}
-	a.pruneGuards(f, edges, byHead)
-	for _, l := range loops {
-		a.summarize(f, g, l, byHead, s)
-	}
-	if len(s.reasons) > 0 {
-		return nil, fmt.Errorf("no exact cost: %s", strings.Join(s.reasons, "; "))
-	}
-	b.g, b.byHead, b.loops = g, byHead, loops
-	for _, pc := range nodes {
-		for _, e := range edges[pc] {
-			if e.callee >= 0 && e.c.min != e.c.max {
-				name := a.p.label(e.callee)
-				if callee := a.p.entries[e.callee]; callee != nil {
-					name = callee.Name
-				}
-				if b.req.Pending[name] {
-					return &ExactResult{Waiting: true}, nil
-				}
-				return nil, fmt.Errorf("calls %s at %s, which takes %d..%d T; @exact calls only functions whose cost is exact", name, a.p.label(pc), e.c.min, e.c.max)
-			}
-		}
-	}
-	for _, l := range loops {
-		t := l.report.Trips
-		if t == nil {
-			return nil, fmt.Errorf("loop at %s: trip count not proved (a data-dependent loop has no exact cost)", l.report.Label)
-		}
-		if t[0] != t[1] {
-			return nil, fmt.Errorf("loop at %s runs %d..%d times (more than one exit); exact code needs a constant trip count", l.report.Label, t[0], t[1])
-		}
+	if waiting {
+		return &ExactResult{Waiting: true}, nil
 	}
 	b.changed = map[int]bool{}
-	for _, l := range loops { // innermost first
+	for _, l := range b.loops { // innermost first
 		if err := b.region(l.head, l.members, b.skipFor(l)); err != nil {
 			return nil, err
 		}
@@ -180,18 +137,24 @@ func (b *balancer) run() (*ExactResult, error) {
 	if len(b.edits) > 0 {
 		return b.result(0), nil
 	}
-	if err := b.iterations(loops); err != nil {
-		return nil, err
+	f, g := b.f, b.g
+	if !b.req.NoTarget {
+		if err := b.iterations(b.loops); err != nil {
+			return nil, err
+		}
+		if len(b.edits) > 0 {
+			return b.result(0), nil
+		}
 	}
-	if len(b.edits) > 0 {
-		return b.result(0), nil
-	}
-	total, ok := g.walk(f.Entry, noHead, nil, byHead, nil)[exitPC]
+	total, ok := g.walk(f.Entry, noHead, nil, b.byHead, nil)[exitPC]
 	if !ok {
 		return nil, fmt.Errorf("never returns")
 	}
 	if total.min != total.max {
 		return nil, fmt.Errorf("paths still differ after balancing: %d..%d T", total.min, total.max)
+	}
+	if b.req.NoTarget {
+		return b.result(total.max), nil
 	}
 	if b.req.Target > 0 && total.max > b.req.Target {
 		return nil, fmt.Errorf("takes %d T, %d T over @exact(%d)", total.max, total.max-b.req.Target, b.req.Target)
@@ -203,6 +166,67 @@ func (b *balancer) run() (*ExactResult, error) {
 		return b.result(0), nil
 	}
 	return b.result(total.max), nil
+}
+
+// setup analyses the function: its graph, loops and their summaries. It
+// refuses what has no exact cost; waiting reports a call to an @exact
+// function that is not balanced yet.
+func (b *balancer) setup() (waiting bool, err error) {
+	a, f := b.a, b.f
+	s := &summary{}
+	for _, r := range a.patched[f] {
+		s.reasons = addReason(s.reasons, r)
+	}
+	if a.inSCC[f] != nil {
+		return false, fmt.Errorf("is recursive; exact code cannot recurse")
+	}
+	nodes := a.reach(f)
+	if len(nodes) == 0 {
+		return false, fmt.Errorf("has no code at its entry")
+	}
+	b.last = a.p.Nodes[nodes[len(nodes)-1]]
+	edges := a.foldEdges(f, nodes, s)
+	g := newGraph(f.Entry, nodes, edges)
+	if !g.reducible() {
+		return false, fmt.Errorf("has irreducible control flow")
+	}
+	loops := g.loops()
+	byHead := map[int]*loop{}
+	for _, l := range loops {
+		byHead[l.head] = l
+	}
+	a.pruneGuards(f, edges, byHead)
+	for _, l := range loops {
+		a.summarize(f, g, l, byHead, s)
+	}
+	if len(s.reasons) > 0 {
+		return false, fmt.Errorf("no exact cost: %s", strings.Join(s.reasons, "; "))
+	}
+	b.g, b.byHead, b.loops = g, byHead, loops
+	for _, pc := range nodes {
+		for _, e := range edges[pc] {
+			if e.callee >= 0 && e.c.min != e.c.max {
+				name := a.p.label(e.callee)
+				if callee := a.p.entries[e.callee]; callee != nil {
+					name = callee.Name
+				}
+				if b.req.Pending[name] {
+					return true, nil
+				}
+				return false, fmt.Errorf("calls %s at %s, which takes %d..%d T; @exact calls only functions whose cost is exact", name, a.p.label(pc), e.c.min, e.c.max)
+			}
+		}
+	}
+	for _, l := range loops {
+		t := l.report.Trips
+		if t == nil {
+			return false, fmt.Errorf("loop at %s: trip count not proved (a data-dependent loop has no exact cost)", l.report.Label)
+		}
+		if t[0] != t[1] {
+			return false, fmt.Errorf("loop at %s runs %d..%d times (more than one exit); exact code needs a constant trip count", l.report.Label, t[0], t[1])
+		}
+	}
+	return false, nil
 }
 
 func (b *balancer) result(cost int64) *ExactResult {
