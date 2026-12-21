@@ -1,0 +1,57 @@
+// Border stripes with a woven beeper tone (docs/Exact_Time.md, @at)
+//
+// Every scanline takes exactly 224 T (Pentagon / 48K timing) and writes the
+// border port twice, 112 T apart:
+//
+//   "tone"  @at(21):  the stripe colour of the line before, beeper bit set;
+//   "edge"  @at(133): the new stripe colour, beeper bit clear.
+//
+// So the beeper bit (bit 4 of port 254) toggles every 112 T, a square wave
+// of 224 T per period, and the colour changes once per line (each line's
+// colour is the last one minus 1). Between the two OUTs runs background
+// work, the next colour, with a constant inner loop that the compiler
+// unrolls. The compiler weaves it: it moves the background into the gap,
+// fills what is left with safe fillers and proves both OUT times on the
+// final image.
+//
+// Build and check (uncontended timing: use the Pentagon model):
+//   mz exact_weave_beeper.nanz -o weave.sna
+//   mz exact_weave_beeper.nanz -o weave.a80 --emit-costs weave.json
+//   mza weave.a80 -o weave.bin -s weave.sym
+//   mzx --model pentagon --snapshot weave.sna --frames 5 --symbols weave.sym \
+//       --assert-window edge@edge=224..224 --assert-window tone@edge=112..112
+// weave.a80 shows the woven body of scanline() and its "; timed:" lines;
+// weave.json shows the loop's "iter": [224, 224] and scanline's "timed".
+
+global cur: u8 = 1   // stripe colour, bits 0-2
+global frames: u8 = 0
+
+@exact
+fun scanline() {
+  @at(21) @mark("tone") asm z80 { LD A, (cur) / SET 4, A / OUT (0xFE), A }
+  // Background: the next colour. Written here, between the two OUTs,
+  // because it uses A as they do: the weaver keeps the order of code that
+  // shares a register, and places and pads the rest.
+  var h: u8 = cur
+  for k in 0..6 {
+    h = h + k
+  }
+  cur = h & 7
+  @at(133) @mark("edge") asm z80 { LD A, (cur) / OUT (0xFE), A }
+}
+
+@exact
+fun stripes() {
+  @exact(224) for i in 0..192 {
+    scanline()
+  }
+}
+
+fun main() {
+  loop {
+    // The ROM's frame interrupt needs IY; wait for it, then run with DI.
+    asm z80 { LD IY, 0x5C3A / IM 1 / EI / HALT / DI }
+    stripes()
+    frames = frames + 1
+  }
+}

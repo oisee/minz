@@ -52,6 +52,9 @@ func (p *parser) parseExactFun() (*hir.Func, error) {
 	if f.Body == nil {
 		return nil, fmt.Errorf("%s: @exact needs a function with a body", pos)
 	}
+	if hasTimed(f.Body) {
+		hir.UnrollConstantRanges(f.Body, isExactLoop)
+	}
 	f.Exact = &hir.Exact{Target: target, File: p.name, Line: attr.line}
 	// An exact function keeps its own body: no inliner copies a function
 	// with inline assembly into its callers, where it would not be balanced.
@@ -182,12 +185,139 @@ func (p *parser) parseExactLoop() (hir.Stmt, error) {
 	if body == nil {
 		return nil, fmt.Errorf("%s: @exact(%d) supports `for i in A..B`, `while` and `loop`", pos, n)
 	}
+	if hasTimed(body) {
+		hir.UnrollConstantRanges(body, isExactLoop)
+	}
 	p.exactLoops++
 	id := p.exactLoops
 	begin := &hir.AsmStmt{Target: "z80", Code: fmt.Sprintf("; @exact-iter %d %d %s", id, n, p.markerPos(at.line)), ClobberAuto: true}
 	end := &hir.AsmStmt{Target: "z80", Code: fmt.Sprintf("; @exact-iter-end %d", id), ClobberAuto: true}
 	body.Body = append(append([]hir.Stmt{begin}, body.Body...), end)
 	return st, nil
+}
+
+// parseAt parses `@at(T) stmt` or `@at(LO..HI) stmt` inside an exact
+// region: the anchor of stmt (its first port access, else its first memory
+// store) starts T, or LO..HI, T-states after the start of the region's body
+// (an @exact function's body, or one iteration of an @exact(N) loop). The
+// statement is bracketed by markers; the weaver (pkg/wcet) reorders the
+// region's code on the final image. `@at(...) @mark("x") stmt` marks the
+// anchor.
+func (p *parser) parseAt() (hir.Stmt, error) {
+	at := p.l.next() // @
+	p.l.next()       // at
+	pos := fmt.Sprintf("%s:%d", p.name, at.line)
+	usage := fmt.Errorf("%s: expected @at(T) or @at(LO..HI) with integer T-states from the start of the exact region", pos)
+	if _, err := p.l.eat(tokLParen); err != nil {
+		return nil, usage
+	}
+	num := func() (int64, error) {
+		tok, err := p.l.eat(tokInt)
+		if err != nil {
+			return 0, usage
+		}
+		v, err := strconv.ParseInt(tok.val, 0, 64)
+		if err != nil || v < 0 || v > maxBudget {
+			return 0, usage
+		}
+		return v, nil
+	}
+	lo, err := num()
+	if err != nil {
+		return nil, err
+	}
+	hi := lo
+	if p.l.is(tokDotDot) {
+		p.l.next()
+		if hi, err = num(); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := p.l.eat(tokRParen); err != nil {
+		return nil, usage
+	}
+	if hi < lo {
+		return nil, fmt.Errorf("%s: @at(%d..%d): the window ends before it starts", pos, lo, hi)
+	}
+	if !p.inExactFun {
+		return nil, fmt.Errorf("%s: @at needs an @exact function (or an @exact(N) loop inside one) around it", pos)
+	}
+	var stmts []hir.Stmt
+	if p.l.is(tokAt) && p.l.peekN(1).kind == tokIdent && p.l.peekN(1).val == "mark" {
+		mark, err := p.parseMark()
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, mark)
+	}
+	if p.l.is(tokAt) && p.l.peekN(1).kind == tokIdent && p.l.peekN(1).val == "at" {
+		return nil, fmt.Errorf("%s: one @at per statement", pos)
+	}
+	st, err := p.parseStmt()
+	if err != nil {
+		return nil, err
+	}
+	switch st.(type) {
+	case *hir.VarDeclStmt, *hir.TupleLetStmt:
+		return nil, fmt.Errorf("%s: @at times a statement with an effect; a declaration has none", pos)
+	case *hir.ForRangeStmt, *hir.WhileStmt:
+		return nil, fmt.Errorf("%s: @at times one statement, not a loop", pos)
+	}
+	p.timedStmts++
+	id := p.timedStmts
+	begin := &hir.AsmStmt{Target: "z80", Code: fmt.Sprintf("; @at %d %d %d %s", id, lo, hi, p.markerPos(at.line)), ClobberAuto: true}
+	end := &hir.AsmStmt{Target: "z80", Code: fmt.Sprintf("; @at-end %d", id), ClobberAuto: true}
+	stmts = append(append([]hir.Stmt{begin}, stmts...), st, end)
+	return &hir.Block{Body: stmts}, nil
+}
+
+// hasTimed reports @at statements in b outside nested @exact(N) loops.
+func hasTimed(b *hir.Block) bool {
+	found := false
+	var visit func(b *hir.Block)
+	visit = func(b *hir.Block) {
+		if b == nil {
+			return
+		}
+		for _, s := range b.Body {
+			if isExactLoop(s) {
+				continue
+			}
+			switch x := s.(type) {
+			case *hir.AsmStmt:
+				if strings.HasPrefix(x.Code, "; @at ") {
+					found = true
+				}
+			case *hir.Block:
+				visit(x)
+			case *hir.IfStmt:
+				visit(x.Then)
+				visit(x.Else)
+			case *hir.WhileStmt:
+				visit(x.Body)
+			case *hir.ForRangeStmt:
+				visit(x.Body)
+			}
+		}
+	}
+	visit(b)
+	return found
+}
+
+// isExactLoop reports an @exact(N) loop (its body starts with the marker).
+func isExactLoop(s hir.Stmt) bool {
+	var body *hir.Block
+	switch x := s.(type) {
+	case *hir.ForRangeStmt:
+		body = x.Body
+	case *hir.WhileStmt:
+		body = x.Body
+	}
+	if body == nil || len(body.Body) == 0 {
+		return false
+	}
+	a, ok := body.Body[0].(*hir.AsmStmt)
+	return ok && strings.HasPrefix(a.Code, "; @exact-iter ")
 }
 
 // markerPos is "file:line" for an assembly marker comment: the file's base

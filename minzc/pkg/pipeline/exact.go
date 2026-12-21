@@ -118,53 +118,20 @@ func finishTiming(s *Steps, exact []*hir.Func) error {
 	if len(exact) == 0 {
 		return nil
 	}
-	costs := map[string]int64{}
-	done := map[string]bool{}
-	for round := 1; len(done) < len(exact); round++ {
-		if round > maxExactRounds {
-			f := exact[0]
-			return fmt.Errorf("%s: %s: @exact: balancing did not settle after %d rounds", f.Exact.Pos(), f.Name, maxExactRounds)
+	weave := wcet.HasTimed(s.Assembly)
+	if weave {
+		// @at statements: balance branches only, weave each timed region
+		// into the time its region leaves, then balance as usual.
+		if _, err := balanceExact(s, exact, retLive, true, false); err != nil {
+			return err
 		}
-		source, _, prog, err := assembleForTiming(s)
-		if err != nil {
-			f := exact[0]
-			return fmt.Errorf("%s: %s: @exact: %w", f.Exact.Pos(), f.Name, err)
+		if err := weaveExact(s, exact, retLive); err != nil {
+			return err
 		}
-		facts := imageCostFacts(*s, prog)
-		pending := map[string]bool{}
-		for _, f := range exact {
-			if !done[f.Name] {
-				pending[f.Name] = true
-			}
-		}
-		var edits []wcet.ExactEdit
-		var errs []string
-		progress := false
-		for _, f := range exact {
-			if done[f.Name] {
-				continue
-			}
-			res, err := wcet.Balance(prog, facts, source, wcet.ExactRequest{Name: f.Name, RetLive: retLive(f.Name), Target: f.Exact.Target, Round: round, Pending: pending})
-			switch {
-			case err != nil:
-				errs = append(errs, fmt.Sprintf("%s: %s: @exact: %v", f.Exact.Pos(), f.Name, err))
-			case res.Waiting:
-			case len(res.Edits) == 0:
-				costs[f.Name], done[f.Name], progress = res.Cost, true, true
-			default:
-				edits, progress = append(edits, res.Edits...), true
-			}
-		}
-		if len(errs) > 0 {
-			return fmt.Errorf("%s", strings.Join(errs, "\n"))
-		}
-		if !progress {
-			f := exact[0]
-			return fmt.Errorf("%s: %s: @exact: the @exact functions call each other in a cycle", f.Exact.Pos(), f.Name)
-		}
-		if len(edits) > 0 {
-			applyTimingEdits(s, source, edits)
-		}
+	}
+	costs, err := balanceExact(s, exact, retLive, false, weave)
+	if err != nil {
+		return err
 	}
 	// The proof is the cost report of the product, like any budget.
 	report, err := CostReport(*s)
@@ -190,9 +157,128 @@ func finishTiming(s *Steps, exact []*hir.Func) error {
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "\n"))
 	}
+	var timed map[string][]wcet.TimedResult
+	if weave {
+		if timed, err = checkTimed(s, exact, retLive); err != nil {
+			return err
+		}
+	}
 	s.Exact = costs
-	s.Assembly = annotateExact(s.Assembly, costs)
+	s.Timed = timed
+	s.Assembly = annotateExact(s.Assembly, costs, timed)
 	return nil
+}
+
+// balanceExact runs balancing rounds until every @exact function is
+// balanced; noTarget balances branches only (before weaving), weaved
+// numbers the labels of the pass after it apart.
+func balanceExact(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Registers, noTarget, weaved bool) (map[string]int64, error) {
+	costs := map[string]int64{}
+	done := map[string]bool{}
+	for round := 1; len(done) < len(exact); round++ {
+		if round > maxExactRounds {
+			f := exact[0]
+			return nil, fmt.Errorf("%s: %s: @exact: balancing did not settle after %d rounds", f.Exact.Pos(), f.Name, maxExactRounds)
+		}
+		source, _, prog, err := assembleForTiming(s)
+		if err != nil {
+			f := exact[0]
+			return nil, fmt.Errorf("%s: %s: @exact: %w", f.Exact.Pos(), f.Name, err)
+		}
+		facts := imageCostFacts(*s, prog)
+		pending := map[string]bool{}
+		for _, f := range exact {
+			if !done[f.Name] {
+				pending[f.Name] = true
+			}
+		}
+		var edits []wcet.ExactEdit
+		var errs []string
+		progress := false
+		for _, f := range exact {
+			if done[f.Name] {
+				continue
+			}
+			// Labels of the pass after weaving must not repeat those of the
+			// pass before it.
+			r := round
+			if weaved {
+				r += maxExactRounds
+			}
+			res, err := wcet.Balance(prog, facts, source, wcet.ExactRequest{Name: f.Name, RetLive: retLive(f.Name), Target: f.Exact.Target, Round: r, Pending: pending, NoTarget: noTarget})
+			switch {
+			case err != nil:
+				errs = append(errs, fmt.Sprintf("%s: %s: @exact: %v", f.Exact.Pos(), f.Name, err))
+			case res.Waiting:
+			case len(res.Edits) == 0:
+				costs[f.Name], done[f.Name], progress = res.Cost, true, true
+			default:
+				edits, progress = append(edits, res.Edits...), true
+			}
+		}
+		if len(errs) > 0 {
+			return nil, fmt.Errorf("%s", strings.Join(errs, "\n"))
+		}
+		if !progress {
+			f := exact[0]
+			return nil, fmt.Errorf("%s: %s: @exact: the @exact functions call each other in a cycle", f.Exact.Pos(), f.Name)
+		}
+		if len(edits) > 0 {
+			applyTimingEdits(s, source, edits)
+		}
+	}
+	return costs, nil
+}
+
+// weaveExact reorders the timed regions of every @exact function (one pass
+// over the balanced product: regions do not overlap).
+func weaveExact(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Registers) error {
+	source, _, prog, err := assembleForTiming(s)
+	if err != nil {
+		f := exact[0]
+		return fmt.Errorf("%s: %s: @exact: %w", f.Exact.Pos(), f.Name, err)
+	}
+	facts := imageCostFacts(*s, prog)
+	var edits []wcet.WeaveEdit
+	var errs []string
+	for _, f := range exact {
+		e, err := wcet.Weave(prog, facts, source, wcet.ExactRequest{Name: f.Name, RetLive: retLive(f.Name), Target: f.Exact.Target})
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %s: @at: %v", f.Exact.Pos(), f.Name, err))
+			continue
+		}
+		edits = append(edits, e...)
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	s.Assembly = strings.TrimPrefix(wcet.ApplyWeaveEdits(source, edits), "ORG 0x8000\n")
+	return nil
+}
+
+// checkTimed proves the anchor of every timed statement on the product.
+func checkTimed(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Registers) (map[string][]wcet.TimedResult, error) {
+	source, _, prog, err := assembleForTiming(s)
+	if err != nil {
+		return nil, err
+	}
+	facts := imageCostFacts(*s, prog)
+	out := map[string][]wcet.TimedResult{}
+	var errs []string
+	for _, f := range exact {
+		res, err := wcet.CheckTimed(prog, facts, source, wcet.ExactRequest{Name: f.Name, RetLive: retLive(f.Name), Target: f.Exact.Target})
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %s: @at: %v", f.Exact.Pos(), f.Name, err))
+			continue
+		}
+		if len(res) > 0 {
+			out[f.Name] = res
+		}
+	}
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	return out, nil
 }
 
 // wcetAllRegisters keeps every register live.
@@ -261,7 +347,7 @@ func returnLiveness(asm string) map[string]z80effects.Registers {
 
 // annotateExact adds an "; exact:" line under the header of each @exact
 // function.
-func annotateExact(asm string, costs map[string]int64) string {
+func annotateExact(asm string, costs map[string]int64, timed map[string][]wcet.TimedResult) string {
 	lines := strings.SplitAfter(asm, "\n")
 	var b strings.Builder
 	for _, line := range lines {
@@ -278,6 +364,13 @@ func annotateExact(asm string, costs map[string]int64) string {
 			b.WriteString("\n")
 		}
 		fmt.Fprintf(&b, "; exact: %d T per call (balanced on the final image)\n", c)
+		for _, t := range timed[strings.TrimSpace(name)] {
+			window := fmt.Sprintf("@at(%d..%d)", t.Lo, t.Hi)
+			if t.Lo == t.Hi {
+				window = fmt.Sprintf("@at(%d)", t.Lo)
+			}
+			fmt.Fprintf(&b, "; timed: %s %s: %s starts at %d T (woven)\n", t.Pos, window, t.Anchor, t.T)
+		}
 	}
 	return b.String()
 }
@@ -289,5 +382,6 @@ func attachExact(r *wcet.Report, s Steps) {
 			v := c
 			r.Functions[i].Exact = &v
 		}
+		r.Functions[i].Timed = s.Timed[r.Functions[i].Name]
 	}
 }
