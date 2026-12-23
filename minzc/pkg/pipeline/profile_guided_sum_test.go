@@ -72,8 +72,11 @@ func TestProfileGuidedSumVMZ80(t *testing.T) {
 	// MeasureLoopCostModel over all 1022 length/address cases with these
 	// options: fast 141+37*n, zero-length entry 142, fallback 176+74*n,
 	// 170/217 B (on main it measured fallback 184+74*n; the 188+78*n here
-	// predated #317).
-	model := hir.LoopCostModel{CompilerID: context.CompilerID, SemanticsID: context.SemanticsID, Function: "sum_array", HIRSHA256: profileRun.Profile.Compatibility.HIRSHA256, TargetID: context.TargetID, EvidenceID: "sum-array-z80-acc-pressure-v16", OriginalBytes: 170, PointerBytes: 215, OriginalEntry: 41, OriginalIteration: 54, EqualEntryExtra: 0, FastEntry: 120, FastIteration: 37, FastZeroEntry: 121, FastZeroMeasured: true, FallbackEntry: 176, FallbackIteration: 74, FallbackMeasured: true}
+	// predated #317).  Constant global indices became direct displacements
+	// (ptr_add(addr_of @arr, k) -> arr+k): main's five arr[k] = v stores lose
+	// LD D,k / LD E,D / LD D,0 / LD HL,arr / ADD HL,DE each.  sum_array and every
+	// T coefficient are unchanged; both modules are 24 B smaller, 146/191 B.
+	model := hir.LoopCostModel{CompilerID: context.CompilerID, SemanticsID: context.SemanticsID, Function: "sum_array", HIRSHA256: profileRun.Profile.Compatibility.HIRSHA256, TargetID: context.TargetID, EvidenceID: "sum-array-z80-acc-pressure-v16", OriginalBytes: 146, PointerBytes: 191, OriginalEntry: 41, OriginalIteration: 54, EqualEntryExtra: 0, FastEntry: 120, FastIteration: 37, FastZeroEntry: 121, FastZeroMeasured: true, FallbackEntry: 176, FallbackIteration: 74, FallbackMeasured: true}
 	decisions, e := hir.SelectLoopVariants(bytes.NewReader(profileJSON), input, context, model, false)
 	if e != nil {
 		t.Fatal(e)
