@@ -1,6 +1,11 @@
 package mir2
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"github.com/minz/minzc/pkg/z80effects"
+)
 
 // asmClobberFixture builds a function whose one value is read after an inline
 // asm block that writes A, so the value is live across the block.  The block's
@@ -35,18 +40,63 @@ func asmClobberFixture(t *testing.T, asmDst Reg) (*Func, ClassSet) {
 }
 
 // TestAsmClobberExcludesLiveAcrossHomes: a value read after an asm block that
-// writes A must not be homed anywhere the block can clobber — the template
-// would silently overwrite it.
+// writes A must not be homed anywhere the block writes — the template would
+// silently overwrite it — but the registers the block leaves alone stay
+// available: "ADD A, 1" writes A and F only, so the value keeps a register
+// other than A instead of being forced into memory.
 func TestAsmClobberExcludesLiveAcrossHomes(t *testing.T) {
-	f, clobbers := asmClobberFixture(t, 4) // 4 is a fresh result register
+	f, _ := asmClobberFixture(t, 4) // 4 is a fresh result register
 	ct := Z80CostTable{}
 	ar := PBQPAllocate(f, ComputeLiveness(f), ct)
 	loc := ar.Locs[1]
-	if locHomesClobbers(ct, clobbers, loc) {
+	if locWrittenBy(z80effects.AF, loc) {
 		t.Fatalf("%%r1 live across the asm block was homed in %v %q, which the template writes", loc.Kind, loc.Name)
 	}
-	if loc.Kind == LocReg {
-		t.Fatalf("%%r1 should have been forced out of every register, got %v %q", loc.Kind, loc.Name)
+	if loc.Kind != LocReg {
+		t.Fatalf("%%r1 should keep a register the template does not write, got %v %q", loc.Kind, loc.Name)
+	}
+}
+
+// TestAsmClobberWritesExcludeExactHomes: the homes excluded for a value live
+// across an analysable template are exactly those sharing a physical register
+// with its writes, pairs and halves included.
+func TestAsmClobberWritesExcludeExactHomes(t *testing.T) {
+	cases := []struct {
+		template string
+		excluded []string // LocReg/LocIXY/LocIXY8/LocFlag names
+	}{
+		{"LD A, (x) / OUT (0xFE), A", []string{"A"}},
+		{"ADD A, 1", []string{"A", "F"}},
+		{"LD HL, 0", []string{"H", "L", "HL"}},
+		{"LD L, 0", []string{"L", "HL"}},
+		{"LD B, 3", []string{"B", "BC"}},
+		{"LD IXL, 3", []string{"IX", "IXL"}},
+		{"PUSH HL / LD HL, 0 / POP HL", nil}, // balanced save: HL comes back
+	}
+	ct := Z80CostTable{}
+	for _, c := range cases {
+		inst := &Inst{Op: OpAsm, Asm: &AsmExtra{Template: c.template, Clobbers: AllClasses}}
+		a := asmAvoidOf(inst)
+		if a.classes != 0 {
+			t.Fatalf("%q: analysable template fell back to the class set", c.template)
+		}
+		for _, loc := range ct.Locs() {
+			if loc.Kind != LocReg && loc.Kind != LocIXY && loc.Kind != LocIXY8 && loc.Kind != LocFlag {
+				continue
+			}
+			want := slices.Contains(c.excluded, loc.Name)
+			if got := asmAvoidsLoc(ct, a, loc); got != want {
+				t.Errorf("%q: home %q excluded=%v, want %v", c.template, loc.Name, got, want)
+			}
+		}
+		if asmAvoidsLoc(ct, a, PhysLoc{Kind: LocMem, Name: "mem"}) {
+			t.Errorf("%q: memory must never be excluded", c.template)
+		}
+	}
+	// A template that cannot be analysed keeps its declared class set.
+	inst := &Inst{Op: OpAsm, Asm: &AsmExtra{Template: "CALL somewhere", Clobbers: AllClasses}}
+	if a := asmAvoidOf(inst); a.classes != AllClasses || a.writes != 0 {
+		t.Fatalf("unanalysable template: got %+v, want the declared classes", a)
 	}
 }
 
