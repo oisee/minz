@@ -203,55 +203,97 @@ func (p *parser) parseExactLoop() (hir.Stmt, error) {
 // statement is bracketed by markers; the weaver (pkg/wcet) reorders the
 // region's code on the final image. `@at(...) @mark("x") stmt` marks the
 // anchor.
+//
+// `@after(NAME, N)` or `@after(NAME, LO..HI)` (alone or together with @at)
+// times the statement relative to another timed statement of the same
+// region: its anchor starts N (or LO..HI) T after the anchor of the timed
+// statement marked @mark("NAME"). The weaver resolves the name.
 func (p *parser) parseAt() (hir.Stmt, error) {
-	at := p.l.next() // @
-	p.l.next()       // at
-	pos := fmt.Sprintf("%s:%d", p.name, at.line)
-	usage := fmt.Errorf("%s: expected @at(T) or @at(LO..HI) with integer T-states from the start of the exact region", pos)
-	if _, err := p.l.eat(tokLParen); err != nil {
-		return nil, usage
-	}
-	num := func() (int64, error) {
-		tok, err := p.l.eat(tokInt)
-		if err != nil {
-			return 0, usage
-		}
-		v, err := strconv.ParseInt(tok.val, 0, 64)
-		if err != nil || v < 0 || v > maxBudget {
-			return 0, usage
-		}
-		return v, nil
-	}
-	lo, err := num()
-	if err != nil {
-		return nil, err
-	}
-	hi := lo
-	if p.l.is(tokDotDot) {
-		p.l.next()
-		if hi, err = num(); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := p.l.eat(tokRParen); err != nil {
-		return nil, usage
-	}
-	if hi < lo {
-		return nil, fmt.Errorf("%s: @at(%d..%d): the window ends before it starts", pos, lo, hi)
-	}
-	if !p.inExactFun {
-		return nil, fmt.Errorf("%s: @at needs an @exact function (or an @exact(N) loop inside one) around it", pos)
-	}
+	first := p.l.peek() // @
+	pos := fmt.Sprintf("%s:%d", p.name, first.line)
 	var stmts []hir.Stmt
-	if p.l.is(tokAt) && p.l.peekN(1).kind == tokIdent && p.l.peekN(1).val == "mark" {
-		mark, err := p.parseMark()
-		if err != nil {
-			return nil, err
+	hasAt, hasAfter, hasMark := false, false, false
+	lo, hi := int64(0), int64(maxBudget)
+	var afterName string
+	var alo, ahi int64
+attrs:
+	for p.l.is(tokAt) && p.l.peekN(1).kind == tokIdent {
+		attr := p.l.peekN(1).val
+		switch attr {
+		case "at":
+			if hasAt {
+				return nil, fmt.Errorf("%s: one @at per statement", pos)
+			}
+			p.l.next()
+			p.l.next()
+			usage := fmt.Errorf("%s: expected @at(T) or @at(LO..HI) with integer T-states from the start of the exact region", pos)
+			if _, err := p.l.eat(tokLParen); err != nil {
+				return nil, usage
+			}
+			var err error
+			if lo, hi, err = p.parseTimeRange(usage); err != nil {
+				return nil, err
+			}
+			if _, err := p.l.eat(tokRParen); err != nil {
+				return nil, usage
+			}
+			if hi < lo {
+				return nil, fmt.Errorf("%s: @at(%d..%d): the window ends before it starts", pos, lo, hi)
+			}
+			hasAt = true
+		case "after":
+			if hasAfter {
+				return nil, fmt.Errorf("%s: one @after per statement", pos)
+			}
+			p.l.next()
+			p.l.next()
+			usage := fmt.Errorf("%s: expected @after(NAME, N) or @after(NAME, LO..HI): NAME is the @mark of another timed statement, N integer T-states", pos)
+			if _, err := p.l.eat(tokLParen); err != nil {
+				return nil, usage
+			}
+			nameTok, err := p.l.eat(tokIdent)
+			if err != nil || !markName.MatchString(nameTok.val) {
+				return nil, usage
+			}
+			if _, err := p.l.eat(tokComma); err != nil {
+				return nil, usage
+			}
+			if alo, ahi, err = p.parseTimeRange(usage); err != nil {
+				return nil, err
+			}
+			if _, err := p.l.eat(tokRParen); err != nil {
+				return nil, usage
+			}
+			if ahi < alo {
+				return nil, fmt.Errorf("%s: @after(%s, %d..%d): the window ends before it starts", pos, nameTok.val, alo, ahi)
+			}
+			afterName, hasAfter = nameTok.val, true
+		case "mark":
+			if hasMark {
+				return nil, fmt.Errorf("%s: one @mark per timed statement", pos)
+			}
+			if !p.inExactFun {
+				return nil, fmt.Errorf("%s: @at needs an @exact function (or an @exact(N) loop inside one) around it", pos)
+			}
+			mark, err := p.parseMark()
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, mark)
+			hasMark = true
+		default:
+			break attrs
 		}
-		stmts = append(stmts, mark)
+		if !p.inExactFun {
+			what := "@at"
+			if attr == "after" {
+				what = "@after"
+			}
+			return nil, fmt.Errorf("%s: %s needs an @exact function (or an @exact(N) loop inside one) around it", pos, what)
+		}
 	}
-	if p.l.is(tokAt) && p.l.peekN(1).kind == tokIdent && p.l.peekN(1).val == "at" {
-		return nil, fmt.Errorf("%s: one @at per statement", pos)
+	if !hasAt && !hasAfter {
+		return nil, fmt.Errorf("%s: @mark before @at/@after: expected a timed statement", pos)
 	}
 	st, err := p.parseStmt()
 	if err != nil {
@@ -265,10 +307,40 @@ func (p *parser) parseAt() (hir.Stmt, error) {
 	}
 	p.timedStmts++
 	id := p.timedStmts
-	begin := &hir.AsmStmt{Target: "z80", Code: fmt.Sprintf("; @at %d %d %d %s", id, lo, hi, p.markerPos(at.line)), ClobberAuto: true}
+	head := []hir.Stmt{&hir.AsmStmt{Target: "z80", Code: fmt.Sprintf("; @at %d %d %d %s", id, lo, hi, p.markerPos(first.line)), ClobberAuto: true}}
+	if hasAfter {
+		head = append(head, &hir.AsmStmt{Target: "z80", Code: fmt.Sprintf("; @after %d %s %d %d", id, afterName, alo, ahi), ClobberAuto: true})
+	}
 	end := &hir.AsmStmt{Target: "z80", Code: fmt.Sprintf("; @at-end %d", id), ClobberAuto: true}
-	stmts = append(append([]hir.Stmt{begin}, stmts...), st, end)
+	stmts = append(append(head, stmts...), st, end)
 	return &hir.Block{Body: stmts}, nil
+}
+
+// parseTimeRange parses `T` or `LO..HI`, integers in T-states.
+func (p *parser) parseTimeRange(usage error) (int64, int64, error) {
+	num := func() (int64, error) {
+		tok, err := p.l.eat(tokInt)
+		if err != nil {
+			return 0, usage
+		}
+		v, err := strconv.ParseInt(tok.val, 0, 64)
+		if err != nil || v < 0 || v > maxBudget {
+			return 0, usage
+		}
+		return v, nil
+	}
+	lo, err := num()
+	if err != nil {
+		return 0, 0, err
+	}
+	hi := lo
+	if p.l.is(tokDotDot) {
+		p.l.next()
+		if hi, err = num(); err != nil {
+			return 0, 0, err
+		}
+	}
+	return lo, hi, nil
 }
 
 // hasTimed reports @at statements in b outside nested @exact(N) loops.

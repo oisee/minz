@@ -54,6 +54,7 @@
     "TestWeaveBeeperExample",
     "TestWeaveLoopRegion",
     "TestWeaveRefusals",
+    "TestWeaveAfter",
     "TestByteAbsDiffCFGNativeCAndNanz",
     "TestByteCompareWithWordOperandNative",
     "TestByteCopyOrderedLDIRNative",

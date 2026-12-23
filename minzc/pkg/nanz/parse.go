@@ -4387,7 +4387,7 @@ func (p *parser) parseStmt() (stmt hir.Stmt, err error) {
 			if name.val == "exact" {
 				return p.parseExactLoop()
 			}
-			if name.val == "at" {
+			if name.val == "at" || name.val == "after" {
 				return p.parseAt()
 			}
 		}

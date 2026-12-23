@@ -365,11 +365,11 @@ func annotateExact(asm string, costs map[string]int64, timed map[string][]wcet.T
 		}
 		fmt.Fprintf(&b, "; exact: %d T per call (balanced on the final image)\n", c)
 		for _, t := range timed[strings.TrimSpace(name)] {
-			window := fmt.Sprintf("@at(%d..%d)", t.Lo, t.Hi)
-			if t.Lo == t.Hi {
-				window = fmt.Sprintf("@at(%d)", t.Lo)
+			rel := ""
+			if t.After != nil {
+				rel = fmt.Sprintf(", %d T after %s", t.After.Dist, t.After.Mark)
 			}
-			fmt.Fprintf(&b, "; timed: %s %s: %s starts at %d T (woven)\n", t.Pos, window, t.Anchor, t.T)
+			fmt.Fprintf(&b, "; timed: %s %s: %s starts at %d T%s (woven)\n", t.Pos, t.Attributes(), t.Anchor, t.T, rel)
 		}
 	}
 	return b.String()

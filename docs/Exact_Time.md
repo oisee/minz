@@ -16,6 +16,8 @@ version of cycle-exact code in MinZ (issue #431):
 - `@at(T)` / `@at(LO..HI)` on a statement inside an exact region: the
   compiler weaves the region's other code around it so that the statement's
   port write (or store) happens at that time (ADR 0061 stage 2a).
+- `@after(NAME, N)` / `@after(NAME, LO..HI)`: the same, relative to the
+  anchor of another timed statement marked `@mark("NAME")`.
 
 Everything is proved on the **final Z80 image** with the cost report
 ([Cost report](Cost_Report.md), ADR 0057), the same analysis as
@@ -302,6 +304,31 @@ The `.a80` header of the function lists the result:
 With `--emit-costs`, the function's entry has `"timed": [{"at": ..., "lo":
 ..., "hi": ..., "t": ..., "anchor": ...}]`.
 
+### `@after`: relative windows
+
+```nanz
+@at(21) @mark("tone") asm z80 { LD A, (cur) / SET 4, A / OUT (0xFE), A }
+...
+@after(tone, 112) @mark("edge") asm z80 { LD A, (cur) / OUT (0xFE), A }
+```
+
+`@after(NAME, N)` or `@after(NAME, LO..HI)` before a statement of an exact
+region times it relative to another timed statement: its anchor starts `N`
+(or `LO..HI`, both `>= 0`) T after the anchor of the timed statement that
+carries `@mark("NAME")` in the same region. It may stand alone or together
+with `@at` (both must hold), in any order with `@at` and `@mark`. The
+scheduler treats it as a difference constraint: the statement it follows is
+placed first, and its own window is the intersection of `@at` with
+`start(NAME) + LO..HI`. The cost report proves the distance on the final
+image; the `.a80` header says
+
+```
+; timed: exact_weave_beeper.nanz:42 @after(tone, 112): OUT ($FE),A starts at 133 T, 112 T after tone (woven)
+```
+
+and the `--emit-costs` entry gains `"after": {"mark": "tone", "of": ..., "lo":
+112, "hi": 112, "dist": 112}`.
+
 ### Writing woven code
 
 - Two statements that use the same register keep their order: in 2a
@@ -336,6 +363,10 @@ OUT ($FE),A at .mark_out can start at 33 T or later given its dependencies
 | `a loop remains in the woven body at .L, N turns` | a loop the front end did not unroll (more than 64 turns, `break`, a bound that is not a literal, a `while`) |
 | `the anchor X is inside a branch` | the timed statement's anchor is in an `if` |
 | `the timed statement has no port access and no memory store to time` | nothing to anchor |
+| `... @after(N, D): its anchor X must start D T after the anchor Y of P; its dependencies and windows allow A..B T` | the distance asked for is out of reach (the work between the two anchors, the windows of both, the region's length) |
+| `... @after(N, D): no timed statement of this exact region carries @mark("N")` | an unknown name, or a mark on a statement that is not timed in the region |
+| `... a statement cannot follow itself`, `... the @after relations form a cycle` | |
+| `@after needs an @exact function (or an @exact(N) loop inside one) around it` | `@after` elsewhere |
 | `@at needs an @exact function (or an @exact(N) loop inside one) around it` | `@at` elsewhere |
 | `@at times a statement with an effect; a declaration has none` | `@at var ...` |
 | `an iteration takes I T (body B T, loop control C T), D T over @exact(N)` | the background alone does not fit |
@@ -356,9 +387,9 @@ images that hold `@at` statements.
   number of T after a sync point every frame.
 - [`examples/nanz/exact_weave_beeper.nanz`](../examples/nanz/exact_weave_beeper.nanz):
   border stripes with a woven beeper. Each 224 T scanline writes port 254
-  twice, `@at(21)` (old colour, beeper bit set) and `@at(133)` (new colour,
-  beeper bit clear); the next colour, with a constant inner loop, is woven
-  into the gap. `mzx --assert-window edge@edge=224..224
+  twice, `@at(21)` (old colour, beeper bit set) and `@after(tone, 112)` (new
+  colour, beeper bit clear, so at 133 T); the next colour, with a constant
+  inner loop, is woven into the gap. `mzx --assert-window edge@edge=224..224
   --assert-window tone@tone=224..224 --assert-window edge@tone=112..112`
   passes with zero slack; `edge@tone=113..113` fails; the same statements
   without `@at` measure 108 T.

@@ -201,7 +201,7 @@ func TestAssertWindowWovenBeeper(t *testing.T) {
 		t.Fatalf("a window one T late must fail:\n%s", out)
 	}
 	// Without the weaver: same statements in source order.
-	plain := regexp.MustCompile(`@at\(\d+\) `).ReplaceAllString(src, "")
+	plain := regexp.MustCompile(`@(at|after)\([^)]*\) `).ReplaceAllString(src, "")
 	plain = strings.Replace(plain, "  for k in 0..6 {\n    h = h + k\n  }\n", "  h = h + 0\n  h = h + 1\n  h = h + 2\n  h = h + 3\n  h = h + 4\n  h = h + 5\n", 1)
 	if plain == src || strings.Contains(plain, "for k") {
 		t.Fatal("could not derive the unwoven program")

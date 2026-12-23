@@ -53,11 +53,19 @@ type schedUnit struct {
 	name    string // for messages: "OUT ($FE),A at f+12"
 }
 
-// timedOp is a timed statement: its anchor must start in [lo, hi].
+// timedOp is a timed statement: its anchor must start in [lo, hi] and,
+// when hasRef (@after), rlo..rhi T after the anchor of timed[ref].
 type timedOp struct {
 	lo, hi int64
 	pos    string // "file:line"
 	text   string // the anchor instruction
+	// ref is the timed statement this one follows (@after) when hasRef;
+	// rlo..rhi is the distance between the two anchors (>= 0, so ref is
+	// always placed first), refName its @mark.
+	hasRef   bool
+	ref      int
+	rlo, rhi int64
+	refName  string
 }
 
 // schedProblem is one region to weave.
@@ -169,6 +177,12 @@ type scheduler struct {
 	bestSeq []placement
 	seq     []placement
 	aborted bool
+
+	// anchorUnit[k] is the unit of timed statement k; starts[k] its start
+	// once placed.
+	anchorUnit []int
+	starts     []int64
+	hasRel     bool
 }
 
 type placement struct {
@@ -185,6 +199,9 @@ type memoKey struct {
 	t      int64
 	placed unitSet
 	fs     flagState
+	// rel holds the start of every placed anchor that an unplaced @after
+	// statement follows: the rest of the search depends on it.
+	rel string
 }
 
 const noSchedule = int64(1) << 60
@@ -197,6 +214,24 @@ func newScheduler(p *schedProblem) (*scheduler, error) {
 	s := &scheduler{p: p, n: n, pred: make([]unitSet, n), anc: make([]unitSet, n), desc: make([]unitSet, n), fills: map[fillKey]bool{}, memo: map[memoKey]int64{}, limit: p.limit}
 	if s.limit == 0 {
 		s.limit = 2000000
+	}
+	s.anchorUnit = make([]int, len(p.timed))
+	s.starts = make([]int64, len(p.timed))
+	for k := range s.anchorUnit {
+		s.anchorUnit[k] = -1
+	}
+	for i, u := range p.units {
+		if u.anchor >= 0 {
+			s.anchorUnit[u.anchor] = i
+		}
+	}
+	for k, w := range p.timed {
+		if w.hasRef {
+			s.hasRel = true
+			if s.anchorUnit[k] < 0 || s.anchorUnit[w.ref] < 0 {
+				return nil, fmt.Errorf("%s: the anchor of a timed statement is missing", w.pos)
+			}
+		}
 	}
 	for j := 0; j < n; j++ {
 		s.all.add(j)
@@ -267,6 +302,37 @@ func (s *scheduler) canFill(t int64, c FillContext) bool {
 	return v
 }
 
+// window is the window of timed statement k given the anchors placed so
+// far; ok is false while the statement it follows (@after) is not placed.
+func (s *scheduler) window(k int, placed unitSet) (lo, hi int64, ok bool) {
+	w := &s.p.timed[k]
+	lo, hi = w.lo, w.hi
+	if !w.hasRef {
+		return lo, hi, true
+	}
+	if !placed.has(s.anchorUnit[w.ref]) {
+		return lo, hi, false
+	}
+	st := s.starts[w.ref]
+	return max(lo, st+w.rlo), min(hi, st+w.rhi), true
+}
+
+// relKey encodes the starts that the rest of the search depends on.
+func (s *scheduler) relKey(placed unitSet) string {
+	if !s.hasRel {
+		return ""
+	}
+	var b []byte
+	for k, w := range s.p.timed {
+		if !w.hasRef || placed.has(s.anchorUnit[k]) || !placed.has(s.anchorUnit[w.ref]) {
+			continue
+		}
+		v := s.starts[w.ref]
+		b = append(b, byte(k), byte(v), byte(v>>8), byte(v>>16), byte(v>>24), byte(v>>32))
+	}
+	return string(b)
+}
+
 // after is the flag state once unit i has run from in.
 func (s *scheduler) after(i int, in flagState) flagState {
 	if s.p.flags == nil {
@@ -331,9 +397,12 @@ func (s *scheduler) dfs(t int64, placed unitSet, idle int64, anchorsLeft int, fs
 		if u.anchor < 0 || placed.has(i) {
 			continue
 		}
-		w := s.p.timed[u.anchor]
+		wlo, whi, _ := s.window(u.anchor, placed)
+		if wlo > whi {
+			return
+		}
 		before := s.costOf(s.anc[i].and(rest))
-		if t+before+u.off > w.hi {
+		if t+before+u.off > whi {
 			return
 		}
 		// Units that may still go before it: all but itself and its
@@ -345,14 +414,14 @@ func (s *scheduler) dfs(t int64, placed unitSet, idle int64, anchorsLeft int, fs
 				mayCost += s.p.units[j].cost
 			}
 		})
-		if lb := w.lo - u.off - t - mayCost; lb > need {
+		if lb := wlo - u.off - t - mayCost; lb > need {
 			need = lb
 		}
 	}
 	if idle+need >= s.best {
 		return
 	}
-	key := memoKey{t, placed, fs}
+	key := memoKey{t, placed, fs, s.relKey(placed)}
 	budget := s.best - idle
 	if v, ok := s.memo[key]; ok && v >= budget {
 		return
@@ -370,9 +439,12 @@ func (s *scheduler) dfs(t int64, placed unitSet, idle int64, anchorsLeft int, fs
 			s.seq = s.seq[:len(s.seq)-1]
 			continue
 		}
-		w := s.p.timed[u.anchor]
+		wlo, whi, ready := s.window(u.anchor, placed)
+		if !ready {
+			continue // after the statement it follows
+		}
 		ctx := s.context(placed, fs)
-		for g := max(0, w.lo-u.off-t); t+g+u.off <= w.hi; g++ {
+		for g := max(0, wlo-u.off-t); t+g+u.off <= whi; g++ {
 			if idle+g >= s.best || s.p.target >= 0 && t+g+remaining > s.p.target {
 				break
 			}
@@ -384,6 +456,7 @@ func (s *scheduler) dfs(t int64, placed unitSet, idle int64, anchorsLeft int, fs
 				in = flagState{}
 			}
 			s.seq = append(s.seq, placement{unit: i, gap: g})
+			s.starts[u.anchor] = t + g + u.off
 			s.dfs(t+g+u.cost, next, idle+g, anchorsLeft-1, s.after(i, in))
 			s.seq = s.seq[:len(s.seq)-1]
 		}
@@ -477,10 +550,7 @@ func (s *scheduler) explain() string {
 	}
 	sort.Slice(all, func(a, b int) bool { return all[a].earliest < all[b].earliest })
 	window := func(w timedOp) string {
-		if w.lo == w.hi {
-			return fmt.Sprintf("@at(%d)", w.lo)
-		}
-		return fmt.Sprintf("@at(%d..%d)", w.lo, w.hi)
+		return describeTimed(w.lo, w.hi, w.refName, w.rlo, w.rhi)
 	}
 	reach := func(x info) string {
 		if x.latest < 0 {
@@ -488,7 +558,10 @@ func (s *scheduler) explain() string {
 		}
 		return fmt.Sprintf("%d..%d T", x.earliest, x.latest)
 	}
-	var out []string
+	out := s.explainAfter()
+	if len(out) > 0 {
+		return strings.Join(out, "; ")
+	}
 	for _, x := range all {
 		u := &s.p.units[x.unit]
 		w := s.p.timed[u.anchor]
@@ -523,4 +596,60 @@ func (s *scheduler) explain() string {
 		out = append(out, fmt.Sprintf("%s %s (anchor %s, reachable %s)", w.pos, window(w), u.name, reach(x)))
 	}
 	return "no order of the body and safe fillers puts every anchor in its window (a gap of 1-3 T has no filler; odd gaps need a free register or flag): " + strings.Join(out, "; ")
+}
+
+// explainAfter checks each @after relation alone: the distance between the
+// two anchors that their dependencies and absolute windows allow against
+// the distance asked for.
+func (s *scheduler) explainAfter() []string {
+	const far = int64(1) << 62
+	earliest := func(i int) int64 { return s.costOf(s.anc[i]) + s.p.units[i].off }
+	latest := func(i int) int64 {
+		if s.p.target < 0 {
+			return far
+		}
+		u := &s.p.units[i]
+		return s.p.target - s.costOf(s.desc[i]) - u.cost + u.off
+	}
+	var out []string
+	for k, w := range s.p.timed {
+		if !w.hasRef {
+			continue
+		}
+		i, r := s.anchorUnit[k], s.anchorUnit[w.ref]
+		ref := s.p.timed[w.ref]
+		ui, ur := &s.p.units[i], &s.p.units[r]
+		asked := fmt.Sprintf("%d T", w.rlo)
+		if w.rlo != w.rhi {
+			asked = fmt.Sprintf("%d..%d T", w.rlo, w.rhi)
+		}
+		head := fmt.Sprintf("%s %s: its anchor %s must start %s after the anchor %s of %s", w.pos, describeTimed(w.lo, w.hi, w.refName, w.rlo, w.rhi), ui.name, asked, ur.name, ref.pos)
+		if s.anc[r].has(i) {
+			out = append(out, head+", but the statement it follows depends on it (runs after it)")
+			continue
+		}
+		dmin := ur.cost - ur.off + ui.off
+		if s.anc[i].has(r) {
+			dmin += s.costOf(s.desc[r].and(s.anc[i]))
+		}
+		ei, li := max(earliest(i), w.lo), min(latest(i), w.hi)
+		er, lr := max(earliest(r), ref.lo), min(latest(r), ref.hi)
+		dmin = max(dmin, ei-lr)
+		dmax := far
+		if li < far && li < unboundedAt {
+			dmax = li - er
+		}
+		if w.rhi >= dmin && w.rlo <= dmax {
+			continue
+		}
+		allowed := fmt.Sprintf("%d T or more", dmin)
+		if dmax < far {
+			allowed = fmt.Sprintf("%d..%d T", dmin, dmax)
+			if dmax < dmin {
+				allowed = "no distance"
+			}
+		}
+		out = append(out, fmt.Sprintf("%s; its dependencies and windows allow %s", head, allowed))
+	}
+	return out
 }

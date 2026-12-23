@@ -74,7 +74,10 @@ func TestWeaveBeeperExample(t *testing.T) {
 	if it := st.Loops; len(it) != 1 || it[0].Iter[0] == nil || it[0].Iter[1] == nil || *it[0].Iter[0] != 224 || *it[0].Iter[1] != 224 {
 		t.Fatalf("stripes loops: %+v", st.Loops)
 	}
-	if !strings.Contains(s.Assembly, "; timed: exact.nanz:40 @at(133): OUT ($FE),A starts at 133 T (woven)") {
+	if timed[1].After == nil || timed[1].After.Mark != "tone" || timed[1].After.Dist != 112 {
+		t.Fatalf("edge: %+v", timed[1].After)
+	}
+	if !strings.Contains(s.Assembly, "; timed: exact.nanz:42 @after(tone, 112): OUT ($FE),A starts at 133 T, 112 T after tone (woven)") {
 		t.Fatalf("no timed annotation:\n%s", s.Assembly)
 	}
 }
@@ -151,6 +154,72 @@ func TestWeaveRefusals(t *testing.T) {
 			"a loop remains in the woven body"},
 		{"no effect to time", "global col: u8 = 1\n@exact\nfun f() {\n  @at(4) asm z80 { LD A, (col) }\n}\nfun main() { f() }\n",
 			"has no port access and no memory store to time"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := exactCompile(t, c.src)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+// TestWeaveAfter: @after(NAME, N) times a statement relative to another
+// timed statement of the same region (feasible, with and without @at, in a
+// loop region and with a range), and refuses an unreachable distance and an
+// unknown name with the statements and distances involved.
+func TestWeaveAfter(t *testing.T) {
+	src := `global cur: u8 = 3
+global tab: [u8; 4] = [0, 0, 0, 0]
+
+@exact
+fun lines() {
+  @exact(600) for i in 0..3 {
+    @at(40) @mark("a") asm z80 { LD A, (cur) / OUT (0xFE), A }
+    for k in 0..4 { tab[k] = tab[k] + 1 }
+    @after(a, 300) @mark("b") asm z80 { LD A, (cur) / XOR 0x10 / OUT (0xFE), A }
+    @at(400..450) @after(b, 60..70) @mark("c") asm z80 { LD A, (cur) / OUT (0xFE), A }
+  }
+}
+
+fun main() { lines() }
+`
+	s, err := exactCompile(t, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits := markHits(t, s, "lines", "a", "b", "c")
+	a, b, c := hits["a"], hits["b"], hits["c"]
+	if len(a) != 3 || len(b) != 3 || len(c) != 3 {
+		t.Fatalf("hits %v", hits)
+	}
+	for i := range a {
+		if b[i]-a[i] != 300 || c[i]-b[i] < 60 || c[i]-b[i] > 70 || c[i]-a[i] < 360 || c[i]-a[i] > 410 {
+			t.Fatalf("iteration %d: %v", i, hits)
+		}
+	}
+	timed := s.Timed["lines"]
+	if len(timed) != 3 || timed[1].After == nil || timed[1].After.Dist != 300 || timed[2].After == nil || timed[2].After.Of != "exact.nanz:9" {
+		t.Fatalf("timed: %+v", timed)
+	}
+	cases := []struct{ name, src, want string }{
+		{"too close", "global col: u8 = 1\n@exact\nfun f() {\n  @at(20) @mark(\"p\") asm z80 { LD A, (col) / OUT (0xFE), A }\n  col = col + 1\n  @after(p, 12) asm z80 { LD A, (col) / OUT (0xFE), A }\n}\nfun main() { f() }\n",
+			"exact.nanz:6 @after(p, 12): its anchor OUT ($FE),A at f+"},
+		{"too close, distance", "global col: u8 = 1\n@exact\nfun f() {\n  @at(20) @mark(\"p\") asm z80 { LD A, (col) / OUT (0xFE), A }\n  col = col + 1\n  @after(p, 12) asm z80 { LD A, (col) / OUT (0xFE), A }\n}\nfun main() { f() }\n",
+			"must start 12 T after the anchor OUT ($FE),A at f+3 of exact.nanz:4; its dependencies and windows allow 58 T or more"},
+		{"too far for @exact(N)", "global col: u8 = 1\n@exact(100)\nfun f() {\n  @at(20) @mark(\"p\") asm z80 { LD A, (col) / OUT (0xFE), A }\n  @after(p, 200) asm z80 { LD A, (col) / OUT (0xFE), A }\n}\nfun main() { f() }\n",
+			"its dependencies and windows allow 24..59 T"},
+		{"unknown name", "global col: u8 = 1\n@exact\nfun f() {\n  @at(20) @mark(\"p\") asm z80 { LD A, (col) / OUT (0xFE), A }\n  @after(q, 30) asm z80 { LD A, (col) / OUT (0xFE), A }\n}\nfun main() { f() }\n",
+			"exact.nanz:5 @after(q, 30): no timed statement of this exact region carries @mark(\"q\")"},
+		{"untimed mark", "global col: u8 = 1\n@exact\nfun f() {\n  @mark(\"p\")\n  col = 2\n  @at(10) asm z80 { LD A, (col) / OUT (0xFE), A }\n  @after(p, 30) asm z80 { LD A, (col) / OUT (0xFE), A }\n}\nfun main() { f() }\n",
+			"is on a statement that is not timed in this region"},
+		{"self", "global col: u8 = 1\n@exact\nfun f() {\n  @after(p, 30) @mark(\"p\") asm z80 { LD A, (col) / OUT (0xFE), A }\n}\nfun main() { f() }\n",
+			"a statement cannot follow itself"},
+		{"outside an exact function", "fun main() {\n  @after(p, 4) asm z80 { OUT (0xFE), A }\n}\n",
+			"exact.nanz:2: @after needs an @exact function"},
+		{"malformed", "@exact\nfun f() {\n  @after(4) asm z80 { OUT (0xFE), A }\n}\nfun main() { f() }\n",
+			"expected @after(NAME, N) or @after(NAME, LO..HI)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
