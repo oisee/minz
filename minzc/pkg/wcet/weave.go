@@ -390,7 +390,7 @@ func (b *balancer) weave(r *region) (WeaveEdit, error) {
 		i = j + 1
 	}
 	// Costs and effects.
-	problem := &schedProblem{units: make([]schedUnit, len(units)), target: -1}
+	problem := &schedProblem{units: make([]schedUnit, len(units)), target: -1, resumeT: b.req.ResumeT, resumeCall: b.req.ResumeCall}
 	consts := constTracker{}
 	var total int64
 	for k, un := range units {

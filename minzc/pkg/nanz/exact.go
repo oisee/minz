@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/minz/minzc/pkg/hir"
+	"github.com/minz/minzc/pkg/mir2"
 )
 
 // Exact time (docs/Exact_Time.md): @exact / @exact(N) on a function, the
@@ -37,8 +38,25 @@ func (p *parser) parseExactFun() (*hir.Func, error) {
 			return nil, usage
 		}
 	}
+	weave := ""
+	if p.l.is(tokAt) && p.l.peekN(1).kind == tokIdent && p.l.peekN(1).val == "weave" {
+		p.l.next()
+		p.l.next()
+		wusage := fmt.Errorf("%s: expected @weave(job) with job a @background function", pos)
+		if _, err := p.l.eat(tokLParen); err != nil {
+			return nil, wusage
+		}
+		nameTok, err := p.l.eat(tokIdent)
+		if err != nil {
+			return nil, wusage
+		}
+		if _, err := p.l.eat(tokRParen); err != nil {
+			return nil, wusage
+		}
+		weave = nameTok.val
+	}
 	if p.l.is(tokAt) {
-		return nil, fmt.Errorf("%s: @exact must be the only attribute of the function", pos)
+		return nil, fmt.Errorf("%s: @exact must be the only attribute of the function (besides @weave(job))", pos)
 	}
 	if !p.l.isIdent("fun") {
 		return nil, fmt.Errorf("%s: @exact must be followed by a function declaration (fun ...)", pos)
@@ -55,11 +73,108 @@ func (p *parser) parseExactFun() (*hir.Func, error) {
 	if hasTimed(f.Body) {
 		hir.UnrollConstantRanges(f.Body, isExactLoop)
 	}
-	f.Exact = &hir.Exact{Target: target, File: p.name, Line: attr.line}
+	f.Exact = &hir.Exact{Target: target, File: p.name, Line: attr.line, Weave: weave}
 	// An exact function keeps its own body: no inliner copies a function
 	// with inline assembly into its callers, where it would not be balanced.
 	f.Body.Body = append([]hir.Stmt{&hir.AsmStmt{Target: "z80", Code: "; @exact-fun", ClobberAuto: true}}, f.Body.Body...)
 	return f, nil
+}
+
+// parseBackgroundFun parses `@background fun job() { ... }` or
+// `@background(N) fun ...`: the function runs as a coroutine in the gaps of
+// the exact functions that @weave it, N T-states per resume (the CALL
+// included) or a length the compiler chooses. The "@" is consumed.
+func (p *parser) parseBackgroundFun() (*hir.Func, error) {
+	attr := p.l.next()
+	pos := fmt.Sprintf("%s:%d", p.name, attr.line)
+	var quantum int64
+	if p.l.is(tokLParen) {
+		usage := fmt.Errorf("%s: expected @background or @background(N) with N the T-states of one resume, the CALL included", pos)
+		p.l.next()
+		nTok, err := p.l.eat(tokInt)
+		if err != nil {
+			return nil, usage
+		}
+		quantum, err = strconv.ParseInt(nTok.val, 0, 64)
+		if err != nil || quantum <= 0 || quantum > maxBudget {
+			return nil, usage
+		}
+		if _, err := p.l.eat(tokRParen); err != nil {
+			return nil, usage
+		}
+	}
+	if p.l.is(tokAt) {
+		return nil, fmt.Errorf("%s: @background must be the only attribute of the function", pos)
+	}
+	if !p.l.isIdent("fun") {
+		return nil, fmt.Errorf("%s: @background must be followed by a function declaration (fun ...)", pos)
+	}
+	f, err := p.parseFunDecl(false)
+	if err != nil {
+		return nil, err
+	}
+	if f.Body == nil {
+		return nil, fmt.Errorf("%s: @background needs a function with a body", pos)
+	}
+	if len(f.Params) != 0 || len(f.RetTys) != 0 || f.RetTy != nil && f.RetTy != mir2.TyVoid || f.IsGen {
+		return nil, fmt.Errorf("%s: %s: @background needs a function with no parameters and no result", pos, f.Name)
+	}
+	f.Background = &hir.Background{Quantum: quantum, File: p.name, Line: attr.line}
+	// Nothing calls the job: the pipeline turns it into chunks resumed from
+	// woven gaps. Keep it, and keep it out of the inliner.
+	f.ReferencedByName = true
+	f.Body.Body = append([]hir.Stmt{&hir.AsmStmt{Target: "z80", Code: "; @background-fun", ClobberAuto: true}}, f.Body.Body...)
+	return f, nil
+}
+
+var userCostofDecl = regexp.MustCompile(`(?m)\bfun\s+costof\s*\(`)
+
+// userCostof reports whether the source declares a function named costof.
+func (p *parser) userCostof() bool {
+	if p.costofDecl == nil {
+		v := userCostofDecl.Match(p.l.src)
+		p.costofDecl = &v
+	}
+	return *p.costofDecl
+}
+
+// CostofPrefix starts the symbol that holds costof(f): an absolute-address
+// global "costof__f" whose address the pipeline sets, once f is balanced,
+// to f's exact cost. Code reads the address, a link-time constant: no
+// instruction's timing depends on it.
+const CostofPrefix = "costof__"
+
+// parseCostof parses `costof(f)`: a u16 equal to the exact cost of the
+// @exact function f (from its first instruction through its RET).
+func (p *parser) parseCostof() (hir.Expr, error) {
+	kw := p.l.next() // costof
+	pos := fmt.Sprintf("%s:%d", p.name, kw.line)
+	usage := fmt.Errorf("%s: expected costof(f) with f an @exact function", pos)
+	if _, err := p.l.eat(tokLParen); err != nil {
+		return nil, usage
+	}
+	nameTok, err := p.l.eat(tokIdent)
+	if err != nil {
+		return nil, usage
+	}
+	if _, err := p.l.eat(tokRParen); err != nil {
+		return nil, usage
+	}
+	sym := CostofPrefix + nameTok.val
+	if p.module != nil {
+		found := false
+		for _, g := range p.module.Globals {
+			if g.Name == sym {
+				found = true
+			}
+		}
+		if !found {
+			zero := uint16(0)
+			p.module.Globals = append(p.module.Globals, mir2.Global{Name: sym, Ty: mir2.TyU8, At: &zero})
+			p.globalTypes[sym] = mir2.TyU8
+		}
+	}
+	return &hir.CastExpr{X: &hir.AddrOfExpr{Sym: sym}, Ty: mir2.TyU16}, nil
 }
 
 var userDelayDecl = regexp.MustCompile(`(?m)\bfun\s+delay\s*\(`)

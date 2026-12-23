@@ -26,7 +26,18 @@ func compileTimed(hm *hir.Module, opts ...Options) (Steps, error) {
 		opt = opts[0]
 	}
 	exact := exactFuncs(hm)
-	timed := len(exact) > 0 || hm != nil && hm.UsesDelay
+	jobs := backgroundFuncs(hm)
+	timed := len(exact) > 0 || len(jobs) > 0 || hm != nil && hm.UsesDelay
+	if err := checkWeaveNames(hm, exact, jobs); err != nil {
+		return Steps{}, err
+	}
+	costofs, err := checkCostof(hm, exact)
+	if err != nil {
+		return Steps{}, err
+	}
+	if len(costofs) > 0 && !z80Image(opt) {
+		return Steps{}, fmt.Errorf("costof(%s): the exact cost exists for -b z80 and -b z80n images only", costofs[0])
+	}
 	if timed && (opt.Backend == "ez80" || opt.wide24()) {
 		where := ""
 		if len(exact) > 0 {
@@ -40,7 +51,7 @@ func compileTimed(hm *hir.Module, opts ...Options) (Steps, error) {
 	if err != nil || !timed || s.timing || opt.SkipZ80Emission || s.Assembly == "" || !z80Image(opt) {
 		return s, err
 	}
-	if err := finishTiming(&s, exact); err != nil {
+	if err := finishTiming(&s, exact, jobs); err != nil {
 		return s, err
 	}
 	return s, nil
@@ -58,6 +69,181 @@ func exactFuncs(hm *hir.Module) []*hir.Func {
 		}
 	}
 	return out
+}
+
+// backgroundFuncs returns the @background functions of hm in source order.
+func backgroundFuncs(hm *hir.Module) []*hir.Func {
+	var out []*hir.Func
+	if hm == nil {
+		return nil
+	}
+	for _, f := range hm.Funcs {
+		if f != nil && f.Background != nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// checkWeaveNames refuses @weave(job) of a function that is not
+// @background.
+func checkWeaveNames(hm *hir.Module, exact, jobs []*hir.Func) error {
+	names := map[string]bool{}
+	for _, j := range jobs {
+		names[j.Name] = true
+	}
+	for _, f := range exact {
+		if w := f.Exact.Weave; w != "" && !names[w] {
+			return fmt.Errorf("%s: %s: @weave(%s): %s is not a @background function", f.Exact.Pos(), f.Name, w, w)
+		}
+	}
+	if len(names) == 0 || hm == nil {
+		return nil
+	}
+	for _, f := range hm.Funcs {
+		if f == nil || f.Body == nil {
+			continue
+		}
+		var bad string
+		hir.WalkCalls(f.Body, func(c *hir.CallExpr) {
+			if names[c.Fn] && bad == "" {
+				bad = c.Fn
+			}
+		})
+		if bad != "" {
+			for _, j := range jobs {
+				if j.Name == bad {
+					return fmt.Errorf("%s: %s: @background: %s calls it; a background job runs only through the gaps of the functions that @weave it", j.Background.Pos(), j.Name, f.Name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// checkCostof finds the costof(f) uses of hm and refuses those whose f is
+// not @exact, and those that would make f's cost depend on itself: used in
+// f, or in a function f calls (directly or not). It returns the f's.
+func checkCostof(hm *hir.Module, exact []*hir.Func) ([]string, error) {
+	if hm == nil {
+		return nil, nil
+	}
+	isExact := map[string]bool{}
+	for _, f := range exact {
+		isExact[f.Name] = true
+	}
+	calls := map[string]map[string]bool{}
+	type use struct{ in, of string }
+	var uses []use
+	for _, f := range hm.Funcs {
+		if f == nil || f.Body == nil {
+			continue
+		}
+		calls[f.Name] = map[string]bool{}
+		hir.WalkCalls(f.Body, func(c *hir.CallExpr) { calls[f.Name][c.Fn] = true })
+		hir.WalkAddrOf(f.Body, func(a *hir.AddrOfExpr) {
+			if of, ok := strings.CutPrefix(a.Sym, costofPrefix); ok {
+				uses = append(uses, use{f.Name, of})
+			}
+		})
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, u := range uses {
+		if !isExact[u.of] {
+			return nil, fmt.Errorf("%s: costof(%s): %s is not an @exact function; costof needs a function whose every call takes the same time", u.in, u.of, u.of)
+		}
+		reach := map[string]bool{}
+		var visit func(string)
+		visit = func(n string) {
+			if reach[n] {
+				return
+			}
+			reach[n] = true
+			for c := range calls[n] {
+				visit(c)
+			}
+		}
+		visit(u.of)
+		if reach[u.in] {
+			who := "itself"
+			if u.in != u.of {
+				who = u.in + ", which " + u.of + " calls"
+			}
+			return nil, fmt.Errorf("%s: costof(%s) is used in %s: the cost of %s would depend on its own value; use it outside %s and its callees", u.in, u.of, who, u.of, u.of)
+		}
+		if !seen[u.of] {
+			seen[u.of] = true
+			names = append(names, u.of)
+		}
+	}
+	return names, nil
+}
+
+// costofPrefix matches nanz.CostofPrefix.
+const costofPrefix = "costof__"
+
+// fillCostof sets each costof__f EQU to f's exact cost.
+func fillCostof(asm string, costs map[string]int64) (string, error) {
+	lines := strings.Split(asm, "\n")
+	for i, l := range lines {
+		name, rest, ok := strings.Cut(l, " ")
+		if !strings.HasPrefix(name, costofPrefix) || !ok || !strings.HasPrefix(strings.TrimSpace(rest), "EQU") {
+			continue
+		}
+		f := strings.TrimPrefix(name, costofPrefix)
+		c, ok := costs[f]
+		if !ok {
+			return "", fmt.Errorf("costof(%s): %s has no exact cost in the image", f, f)
+		}
+		lines[i] = fmt.Sprintf("%s    EQU  %d ; costof(%s): exact T per call", name, c, f)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// resumeInfo is how a woven function resumes its background job.
+type resumeInfo struct {
+	t    int64
+	call string
+}
+
+// timingCtx carries what every balancing request of finishTiming shares.
+type timingCtx struct {
+	retLive  func(string) z80effects.Registers
+	override map[string]z80effects.Registers
+	resume   map[string]resumeInfo // job name -> resume
+	round    int                   // label numbering base of the next pass
+	bgRound  int                   // the same for the passes over background chunks
+}
+
+func (c *timingCtx) request(f *hir.Func) wcet.ExactRequest {
+	live := c.retLive(f.Name)
+	if r, ok := c.override[f.Name]; ok {
+		live = r
+	}
+	req := wcet.ExactRequest{Name: f.Name, RetLive: live, Target: f.Exact.Target}
+	if r, ok := c.resume[f.Exact.Weave]; ok && f.Exact.Weave != "" {
+		req.ResumeT, req.ResumeCall = r.t, r.call
+	}
+	return req
+}
+
+// nextRound returns a fresh label numbering base for one balancing pass.
+func (c *timingCtx) nextRound() int {
+	r := c.round
+	c.round += maxExactRounds
+	return r
+}
+
+// background switches the label numbering to the background passes (whose
+// labels never meet the others') until the returned function is called.
+func (c *timingCtx) background() func() {
+	if c.bgRound == 0 {
+		c.bgRound = 1000
+	}
+	old := c.round
+	c.round = c.bgRound
+	return func() { c.bgRound, c.round = c.round, old }
 }
 
 // assembleForTiming assembles s.Assembly at the cost report's origin.
@@ -83,8 +269,9 @@ func applyTimingEdits(s *Steps, source string, edits []wcet.ExactEdit) {
 	s.Assembly = strings.TrimPrefix(text, "ORG 0x8000\n")
 }
 
-// finishTiming expands delay(N) markers and balances every @exact function.
-func finishTiming(s *Steps, exact []*hir.Func) error {
+// finishTiming expands delay(N) markers, cuts every @background job into
+// exact chunks and balances every @exact function.
+func finishTiming(s *Steps, exact, jobs []*hir.Func) error {
 	s.timing = true
 	live := returnLiveness(s.Assembly)
 	retLive := func(name string) z80effects.Registers {
@@ -115,6 +302,16 @@ func finishTiming(s *Steps, exact []*hir.Func) error {
 			}
 		}
 	}
+	ctx := &timingCtx{retLive: retLive, override: map[string]z80effects.Registers{}, resume: map[string]resumeInfo{}}
+	background := map[string]*wcet.BackgroundCost{}
+	for _, job := range jobs {
+		chunks, info, err := buildBackground(s, job, ctx)
+		if err != nil {
+			return err
+		}
+		exact = append(exact, chunks...)
+		background[job.Name] = info
+	}
 	if len(exact) == 0 {
 		return nil
 	}
@@ -122,15 +319,18 @@ func finishTiming(s *Steps, exact []*hir.Func) error {
 	if weave {
 		// @at statements: balance branches only, weave each timed region
 		// into the time its region leaves, then balance as usual.
-		if _, err := balanceExact(s, exact, retLive, true, false); err != nil {
+		if _, err := balanceExact(s, exact, ctx, true); err != nil {
 			return err
 		}
-		if err := weaveExact(s, exact, retLive); err != nil {
+		if err := weaveExact(s, exact, ctx); err != nil {
 			return err
 		}
 	}
-	costs, err := balanceExact(s, exact, retLive, false, weave)
+	costs, err := balanceExact(s, exact, ctx, false)
 	if err != nil {
+		return err
+	}
+	if err := checkWovenRegisters(s, exact); err != nil {
 		return err
 	}
 	// The proof is the cost report of the product, like any budget.
@@ -159,22 +359,195 @@ func finishTiming(s *Steps, exact []*hir.Func) error {
 	}
 	var timed map[string][]wcet.TimedResult
 	if weave {
-		if timed, err = checkTimed(s, exact, retLive); err != nil {
+		if timed, err = checkTimed(s, exact, ctx); err != nil {
 			return err
+		}
+	}
+	for name, b := range background {
+		if b.Chunks != nil {
+			r, ok := report.Function(b.ResumeFunc)
+			if !ok || r.Max == nil || r.Min != *r.Max || *r.Max+17 != b.Resume {
+				return fmt.Errorf("%s: @background: the cost report does not prove one cost for %s (%v)", name, b.ResumeFunc, r.Reasons)
+			}
 		}
 	}
 	s.Exact = costs
 	s.Timed = timed
+	s.Background = background
 	s.Assembly = annotateExact(s.Assembly, costs, timed)
+	s.Assembly = annotateBackground(s.Assembly, background)
+	if s.Assembly, err = fillCostof(s.Assembly, costs); err != nil {
+		return err
+	}
+	if s.SandboxAssembly != "" {
+		// The assertion sandbox reads the same values.
+		if sb, err := fillCostof(s.SandboxAssembly, costs); err == nil {
+			s.SandboxAssembly = sb
+		}
+	}
 	return nil
+}
+
+// buildBackground cuts job into chunks, balances them to one exact cost
+// and returns them as exact functions, with the resume its woven functions
+// use. With @background(N) the chunks are cut to fit N; without, they are
+// cut where the code requires it and the longest chunk sets the cost.
+func buildBackground(s *Steps, job *hir.Func, ctx *timingCtx) ([]*hir.Func, *wcet.BackgroundCost, error) {
+	q := job.Background.Quantum
+	fail := func(err error) ([]*hir.Func, *wcet.BackgroundCost, error) {
+		return nil, nil, fmt.Errorf("%s: %s: @background: %v", job.Background.Pos(), job.Name, err)
+	}
+	if q > 0 && q <= wcet.ResumeEntryT+18+30 {
+		return fail(fmt.Errorf("@background(%d): one resume needs %d T for the CALL, the register swap and the jump, and about 48 T to yield; ask for more", q, wcet.ResumeEntryT))
+	}
+	defer ctx.background()()
+	saved := s.Assembly
+	var lastErr error
+	for _, margin := range []int64{0, 8, 16, 32} {
+		s.Assembly = saved
+		var budget int64
+		if q > 0 {
+			budget = q - wcet.ResumeEntryT - margin
+		}
+		source, _, prog, err := assembleForTiming(s)
+		if err != nil {
+			return fail(err)
+		}
+		res, err := wcet.CutBackground(prog, source, wcet.BackgroundRequest{Name: job.Name, Budget: budget})
+		if err != nil {
+			return fail(err)
+		}
+		s.Assembly = strings.TrimPrefix(res.Source, "ORG 0x8000\n")
+		var chunks []*hir.Func
+		for _, c := range res.Chunks {
+			ctx.override[c.Name] = c.RetLive
+			chunks = append(chunks, &hir.Func{Name: c.Name, Exact: &hir.Exact{File: job.Background.File, Line: job.Background.Line}})
+		}
+		costs, err := balanceExact(s, chunks, ctx, false)
+		if err != nil {
+			lastErr = err
+			if q > 0 {
+				continue
+			}
+			return nil, nil, err
+		}
+		var longest int64
+		for _, c := range costs {
+			longest = max(longest, c)
+		}
+		target := longest
+		if q > 0 {
+			target = q - wcet.ResumeEntryT
+			if longest > target {
+				lastErr = fmt.Errorf("%s: %s: @background(%d): the longest chunk takes %d T after balancing, %d T are left for it", job.Background.Pos(), job.Name, q, longest, target)
+				continue
+			}
+		}
+		balanced := s.Assembly
+		for tries := 0; ; tries++ {
+			for _, c := range chunks {
+				c.Exact.Target = target
+			}
+			if _, err = balanceExact(s, chunks, ctx, false); err == nil {
+				break
+			}
+			s.Assembly = balanced
+			if q > 0 || tries >= 12 {
+				break
+			}
+			target++ // a pad of 1-3 T (or one without a filler) at some chunk
+		}
+		if err != nil {
+			lastErr = err
+			if q > 0 {
+				continue
+			}
+			return nil, nil, err
+		}
+		names := make([]string, len(chunks))
+		for i, c := range chunks {
+			names[i] = c.Name
+		}
+		call := "CALL " + res.Resume
+		ctx.resume[job.Name] = resumeInfo{t: wcet.ResumeEntryT + target, call: call}
+		return chunks, &wcet.BackgroundCost{Chunks: names, Chunk: target, ResumeFunc: res.Resume, Resume: wcet.ResumeEntryT + target}, nil
+	}
+	s.Assembly = saved
+	return nil, nil, lastErr
+}
+
+// checkWovenRegisters refuses a function with @weave(job) that uses the
+// alternate register set: the job keeps its registers there between
+// resumes.
+func checkWovenRegisters(s *Steps, exact []*hir.Func) error {
+	lines := strings.Split(s.Assembly, "\n")
+	for _, f := range exact {
+		if f.Exact.Weave == "" {
+			continue
+		}
+		in := false
+		for _, l := range lines {
+			if strings.HasPrefix(l, "; fun ") {
+				name, _, _ := strings.Cut(strings.TrimPrefix(l, "; fun "), "(")
+				in = strings.TrimSpace(name) == f.Name
+				continue
+			}
+			if !in {
+				continue
+			}
+			_, rest := splitAsmLabel(l)
+			ins, _, _ := strings.Cut(rest, ";")
+			ins = strings.ToUpper(strings.Join(strings.Fields(ins), " "))
+			if ins == "EXX" || strings.HasPrefix(ins, "EX AF") {
+				return fmt.Errorf("%s: %s: @weave(%s): the function uses %s; the background job keeps its registers in the alternate set", f.Exact.Pos(), f.Name, f.Exact.Weave, ins)
+			}
+		}
+	}
+	return nil
+}
+
+// splitAsmLabel separates a leading "label:" from an assembly line.
+func splitAsmLabel(line string) (string, string) {
+	t := strings.TrimSpace(line)
+	if colon := strings.Index(t, ":"); colon > 0 && !strings.ContainsAny(t[:colon], " \t\"';,()") {
+		return t[:colon+1], t[colon+1:]
+	}
+	return "", line
+}
+
+// annotateBackground adds a "; background:" line under the header of each
+// cut job.
+func annotateBackground(asm string, jobs map[string]*wcet.BackgroundCost) string {
+	if len(jobs) == 0 {
+		return asm
+	}
+	lines := strings.SplitAfter(asm, "\n")
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString(line)
+		if !strings.HasPrefix(line, "; fun ") {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(line, "; fun "), "(")
+		c, ok := jobs[strings.TrimSpace(name)]
+		if !ok {
+			continue
+		}
+		if !strings.HasSuffix(line, "\n") {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "; background: %d chunks of %d T; one resume (CALL %s) takes %d T\n", len(c.Chunks), c.Chunk, c.ResumeFunc, c.Resume)
+	}
+	return b.String()
 }
 
 // balanceExact runs balancing rounds until every @exact function is
 // balanced; noTarget balances branches only (before weaving), weaved
 // numbers the labels of the pass after it apart.
-func balanceExact(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Registers, noTarget, weaved bool) (map[string]int64, error) {
+func balanceExact(s *Steps, exact []*hir.Func, ctx *timingCtx, noTarget bool) (map[string]int64, error) {
 	costs := map[string]int64{}
 	done := map[string]bool{}
+	base := ctx.nextRound()
 	for round := 1; len(done) < len(exact); round++ {
 		if round > maxExactRounds {
 			f := exact[0]
@@ -199,13 +572,10 @@ func balanceExact(s *Steps, exact []*hir.Func, retLive func(string) z80effects.R
 			if done[f.Name] {
 				continue
 			}
-			// Labels of the pass after weaving must not repeat those of the
-			// pass before it.
-			r := round
-			if weaved {
-				r += maxExactRounds
-			}
-			res, err := wcet.Balance(prog, facts, source, wcet.ExactRequest{Name: f.Name, RetLive: retLive(f.Name), Target: f.Exact.Target, Round: r, Pending: pending, NoTarget: noTarget})
+			// Labels of one pass must not repeat those of another.
+			req := ctx.request(f)
+			req.Round, req.Pending, req.NoTarget = base+round, pending, noTarget
+			res, err := wcet.Balance(prog, facts, source, req)
 			switch {
 			case err != nil:
 				errs = append(errs, fmt.Sprintf("%s: %s: @exact: %v", f.Exact.Pos(), f.Name, err))
@@ -232,7 +602,7 @@ func balanceExact(s *Steps, exact []*hir.Func, retLive func(string) z80effects.R
 
 // weaveExact reorders the timed regions of every @exact function (one pass
 // over the balanced product: regions do not overlap).
-func weaveExact(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Registers) error {
+func weaveExact(s *Steps, exact []*hir.Func, ctx *timingCtx) error {
 	source, _, prog, err := assembleForTiming(s)
 	if err != nil {
 		f := exact[0]
@@ -242,7 +612,7 @@ func weaveExact(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Reg
 	var edits []wcet.WeaveEdit
 	var errs []string
 	for _, f := range exact {
-		e, err := wcet.Weave(prog, facts, source, wcet.ExactRequest{Name: f.Name, RetLive: retLive(f.Name), Target: f.Exact.Target})
+		e, err := wcet.Weave(prog, facts, source, ctx.request(f))
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %s: @at: %v", f.Exact.Pos(), f.Name, err))
 			continue
@@ -257,7 +627,7 @@ func weaveExact(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Reg
 }
 
 // checkTimed proves the anchor of every timed statement on the product.
-func checkTimed(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Registers) (map[string][]wcet.TimedResult, error) {
+func checkTimed(s *Steps, exact []*hir.Func, ctx *timingCtx) (map[string][]wcet.TimedResult, error) {
 	source, _, prog, err := assembleForTiming(s)
 	if err != nil {
 		return nil, err
@@ -266,7 +636,7 @@ func checkTimed(s *Steps, exact []*hir.Func, retLive func(string) z80effects.Reg
 	out := map[string][]wcet.TimedResult{}
 	var errs []string
 	for _, f := range exact {
-		res, err := wcet.CheckTimed(prog, facts, source, wcet.ExactRequest{Name: f.Name, RetLive: retLive(f.Name), Target: f.Exact.Target})
+		res, err := wcet.CheckTimed(prog, facts, source, ctx.request(f))
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %s: @at: %v", f.Exact.Pos(), f.Name, err))
 			continue
@@ -383,5 +753,6 @@ func attachExact(r *wcet.Report, s Steps) {
 			r.Functions[i].Exact = &v
 		}
 		r.Functions[i].Timed = s.Timed[r.Functions[i].Name]
+		r.Functions[i].Background = s.Background[r.Functions[i].Name]
 	}
 }

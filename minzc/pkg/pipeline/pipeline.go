@@ -62,6 +62,8 @@ type Steps struct {
 	timing bool
 	// Timed holds the woven @at statements of each @exact function.
 	Timed map[string][]wcet.TimedResult
+	// Background describes each @background job cut into chunks.
+	Background map[string]*wcet.BackgroundCost
 
 	UnsignedPairComparePolicy mir2.UnsignedPairComparePolicy // resolved policy replayed by native re-codegen
 	DisableLoopRotation       bool                           // replayed by native re-codegen

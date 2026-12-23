@@ -256,3 +256,60 @@ func markAddr(t *testing.T, syms map[string]uint16, name string) uint16 {
 	}
 	return a
 }
+
+// TestAssertWindowWovenCoroutine runs the coroutine example (@background
+// and @weave, stage 2b of ADR 0061): both OUTs keep their times on every
+// line while the background job runs in the gaps, a window one T off
+// fails, and the job's table and checksum are right after the first frame,
+// which it spans over many scanlines.
+func TestAssertWindowWovenCoroutine(t *testing.T) {
+	src := exampleSource(t, "exact_weave_coroutine.nanz")
+	out, err := runWindows(t, src, 3, "stripe@stripe=448..448", "beep@stripe=224..224", "beep@beep=448..448")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if strings.Count(out, "slack 0 T early / 0 T late") != 3 {
+		t.Fatalf("report: %s", out)
+	}
+	out, err = runWindows(t, src, 2, "beep@stripe=225..225")
+	if err == nil || !strings.Contains(out, "measured 224..224 T") {
+		t.Fatalf("a window one T late must fail:\n%s", out)
+	}
+	m, syms := windowMachine(t, src)
+	stripe, done := markAddr(t, syms, "stripe"), syms["job__done"]
+	if done == 0 {
+		t.Fatal("no job__done chunk")
+	}
+	lines, finishedAt := 0, -1
+	m.SetExecTrap(min(stripe, done), max(stripe, done), func(pc uint16) bool {
+		switch pc {
+		case stripe:
+			lines++
+		case done:
+			if finishedAt < 0 {
+				finishedAt = lines
+			}
+		}
+		return false
+	})
+	m.RunFrame()
+	m.RunFrame()
+	if finishedAt < 24 || finishedAt > 96 {
+		t.Fatalf("the job finished after %d line pairs; want it spread over the frame", finishedAt)
+	}
+	if v := m.Memory.Read(syms["done"]); v != 1 {
+		t.Fatalf("done = %d", v)
+	}
+	var sum byte
+	for i := 0; i < 24; i++ {
+		v := byte(i) ^ 0x5A
+		if got := m.Memory.Read(syms["tab"] + uint16(i)); got != v {
+			t.Fatalf("tab[%d] = %#x, want %#x", i, got, v)
+		}
+		sum += v
+	}
+	if got := m.Memory.Read(syms["check"]); got != sum {
+		t.Fatalf("check = %#x, want %#x", got, sum)
+	}
+	t.Logf("the job finished after %d of 96 line pairs", finishedAt)
+}

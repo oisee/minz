@@ -78,6 +78,12 @@ func (st *sliceState) estimate() (int64, bool) {
 
 // record adds the measured maximum of K, nil when unbounded.
 func (st *sliceState) record(k int64, m *int64) {
+	if m != nil && st.f.Budget.Exact && *m < st.limit && st.limit-*m < 4 {
+		// @slices(exact N): a call 1-3 T short of N has no filler to
+		// reach it in straight code; count it as not fitting.
+		over := st.limit + 1
+		m = &over
+	}
 	if m != nil {
 		st.max[k] = *m
 	}
@@ -125,6 +131,11 @@ func chooseSlices(hm *hir.Module, sliced []*hir.Func, opt Options) (SliceSearchS
 			if k, ok := ks[f.Name]; ok && f.Budget != nil && f.Budget.Slices != nil {
 				if err := hir.SetSliceK(f, k); err != nil {
 					return nil, err
+				}
+				if f.Budget.Exact && f.Exact != nil {
+					// A trial balances to the natural cost; the product
+					// pads it to N.
+					f.Exact.Target = 0
 				}
 			}
 		}

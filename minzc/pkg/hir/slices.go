@@ -269,12 +269,16 @@ func SetSliceK(f *Func, k int64) error {
 	if k < 1 || k > sl.Trips {
 		return fmt.Errorf("@slices: %s: %d iterations per call is outside 1..%d", f.Name, k, sl.Trips)
 	}
-	if f.Body != nil && len(f.Body.Body) > 1 {
-		if loop, ok := f.Body.Body[1].(*ForRangeStmt); ok && loop.Var == sliceStep {
-			if lit, ok := loop.End.(*IntLitExpr); ok {
-				lit.Val = k
-				sl.K = k
-				return nil
+	if f.Body != nil {
+		// The step loop follows the cursor load (and, for @slices(exact N),
+		// the exact-function marker before it).
+		for _, st := range f.Body.Body {
+			if loop, ok := st.(*ForRangeStmt); ok && loop.Var == sliceStep {
+				if lit, ok := loop.End.(*IntLitExpr); ok {
+					lit.Val = k
+					sl.K = k
+					return nil
+				}
 			}
 		}
 	}

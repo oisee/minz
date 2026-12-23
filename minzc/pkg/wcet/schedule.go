@@ -82,6 +82,9 @@ type schedProblem struct {
 	flags func(i int, in flagState) flagState
 	// limit caps the search steps (0: the default).
 	limit int
+	// resumeT and resumeCall: fillers may resume a background job.
+	resumeT    int64
+	resumeCall string
 }
 
 // schedResult is a schedule: order[k] is the unit at position k, gap[k] the
@@ -283,7 +286,7 @@ func (s *scheduler) liveAt(placed unitSet) z80effects.Registers {
 // context is the filler context before the units not in placed, with the
 // known flags fs.
 func (s *scheduler) context(placed unitSet, fs flagState) FillContext {
-	return FillContext{Live: s.liveAt(placed), KnownMask: fs.mask, KnownVal: fs.val}
+	return FillContext{Live: s.liveAt(placed), KnownMask: fs.mask, KnownVal: fs.val, ResumeT: s.p.resumeT, ResumeCall: s.p.resumeCall}
 }
 
 func (s *scheduler) canFill(t int64, c FillContext) bool {

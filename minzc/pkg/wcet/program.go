@@ -60,6 +60,10 @@ type Program struct {
 	// stackCheck enables the stack-discipline check (stack.go), on in mza
 	// mode.
 	stackCheck bool
+	// dispatch maps the address of a resume JP of a background job
+	// (docs/Exact_Time.md, "; @dispatch" in the source) to the chunk entries
+	// its self-modified operand may hold.
+	dispatch map[int][]int
 }
 
 // owns reports whether the instruction at pc belongs to f.
@@ -99,6 +103,9 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 	var pending []*Func // runtime labels whose address is known only from symbols
 	for i, line := range strings.Split(source, "\n") {
 		trimmed := strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(trimmed, "; @dispatch "); ok {
+			p.addDispatch(strings.Fields(rest), r.Symbols)
+		}
 		switch {
 		case strings.HasPrefix(line, "; fun "):
 			name, _, _ := strings.Cut(strings.TrimPrefix(line, "; fun "), "(")
@@ -171,6 +178,30 @@ func Build(source string, r *z80asm.Result, origin int, nextExt bool) (*Program,
 	}
 	p.indexLabels()
 	return p, nil
+}
+
+// addDispatch records "; @dispatch JP_LABEL TARGET...": the JP at
+// JP_LABEL jumps to one of the TARGETs, whichever its operand holds.
+func (p *Program) addDispatch(words []string, symbols map[string]int) {
+	if len(words) < 2 {
+		return
+	}
+	jp, ok := symbols[words[0]]
+	if !ok {
+		return
+	}
+	var targets []int
+	for _, w := range words[1:] {
+		t, ok := symbols[w]
+		if !ok {
+			return
+		}
+		targets = append(targets, t)
+	}
+	if p.dispatch == nil {
+		p.dispatch = map[int][]int{}
+	}
+	p.dispatch[jp] = targets
 }
 
 // addNode decodes one instruction of the listing.
