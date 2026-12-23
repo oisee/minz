@@ -554,3 +554,62 @@ func backgroundTail(job, done, jp, resume string, list []int, names map[int]stri
 		"    JP " + job,
 	}
 }
+
+// CheckAltSetFree proves that the function name, and every function it
+// reaches by CALL or JP on the final image, leaves the alternate register
+// set alone: no EXX and no EX AF,AF'. A background job keeps its registers
+// there between resumes. Functions in skip (the job's resume function and
+// chunks) are not followed. A transfer whose target is not a known function
+// entry (an indirect jump, a restart, a jump into another function's body)
+// is refused, since what it runs is unknown.
+func CheckAltSetFree(p *Program, name string, skip map[string]bool) error {
+	a := newAnalyzer(p, Facts{})
+	root := p.Func(name)
+	if root == nil {
+		return fmt.Errorf("not in the final image")
+	}
+	seen := map[*Func]bool{root: true}
+	via := map[*Func]string{root: ""}
+	work := []*Func{root}
+	for len(work) > 0 {
+		f := work[len(work)-1]
+		work = work[:len(work)-1]
+		where := func() string {
+			if f == root {
+				return ""
+			}
+			return fmt.Sprintf("calls %s%s, which ", f.Name, via[f])
+		}
+		for _, pc := range a.reach(f) {
+			n := p.Nodes[pc]
+			if sw, ok := bankSwap(n); ok {
+				what := "EXX"
+				if sw == z80effects.AF {
+					what = "EX AF,AF'"
+				}
+				return fmt.Errorf("%suses %s at %s; the background job keeps its registers in the alternate set", where(), what, p.label(pc))
+			}
+			for _, e := range a.rawAll(f, n) {
+				switch {
+				case e.callee >= 0:
+					g := p.entries[e.callee]
+					if g == nil {
+						return fmt.Errorf("%scalls $%04X at %s, which is no function of the image; the alternate set cannot be proved free", where(), e.callee, p.label(pc))
+					}
+					if g.Alias != nil {
+						g = g.Alias
+					}
+					if skip[g.Name] || seen[g] {
+						continue
+					}
+					seen[g] = true
+					via[g] = fmt.Sprintf(" (from %s)", f.Name)
+					work = append(work, g)
+				case e.reason != "" && n.Instr.Kind != BlockRepeat && n.Instr.Kind != Halt:
+					return fmt.Errorf("%shas a transfer with no known target at %s (%s); the alternate set cannot be proved free", where(), p.label(pc), e.reason)
+				}
+			}
+		}
+	}
+	return nil
+}

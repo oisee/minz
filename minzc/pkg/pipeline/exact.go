@@ -339,7 +339,7 @@ func finishTiming(s *Steps, exact, jobs []*hir.Func) error {
 	if err != nil {
 		return err
 	}
-	if err := checkWovenRegisters(s, exact); err != nil {
+	if err := checkWovenRegisters(s, exact, background); err != nil {
 		return err
 	}
 	// The proof is the cost report of the product, like any budget.
@@ -486,42 +486,36 @@ func buildBackground(s *Steps, job *hir.Func, ctx *timingCtx) ([]*hir.Func, *wce
 }
 
 // checkWovenRegisters refuses a function with @weave(job) that uses the
-// alternate register set: the job keeps its registers there between
-// resumes.
-func checkWovenRegisters(s *Steps, exact []*hir.Func) error {
-	lines := strings.Split(s.Assembly, "\n")
+// alternate register set, itself or in any function it reaches by CALL or
+// JP on the final image: the job keeps its registers there between
+// resumes. The job's resume function and chunks are not followed.
+func checkWovenRegisters(s *Steps, exact []*hir.Func, jobs map[string]*wcet.BackgroundCost) error {
+	var woven []*hir.Func
 	for _, f := range exact {
-		if f.Exact.Weave == "" {
-			continue
+		if f.Exact.Weave != "" {
+			woven = append(woven, f)
 		}
-		in := false
-		for _, l := range lines {
-			if strings.HasPrefix(l, "; fun ") {
-				name, _, _ := strings.Cut(strings.TrimPrefix(l, "; fun "), "(")
-				in = strings.TrimSpace(name) == f.Name
-				continue
-			}
-			if !in {
-				continue
-			}
-			_, rest := splitAsmLabel(l)
-			ins, _, _ := strings.Cut(rest, ";")
-			ins = strings.ToUpper(strings.Join(strings.Fields(ins), " "))
-			if ins == "EXX" || strings.HasPrefix(ins, "EX AF") {
-				return fmt.Errorf("%s: %s: @weave(%s): the function uses %s; the background job keeps its registers in the alternate set", f.Exact.Pos(), f.Name, f.Exact.Weave, ins)
-			}
+	}
+	if len(woven) == 0 {
+		return nil
+	}
+	_, _, prog, err := assembleForTiming(s)
+	if err != nil {
+		return err
+	}
+	skip := map[string]bool{}
+	for _, b := range jobs {
+		skip[b.ResumeFunc] = true
+		for _, c := range b.Chunks {
+			skip[c] = true
+		}
+	}
+	for _, f := range woven {
+		if err := wcet.CheckAltSetFree(prog, f.Name, skip); err != nil {
+			return fmt.Errorf("%s: %s: @weave(%s): %v", f.Exact.Pos(), f.Name, f.Exact.Weave, err)
 		}
 	}
 	return nil
-}
-
-// splitAsmLabel separates a leading "label:" from an assembly line.
-func splitAsmLabel(line string) (string, string) {
-	t := strings.TrimSpace(line)
-	if colon := strings.Index(t, ":"); colon > 0 && !strings.ContainsAny(t[:colon], " \t\"';,()") {
-		return t[:colon+1], t[colon+1:]
-	}
-	return "", line
 }
 
 // annotateBackground adds a "; background:" line under the header of each

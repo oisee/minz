@@ -357,3 +357,65 @@ func TestSlicesExact(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// TestWeaveCalleeAltSet: the alternate set must stay free in every function
+// a woven function reaches, not only in its own code. A callee (direct or
+// through another callee) with EX AF,AF' or EXX is refused and named; a
+// clean callee is accepted and the job still runs.
+func TestWeaveCalleeAltSet(t *testing.T) {
+	src := func(helper string) string {
+		return `global col: u8 = 1
+global g: u8 = 0
+global tab: [u8; 8]
+
+@background
+fun job() {
+  for i in 0..8 { tab[i] = i + 1 }
+}
+
+@exact
+fun border() {
+  ` + helper + `
+}
+
+fun outer() {
+  g = g + 1
+  border()
+  g = g + 1
+}
+
+@exact @weave(job)
+fun frame() {
+  @exact(400) for i in 0..30 {
+    outer()
+  }
+}
+
+fun main() { frame() }
+`
+	}
+	for _, c := range []struct{ name, helper, want string }{
+		{"EX AF,AF'", "asm z80 { EX AF, AF' / LD A, (col) / OUT (0xFE), A / EX AF, AF' }", "calls border (from outer), which uses EX AF,AF'"},
+		{"EXX", "asm z80 { EXX / LD A, (col) / OUT (0xFE), A / EXX }", "calls border (from outer), which uses EXX"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := exactCompile(t, src(c.helper))
+			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "frame: @weave(job)") {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+	s, err := exactCompile(t, src("asm z80 { LD A, (col) / OUT (0xFE), A }"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.Assembly, "    CALL job__resume") {
+		t.Fatalf("no resume:\n%s", s.Assembly)
+	}
+	_, mem := runMarks(t, s, "frame")
+	for i := 0; i < 8; i++ {
+		if got := mem("tab", i); got != byte(i+1) {
+			t.Fatalf("tab[%d] = %d", i, got)
+		}
+	}
+}

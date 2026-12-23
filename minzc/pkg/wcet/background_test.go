@@ -41,3 +41,27 @@ func TestLivenessThroughBankSwap(t *testing.T) {
 		t.Fatalf("live before EXX: %#x", live)
 	}
 }
+
+// TestCheckAltSetFree: the check follows calls and tail jumps, names the
+// callee that swaps banks, refuses unknown targets and skips the job.
+func TestCheckAltSetFree(t *testing.T) {
+	asm := func(body string) string {
+		return "; fun f()\nf:\n" + body + "    RET\n" +
+			"; fun hop()\nhop:\n    NOP\n    JP kid\n" +
+			"; fun kid()\nkid:\n    EX AF, AF'\n    RET\n" +
+			"; fun res()\nres:\n    EXX\n    RET\n"
+	}
+	cases := []struct{ body, want string }{
+		{"    CALL res\n", ""},
+		{"    CALL hop\n", "calls kid (from hop), which uses EX AF,AF' at kid"},
+		{"    JP (HL)\n", "no known target"},
+		{"    EXX\n", "uses EXX at f"},
+	}
+	for _, c := range cases {
+		p, _ := build(t, asm(c.body))
+		err := CheckAltSetFree(p, "f", map[string]bool{"res": true})
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Fatalf("%q: got %v, want %q", c.body, err, c.want)
+		}
+	}
+}

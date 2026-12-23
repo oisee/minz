@@ -494,7 +494,12 @@ swapped set. The rules that make it hold, checked by the compiler:
 - the job uses A, F, BC, DE, HL and memory only: no IX, IY, I, alternate
   registers, ports, interrupt changes, calls, block repeats or indirect
   jumps, and PUSH/POP only balanced between two resume points;
-- a function with `@weave(job)` does not use `EXX` or `EX AF,AF'`.
+- a function with `@weave(job)`, and every function it reaches by `CALL`
+  or `JP` on the final image (the job's own chunks and `job__resume`
+  aside), does not use `EXX` or `EX AF,AF'`; this covers code the
+  compiler generates, such as a spill that passes a byte through the
+  shadow A. A call or jump whose target is not a known function (`JP
+  (HL)`, `RST`) is refused, since what it runs is unknown.
 
 Not checked, the programmer's part: between two resumes nothing else may
 use the alternate set (an interrupt handler that does, when a job spans
@@ -529,7 +534,8 @@ entry has `"background": {"chunks": [...], "chunk": C, "resume_func":
 | `@background(N): one resume needs 35 T ...` | `N` below the fixed cost |
 | `f: @weave(job): job is not a @background function` | |
 | `job: @background: f calls it` | a direct call of the job (it runs only through resumes) |
-| `f: @weave(job): the function uses EXX` | the woven function touches the alternate set |
+| `f: @weave(job): uses EXX at X` / `calls g (from h), which uses EX AF,AF' at X` | the woven function or a function it reaches touches the alternate set |
+| `f: @weave(job): ... has a transfer with no known target at X` | an indirect jump or restart where the alternate set cannot be proved free |
 | `@background needs a function with no parameters and no result` | |
 
 ## Examples
