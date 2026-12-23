@@ -1127,6 +1127,19 @@ func (g *z80cg) genInst(inst *Inst) {
 				}
 			}
 		}
+		// A single-use literal displacement into a global, stored from a pair.
+		if info, ok := g.globalFieldAddr[inst.Src[0]]; ok && g.globalFieldSkip[inst.Src[0]] && regWidth(inst.Ty) == 16 {
+			lbl := globalFieldLabel(info.sym, info.offset, info.fieldName)
+			if value := g.loc(inst.Src[1]); value == "HL" || value == "DE" || value == "BC" {
+				g.emitNativeMemory(inst, 0, 2, g.wordStore(lbl, value)+"    ; literal word store, no scratch clobber")
+				break
+			}
+			// The value moved out of its pair: materialise the address in
+			// its allocated pair (reserved for it up to this store).
+			ptr := g.ar.Loc(inst.Src[0]).Name
+			g.emitf("    LD %s, %s", ptr, lbl)
+			g.invalidate(ptr)
+		}
 		ptr := g.loc(inst.Src[0])
 		val := g.loc(inst.Src[1])
 		w := regWidth(inst.Ty)

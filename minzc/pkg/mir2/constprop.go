@@ -470,6 +470,64 @@ func PropagateConstants(f *Func) bool {
 	return true
 }
 
+// foldConstSymbolIndex turns ptr_add(addr_of @sym, const k) into
+// field(addr_of @sym, k): a constant index into a symbol is a compile-time
+// displacement (`tab+k`), so the backend can address it directly (LD A,(tab+k),
+// LD HL,tab+k) instead of materialising k and adding it at run time. It is the
+// MIR form of the HIR rule for literal global-array indices (lowerIndexAddr),
+// and also covers stores and indices that only become constant after folding
+// or unrolling. Only 16-bit pointers with an unsigned constant are rewritten:
+// k is then a displacement in 0..65535 and both forms wrap at 16 bits alike.
+// k = 0 is left to the PtrAdd(x, 0) → Move rule.
+func foldConstSymbolIndex(f *Func, consts map[Reg]int64) bool {
+	defs := map[Reg]*Inst{}
+	multi := map[Reg]bool{}
+	for _, b := range f.Blocks {
+		for _, p := range b.Params {
+			multi[p.Dst] = true
+		}
+		for _, x := range b.Insts {
+			if x.Dst == NoReg {
+				continue
+			}
+			if defs[x.Dst] != nil {
+				multi[x.Dst] = true
+			}
+			defs[x.Dst] = x
+		}
+	}
+	constTy := func(r Reg) (int64, bool) {
+		k, ok := consts[r]
+		d := defs[r]
+		if !ok || multi[r] || d == nil || d.Op != OpConst || d.Ty == nil || IsSigned(d.Ty) || d.Ty.Width() > 16 {
+			return 0, false
+		}
+		return k, true
+	}
+	changed := false
+	for _, b := range f.Blocks {
+		for _, x := range b.Insts {
+			if x.Op != OpPtrAdd || x.Ty == nil || x.Ty.Width() != 16 {
+				continue
+			}
+			base := defs[x.Src[0]]
+			if base == nil || multi[x.Src[0]] || base.Op != OpAddrOf || base.Sym == "" || base.Ty == nil || base.Ty.Width() != 16 {
+				continue
+			}
+			k, ok := constTy(x.Src[1])
+			if !ok || k <= 0 || k > 0xffff {
+				continue
+			}
+			x.Op = OpField
+			x.Src = [2]Reg{x.Src[0]}
+			x.Imm = k
+			x.InBounds = false
+			changed = true
+		}
+	}
+	return changed
+}
+
 // SimplifyIdentities replaces instructions whose result is trivially equal to
 // one of their operands.  Currently handles:
 //
@@ -496,6 +554,9 @@ func SimplifyIdentities(f *Func) bool {
 		changed = true
 	}
 	if fuseByteLoadMoves(f) {
+		changed = true
+	}
+	if foldConstSymbolIndex(f, consts) {
 		changed = true
 	}
 	for _, b := range f.Blocks {

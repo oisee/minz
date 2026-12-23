@@ -978,6 +978,25 @@ func (g *z80cg) scanGlobalFieldPatterns(b *Block) {
 		}
 	}
 
+	// ... and a direct word store: LD (sym+k),rr writes no register or flag.
+	// The value must already sit in HL/DE/BC; the store's own codegen
+	// materialises the address after all if it does not at that point.
+	if !g.wide24() {
+		for _, inst := range b.Insts {
+			if inst.Op != OpStore || regWidth(inst.Ty) != 16 || fusedBitStore(inst) {
+				continue
+			}
+			value := g.ar.Loc(inst.Src[1]).Name
+			if value != "HL" && value != "DE" && value != "BC" {
+				continue
+			}
+			addr := inst.Src[0]
+			if _, literal := g.globalFieldAddr[addr]; literal && allUses[addr] == 1 {
+				g.globalFieldSkip[addr] = true
+			}
+		}
+	}
+
 	// ── HL-chain detection ──────────────────────────────────────────────────────
 	// When 2+ adjacent stores cover consecutive byte offsets in source order and
 	// HL is free, with all values outside H/L,
