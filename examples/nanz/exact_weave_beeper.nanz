@@ -3,8 +3,10 @@
 // Every scanline takes exactly 224 T (Pentagon / 48K timing) and writes the
 // border port twice, 112 T apart:
 //
-//   "tone"  @at(21):  the stripe colour of the line before, beeper bit set;
-//   "edge"  @at(133): the new stripe colour, beeper bit clear.
+//   "tone"  @at(21):            the stripe colour of the line before,
+//                               beeper bit set;
+//   "edge"  @after(tone, 112):  the new stripe colour, beeper bit clear,
+//                               112 T after the tone's OUT.
 //
 // So the beeper bit (bit 4 of port 254) toggles every 112 T, a square wave
 // of 224 T per period, and the colour changes once per line (each line's
@@ -19,7 +21,7 @@
 //   mz exact_weave_beeper.nanz -o weave.a80 --emit-costs weave.json
 //   mza weave.a80 -o weave.bin -s weave.sym
 //   mzx --model pentagon --snapshot weave.sna --frames 5 --symbols weave.sym \
-//       --assert-window edge@edge=224..224 --assert-window tone@edge=112..112
+//       --assert-window tone@tone=224..224 --assert-window edge@tone=112..112
 // weave.a80 shows the woven body of scanline() and its "; timed:" lines;
 // weave.json shows the loop's "iter": [224, 224] and scanline's "timed".
 
@@ -37,7 +39,7 @@ fun scanline() {
     h = h + k
   }
   cur = h & 7
-  @at(133) @mark("edge") asm z80 { LD A, (cur) / OUT (0xFE), A }
+  @after(tone, 112) @mark("edge") asm z80 { LD A, (cur) / OUT (0xFE), A }
 }
 
 @exact

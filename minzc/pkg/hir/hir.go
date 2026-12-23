@@ -174,6 +174,8 @@ type Func struct {
 	Budget *Budget `json:",omitempty" fingerprint:"omitzero"`
 	// Exact is an @exact or @exact(N) attribute; nil for most functions.
 	Exact *Exact `json:",omitempty" fingerprint:"omitzero"`
+	// Background is a @background attribute; nil for most functions.
+	Background *Background `json:",omitempty" fingerprint:"omitzero"`
 }
 
 // Param is a typed, named function parameter.

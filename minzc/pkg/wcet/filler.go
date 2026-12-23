@@ -25,6 +25,12 @@ type FillContext struct {
 	Live z80effects.Registers
 	// KnownMask and KnownVal: flags (F bits) with a value proved here.
 	KnownMask, KnownVal byte
+	// ResumeT, when positive, is the exact cost of ResumeCall (a CALL of a
+	// background job's resume function, the CALL included): a filler that
+	// changes no register, flag or memory of the caller's, so fillers of
+	// woven functions spend their time on the job (docs/Exact_Time.md).
+	ResumeT    int64
+	ResumeCall string
 }
 
 func (c FillContext) dead(r z80effects.Registers) bool { return c.Live&r == 0 }
@@ -45,6 +51,10 @@ func fillItems(c FillContext) (items []fillItem, scf bool) {
 		{4, 1, "NOP", 3},
 		{10, 3, "JP $+3", 4},
 		{21, 6, "PUSH HL\nPOP HL", 5},
+	}
+	if c.ResumeT >= 4 && c.ResumeCall != "" {
+		// As many resumes as fit: each outweighs every byte saved.
+		items = append(items, fillItem{c.ResumeT, -100000, c.ResumeCall, 6})
 	}
 	for _, r := range []struct {
 		reg  z80effects.Registers
@@ -159,7 +169,7 @@ func Filler(t int64, c FillContext) ([]string, error) {
 		return nil, fmt.Errorf("%d T is shorter than any instruction (4 T)", t)
 	}
 	items, scf := fillItems(c)
-	plain, _ := fillItems(FillContext{Live: c.Live | z80effects.F, KnownMask: c.KnownMask, KnownVal: c.KnownVal})
+	plain, _ := fillItems(FillContext{Live: c.Live | z80effects.F, KnownMask: c.KnownMask, KnownVal: c.KnownVal, ResumeT: c.ResumeT, ResumeCall: c.ResumeCall})
 	saveB := !c.dead(z80effects.B)
 	var out []string
 	// Whole 256-turn loops while the rest exceeds the table.
@@ -223,7 +233,7 @@ func emitFill(items []fillItem, scf bool) []string {
 	if scf {
 		out = append(out, "SCF")
 	}
-	for order := 1; order <= 5; order++ {
+	for order := 1; order <= 6; order++ {
 		for _, it := range items {
 			if it.order == order {
 				out = append(out, splitLines(it.text)...)

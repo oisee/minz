@@ -20,8 +20,16 @@ func (p *parser) parseBudgetedFun() (*hir.Func, *mir2.Global, error) {
 	attr := p.l.next()
 	pos := fmt.Sprintf("%s:%d", p.name, attr.line)
 	usage := fmt.Errorf("%s: expected @%s(N) with N a positive integer number of T-states", pos, attr.val)
+	if attr.val == "slices" {
+		usage = fmt.Errorf("%s: expected @slices(N) with N a positive integer number of T-states (or @slices(exact N))", pos)
+	}
 	if _, err := p.l.eat(tokLParen); err != nil {
 		return nil, nil, usage
+	}
+	exact := false
+	if attr.val == "slices" && p.l.isIdent("exact") {
+		p.l.next()
+		exact = true
 	}
 	nTok, err := p.l.eat(tokInt)
 	if err != nil {
@@ -47,7 +55,7 @@ func (p *parser) parseBudgetedFun() (*hir.Func, *mir2.Global, error) {
 	if f.Body == nil {
 		return nil, nil, fmt.Errorf("%s: @%s needs a function with a body", pos, attr.val)
 	}
-	f.Budget = &hir.Budget{Limit: limit, File: p.name, Line: attr.line}
+	f.Budget = &hir.Budget{Limit: limit, File: p.name, Line: attr.line, Exact: exact}
 	if attr.val == "budget" {
 		return f, nil, nil
 	}
@@ -62,5 +70,12 @@ func (p *parser) parseBudgetedFun() (*hir.Func, *mir2.Global, error) {
 	p.globalTypes[cursor] = g.Ty
 	// Callers see name() -> bool.
 	p.funcSigs[f.Name] = f.RetTy
+	if exact {
+		// @slices(exact N): every call, the last of a pass included, is
+		// balanced to N like an @exact(N) function (docs/Budgets_and_Slices.md);
+		// the marker keeps it out of the inliner.
+		f.Exact = &hir.Exact{Target: limit, File: p.name, Line: attr.line}
+		f.Body.Body = append([]hir.Stmt{&hir.AsmStmt{Target: "z80", Code: "; @exact-fun", ClobberAuto: true}}, f.Body.Body...)
+	}
 	return f, &g, nil
 }

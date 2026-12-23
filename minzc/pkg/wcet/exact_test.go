@@ -284,3 +284,71 @@ func TestBalanceTarget(t *testing.T) {
 		}
 	}
 }
+
+// TestLogicFlagsKnown: AND, OR and XOR reset C; XOR A, SUB A and CP A fix
+// Z, S, P/V and C. The analysis says so, and the emulator agrees for random
+// registers and flags before the instruction.
+func TestLogicFlagsKnown(t *testing.T) {
+	cases := []struct {
+		instr     string
+		mask, val byte
+	}{
+		{"AND A", flagC, 0},
+		{"OR A", flagC, 0},
+		{"XOR B", flagC, 0},
+		{"AND 0x0F", flagC, 0},
+		{"OR 1", flagC, 0},
+		{"XOR 0x80", flagC, 0},
+		{"AND (HL)", flagC, 0},
+		{"OR (IX+1)", flagC, 0},
+		{"XOR (IY+2)", flagC, 0},
+		{"XOR A", flagC | flagZ | flagS | flagPV, flagZ | flagPV},
+		{"SUB A", flagC | flagZ | flagS | flagPV, flagZ},
+		{"CP A", flagC | flagZ | flagS | flagPV, flagZ},
+		{"SCF", flagC, flagC},
+		{"ADD A, B", 0, 0},
+		{"CP B", 0, 0},
+		{"SUB 1", 0, 0},
+	}
+	for _, c := range cases {
+		asm := "; fun f() ; clobbers: A, F\nf:\n    LD HL, 0x9000\n    LD IX, 0x9000\n    LD IY, 0x9000\n    " + c.instr + "\n.f_after:\n    NOP\n    RET\n"
+		p, _ := build(t, asm)
+		a := newAnalyzer(p, Facts{})
+		f := p.Func("f")
+		var after *Node
+		for _, n := range p.Nodes {
+			if n != nil && len(n.Bytes) == 1 && n.Bytes[0] == 0x00 {
+				after = n
+			}
+		}
+		got := a.flagsIn(f)[after.PC]
+		if got.mask != c.mask || got.val != c.val {
+			t.Fatalf("%s: known %02x = %02x, want %02x = %02x", c.instr, got.mask, got.val, c.mask, c.val)
+		}
+		res, err := z80asm.NewAssembler().AssembleString("ORG 0x8000\n" + asm)
+		if err != nil || len(res.Errors) > 0 {
+			t.Fatalf("assemble: %v %v", err, res.Errors)
+		}
+		rng := rand.New(rand.NewSource(int64(len(c.instr))))
+		for k := 0; k < 200; k++ {
+			platform := emulator.NewRemogattoZ80WithScreen()
+			platform.SetROMEnd(0)
+			z := platform.RemogattoZ80
+			z.SetSMCTracker(nil)
+			_ = z.LoadMemory(0x8000, res.Binary)
+			for i := 0; i < 8; i++ {
+				z.SetMemory(uint16(0x9000+i), byte(rng.Int()))
+			}
+			regs := z.GetRegisters()
+			regs.A, regs.F, regs.BC = byte(rng.Int()), byte(rng.Int()), uint16(rng.Int())
+			z.SetRegisters(regs)
+			z.SetPC(0x8000)
+			for z.GetPC() != uint16(after.PC) {
+				z.Step()
+			}
+			if f := z.GetRegisters().F; f&c.mask != c.val {
+				t.Fatalf("%s: F = %02x, the analysis says bits %02x are %02x", c.instr, f, c.mask, c.val)
+			}
+		}
+	}
+}

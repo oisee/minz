@@ -1,0 +1,70 @@
+// Border stripes, a beeper and a background job (docs/Exact_Time.md,
+// @background and @weave; ADR 0061 stage 2b)
+//
+// Each iteration of frame()'s loop covers two scanlines, 448 T (Pentagon /
+// 48K timing), and writes the border port twice, 224 T apart:
+//
+//   "stripe" @at(23):              the stripe colour, beeper bit clear;
+//   "beep"   @after(stripe, 224):  the same colour, beeper bit set, one
+//                                  scanline later.
+//
+// So each stripe is two scanlines tall and the beeper bit toggles every
+// 224 T, a square wave of 448 T per period.
+//
+// job() is a @background function: fill a 24-byte table, then checksum
+// it. Its loops have no place in one scanline, so the compiler cuts it into
+// chunks of one exact length and runs it as a coroutine: frame()'s gaps
+// call job__resume, which swaps in the alternate register set (the job's
+// registers live there between resumes) and jumps to the chunk whose
+// address the last chunk stored in its JP. Every resume costs the same, so
+// both OUTs keep their times on every line. @background(172) asks for
+// resumes of 172 T: the gap before "beep" is 176 T, so a resume and a NOP
+// fill it (the compiler's own choice, 170 T, would leave 6 T that need a
+// free register pair). The job finishes during the first frame, after
+// about 76 resumes (some 150 scanlines); later resumes only return.
+//
+// Build and check (uncontended timing: use the Pentagon model):
+//   mz exact_weave_coroutine.nanz -o co.sna
+//   mz exact_weave_coroutine.nanz -o co.a80 --emit-costs co.json
+//   mza co.a80 -o co.bin -s co.sym
+//   mzx --model pentagon --snapshot co.sna --frames 3 --symbols co.sym \
+//       --assert-window stripe@stripe=448..448 --assert-window beep@stripe=224..224
+// co.a80 shows the chunks (job, job__y2, ..., job__done), job__resume and
+// the "; background:" line of job; co.json shows job's "background" entry.
+
+global cur: u8 = 1   // stripe colour, bits 0-2
+global tab: [u8; 24]
+global check: u8 = 0
+global done: u8 = 0
+global frames: u8 = 0
+
+@background(172)
+fun job() {
+  for i in 0..24 {
+    tab[i] = i xor 0x5A
+  }
+  var s: u8 = 0
+  for i in 0..24 {
+    s = s + tab[i]
+  }
+  check = s
+  done = 1
+}
+
+@exact @weave(job)
+fun frame() {
+  @exact(448) for i in 0..96 {
+    @at(23) @mark("stripe") asm z80 { LD A, (cur) / OUT (0xFE), A }
+    @after(stripe, 224) @mark("beep") asm z80 { LD A, (cur) / OR 0x10 / OUT (0xFE), A }
+    cur = (cur + 1) & 7
+  }
+}
+
+fun main() {
+  loop {
+    // The ROM's frame interrupt needs IY; wait for it, then run with DI.
+    asm z80 { LD IY, 0x5C3A / IM 1 / EI / HALT / DI }
+    frame()
+    frames = frames + 1
+  }
+}

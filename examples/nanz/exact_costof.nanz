@@ -1,0 +1,33 @@
+// costof(f): the exact cost of an @exact function as a constant
+// (docs/Exact_Time.md, ADR 0061 stage 2b)
+//
+// step() takes the same time on every call, whatever its argument. main()
+// keeps a clock in T-states without measuring anything: each call adds
+// costof(step) plus the 17 T of its CALL. The value is the cost proved on
+// the final image (the same number as the "; exact:" line of step and the
+// "exact" entry of --emit-costs), filled in after balancing; the code that
+// reads it does not depend on it, so it cannot change it.
+//
+//   mz exact_costof.nanz -o costof.a80 --emit-costs costof.json
+// costof.a80 ends with "costof__step EQU <T> ; costof(step) ...".
+
+global hits: u8 = 0
+global total: u16 = 0
+global clock: u16 = 0
+
+@exact
+fun step(v: u8) {
+  if v > 10 {
+    total = total + u16(v) * 3
+    hits = hits + 1
+  } else {
+    hits = hits - 1
+  }
+}
+
+fun main() {
+  for i in 0..20 {
+    step(i)
+    clock = clock + costof(step) + 17
+  }
+}

@@ -66,6 +66,11 @@ func (a *analyzer) liveIn(f *Func, retLive z80effects.Registers) map[int]z80effe
 			}
 			u := ud[pc]
 			v := u.use | out&^u.def
+			if sw, ok := bankSwap(n); ok {
+				// EXX and EX AF,AF' move values between the banks: what is
+				// live after them is live before them in the other bank.
+				v = swapBanks(out, sw)
+			}
 			if v != in[pc] {
 				in[pc] = v
 				changed = true
@@ -74,4 +79,46 @@ func (a *analyzer) liveIn(f *Func, retLive z80effects.Registers) map[int]z80effe
 	}
 	a.live[f] = in
 	return in
+}
+
+// bankSwap reports EXX (0xD9) and EX AF,AF' (0x08) and which pairs they
+// exchange with the alternate set.
+func bankSwap(n *Node) (z80effects.Registers, bool) {
+	if len(n.Bytes) != 1 {
+		return 0, false
+	}
+	switch n.Bytes[0] {
+	case 0xd9:
+		return z80effects.BC | z80effects.DE | z80effects.HL, true
+	case 0x08:
+		return z80effects.AF, true
+	}
+	return 0, false
+}
+
+// bankPairs maps each main register to its alternate.
+var bankPairs = []struct{ main, alt z80effects.Registers }{
+	{z80effects.A, z80effects.AAlt}, {z80effects.F, z80effects.FAlt},
+	{z80effects.B, z80effects.BAlt}, {z80effects.C, z80effects.CAlt},
+	{z80effects.D, z80effects.DAlt}, {z80effects.E, z80effects.EAlt},
+	{z80effects.H, z80effects.HAlt}, {z80effects.L, z80effects.LAlt},
+}
+
+// swapBanks exchanges, in r, the main and alternate registers of the pairs
+// in which.
+func swapBanks(r, which z80effects.Registers) z80effects.Registers {
+	out := r
+	for _, p := range bankPairs {
+		if which&p.main == 0 {
+			continue
+		}
+		out &^= p.main | p.alt
+		if r&p.main != 0 {
+			out |= p.alt
+		}
+		if r&p.alt != 0 {
+			out |= p.main
+		}
+	}
+	return out
 }

@@ -70,6 +70,10 @@ type ExactRequest struct {
 	// function target is padded. The weaver (weave.go) runs on such a
 	// product and fills the remaining time itself.
 	NoTarget bool
+	// ResumeT and ResumeCall, for a function with @weave(job): fillers may
+	// resume the background job (FillContext.ResumeT).
+	ResumeT    int64
+	ResumeCall string
 }
 
 // Balance runs one balancing round on the function of req. source is the
@@ -316,7 +320,7 @@ type armPlace struct {
 
 func (b *balancer) context(pc int, known flagState) FillContext {
 	live := b.a.liveIn(b.f, b.req.RetLive)[pc]
-	return FillContext{Live: live, KnownMask: known.mask, KnownVal: known.val}
+	return FillContext{Live: live, KnownMask: known.mask, KnownVal: known.val, ResumeT: b.req.ResumeT, ResumeCall: b.req.ResumeCall}
 }
 
 // branch balances the arms of the conditional instruction at pc.

@@ -257,7 +257,7 @@ func TestWeaveFlagsLive(t *testing.T) {
 	// Through the image: F is a result of f, so the woven filler must leave
 	// it alone; the only order with a filler of 9 T is refused.
 	asm := "; fun f() -> bool = F.Z ; clobbers: A, F, HL\nf:\n    ; @exact-fun\n" +
-		"    OR A\n" +
+		"    ADD A, A\n" +
 		"    ; @at 1 20 20 t.nanz:3\n" +
 		"    LD A, 2\n" +
 		"    OUT (0xFE), A\n" +
@@ -269,6 +269,13 @@ func TestWeaveFlagsLive(t *testing.T) {
 	}
 	out, res, err := weaveFunc(t, asm, allRegisters&^z80effects.F, 0)
 	if err != nil || len(res) != 1 || res[0].T != 20 {
+		t.Fatalf("%v %+v\n%s", err, res, out)
+	}
+	// OR A resets C: a RET C that never returns fills 5 T of the 9 without
+	// touching the live flags.
+	asm = strings.Replace(asm, "    ADD A, A\n", "    OR A\n", 1)
+	out, res, err = weaveFunc(t, asm, allRegisters, 0)
+	if err != nil || len(res) != 1 || res[0].T != 20 || !strings.Contains(out, "RET C") {
 		t.Fatalf("%v %+v\n%s", err, res, out)
 	}
 }

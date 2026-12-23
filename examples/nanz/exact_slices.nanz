@@ -1,0 +1,35 @@
+// @slices(exact N): every call of a sliced loop takes exactly N T
+// (docs/Budgets_and_Slices.md, docs/Exact_Time.md; ADR 0061 stage 2b)
+//
+// scan() walks a 37-byte buffer a few iterations per call. With @slices(N)
+// each call takes at most N T; with @slices(exact N) each call takes
+// exactly N, the last (short) call of a pass and the data-dependent branch
+// included: the compiler picks the most iterations per call whose balanced
+// cost fits N, balances every path and pads to N on the final image. A
+// caller with a fixed time slot (a raster line, a frame) can call it
+// without measuring.
+//
+//   mz exact_slices.nanz -o slices.a80 --emit-costs slices.json
+// slices.a80 shows "; slices: k = ..." and "; exact: 1500 T per call";
+// slices.json gives scan "min": 1500, "max": 1500, "exact": 1500.
+
+global buf: [u8; 37] = [3, 140, 7, 200, 99, 101, 0, 255, 17, 120, 64, 65, 66, 180, 2, 9, 230, 111, 50, 51, 52, 53, 54, 210, 1, 77, 88, 199, 13, 14, 150, 160, 170, 8, 4, 6, 250]
+global acc: u16 = 0
+global calls: u8 = 0
+
+@slices(exact 1500)
+fun scan() {
+  for i in 0..37 {
+    if buf[i] > 100 {
+      acc = acc + u16(buf[i])
+    }
+    buf[i] = buf[i] >> 1
+  }
+}
+
+fun main() {
+  calls = 1
+  while !scan() {
+    calls = calls + 1
+  }
+}

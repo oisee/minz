@@ -33,6 +33,12 @@ var (
 	atBegin  = regexp.MustCompile(`^\s*; @at (\d+) (\d+) (\d+) (\S+)\s*$`)
 	atEnd    = regexp.MustCompile(`^\s*; @at-end (\d+)\s*$`)
 	atAnchor = regexp.MustCompile(`^\s*; @at-anchor (\d+) (\d+) (\S+)\s*$`)
+	// afterLine follows the @at marker of a statement with @after(NAME, LO..HI).
+	afterLine = regexp.MustCompile(`^\s*; @after (\d+) ([A-Za-z_][A-Za-z0-9_]*) (\d+) (\d+)\s*$`)
+	// atAfter follows an @at-anchor line: the anchor must start LO..HI T
+	// after the anchor of the timed statement at POS, marked NAME.
+	atAfter  = regexp.MustCompile(`^\s*; @at-after (\d+) (\d+) (\S+) (\S+)\s*$`)
+	markName = regexp.MustCompile(`^\s*\.mark_([A-Za-z0-9_]+):\s*$`)
 	funBegin = regexp.MustCompile(`^\s*; @exact-fun\s*$`)
 	markLine = regexp.MustCompile(`^\s*\.mark_[A-Za-z0-9_]+:\s*$`)
 	// labelLine is a line that holds only a label.
@@ -74,6 +80,47 @@ type timedStmt struct {
 	lo, hi     int64
 	pos        string
 	begin, end int // lines of its markers
+	// after names the @mark of the timed statement this one follows by
+	// alo..ahi T (@after); empty for none.
+	after    string
+	alo, ahi int64
+	refPos   string // the pos of the statement named by after, once resolved
+}
+
+// unboundedAt is the upper end of the window of a statement timed by
+// @after alone (nanz maxBudget).
+const unboundedAt = int64(1) << 40
+
+// window is the absolute window as written: "@at(T)", "@at(LO..HI)" or ""
+// for a statement timed by @after only.
+func timedWindow(lo, hi int64) string {
+	switch {
+	case lo == 0 && hi >= unboundedAt:
+		return ""
+	case lo == hi:
+		return fmt.Sprintf("@at(%d)", lo)
+	}
+	return fmt.Sprintf("@at(%d..%d)", lo, hi)
+}
+
+// afterText is "@after(NAME, N)" or "@after(NAME, LO..HI)".
+func afterText(name string, lo, hi int64) string {
+	if lo == hi {
+		return fmt.Sprintf("@after(%s, %d)", name, lo)
+	}
+	return fmt.Sprintf("@after(%s, %d..%d)", name, lo, hi)
+}
+
+// describeTimed is the attributes of a timed statement for messages.
+func describeTimed(lo, hi int64, after string, alo, ahi int64) string {
+	parts := []string{}
+	if w := timedWindow(lo, hi); w != "" {
+		parts = append(parts, w)
+	}
+	if after != "" {
+		parts = append(parts, afterText(after, alo, ahi))
+	}
+	return strings.Join(parts, " ")
 }
 
 // region is one exact region of a function with timed statements in it.
@@ -178,6 +225,14 @@ func (b *balancer) timedRegions() ([]*region, error) {
 			t := &timedStmt{id: id, lo: lo, hi: hi, pos: m[4], begin: i}
 			byID[id] = t
 			stmts = append(stmts, t)
+		case afterLine.MatchString(line):
+			m := afterLine.FindStringSubmatch(line)
+			id, _ := strconv.Atoi(m[1])
+			if t := byID[id]; t != nil {
+				t.after = m[2]
+				t.alo, _ = strconv.ParseInt(m[3], 10, 64)
+				t.ahi, _ = strconv.ParseInt(m[4], 10, 64)
+			}
 		case atEnd.MatchString(line):
 			m := atEnd.FindStringSubmatch(line)
 			id, _ := strconv.Atoi(m[1])
@@ -335,7 +390,7 @@ func (b *balancer) weave(r *region) (WeaveEdit, error) {
 		i = j + 1
 	}
 	// Costs and effects.
-	problem := &schedProblem{units: make([]schedUnit, len(units)), target: -1}
+	problem := &schedProblem{units: make([]schedUnit, len(units)), target: -1, resumeT: b.req.ResumeT, resumeCall: b.req.ResumeCall}
 	consts := constTracker{}
 	var total int64
 	for k, un := range units {
@@ -476,6 +531,9 @@ func (b *balancer) weave(r *region) (WeaveEdit, error) {
 		problem.timed = append(problem.timed, timedOp{lo: t.lo, hi: t.hi, pos: t.pos, text: anchor.Text})
 		anchors[anchor.Line] = ti
 	}
+	if err := b.resolveAfter(r, problem); err != nil {
+		return WeaveEdit{}, err
+	}
 	s, err := newScheduler(problem)
 	if err != nil {
 		return WeaveEdit{}, fmt.Errorf("%s: %v", what, err)
@@ -503,14 +561,12 @@ func describePaths(p *Program, paths map[int]cost) string {
 	return strings.Join(parts, ", ")
 }
 
-// rewrite builds the woven text of the region from the schedule.
-func (b *balancer) rewrite(r *region, body []*Node, stop *Node, units []weaveUnit, s *scheduler, res *schedResult, anchors map[int]int) (WeaveEdit, error) {
-	a := b.a
-	from, to := r.begin+1, r.end-1
-	isMarker := func(line string) bool { return atBegin.MatchString(line) || atEnd.MatchString(line) }
-	// Mark labels that belong to a timed statement: inside it, or just
-	// before it with only comments in between.
-	markOf := map[int]int{} // line -> timed index
+// timedMarks returns the mark labels that belong to a timed statement of r
+// (line -> index in r.timed): inside it, or just before it with only
+// comments in between.
+func (b *balancer) timedMarks(r *region) map[int]int {
+	from := r.begin + 1
+	markOf := map[int]int{}
 	for ti, t := range r.timed {
 		for i := t.begin + 1; i < t.end; i++ {
 			if markLine.MatchString(b.lines[i-1]) {
@@ -529,6 +585,65 @@ func (b *balancer) rewrite(r *region, body []*Node, stop *Node, units []weaveUni
 			break
 		}
 	}
+	return markOf
+}
+
+// resolveAfter turns the @after(NAME, ...) of the timed statements of r into
+// relative windows of problem: NAME must be the @mark of another timed
+// statement of the same region, and the relations must not form a cycle.
+func (b *balancer) resolveAfter(r *region, problem *schedProblem) error {
+	named := map[string]int{}
+	for line, ti := range b.timedMarks(r) {
+		if m := markName.FindStringSubmatch(b.lines[line-1]); m != nil {
+			named[m[1]] = ti
+		}
+	}
+	for ti, t := range r.timed {
+		if t.after == "" {
+			continue
+		}
+		what := fmt.Sprintf("%s %s", t.pos, afterText(t.after, t.alo, t.ahi))
+		ref, ok := named[t.after]
+		if !ok {
+			start, end := b.funcLines()
+			elsewhere := ""
+			for i := max(start, 1); i <= end; i++ {
+				if m := markName.FindStringSubmatch(b.lines[i-1]); m != nil && m[1] == t.after {
+					elsewhere = fmt.Sprintf("; @mark(%q) is on a statement that is not timed in this region", t.after)
+				}
+			}
+			return fmt.Errorf("%s: no timed statement of this exact region carries @mark(%q)%s", what, t.after, elsewhere)
+		}
+		if ref == ti {
+			return fmt.Errorf("%s: a statement cannot follow itself", what)
+		}
+		t.refPos = r.timed[ref].pos
+		op := &problem.timed[ti]
+		op.hasRef, op.ref, op.rlo, op.rhi, op.refName = true, ref, t.alo, t.ahi, t.after
+	}
+	for ti := range problem.timed {
+		seen := map[int]bool{}
+		for k := ti; ; k = problem.timed[k].ref {
+			if seen[k] {
+				return fmt.Errorf("%s: the @after relations form a cycle", r.timed[ti].pos)
+			}
+			seen[k] = true
+			if !problem.timed[k].hasRef {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// rewrite builds the woven text of the region from the schedule.
+func (b *balancer) rewrite(r *region, body []*Node, stop *Node, units []weaveUnit, s *scheduler, res *schedResult, anchors map[int]int) (WeaveEdit, error) {
+	a := b.a
+	from, to := r.begin+1, r.end-1
+	isMarker := func(line string) bool {
+		return atBegin.MatchString(line) || atEnd.MatchString(line) || afterLine.MatchString(line)
+	}
+	markOf := b.timedMarks(r)   // line -> timed index
 	marks := map[int][]string{} // timed index -> mark lines
 	for i := from; i <= to; i++ {
 		if ti, ok := markOf[i]; ok {
@@ -597,6 +712,9 @@ func (b *balancer) rewrite(r *region, body []*Node, stop *Node, units []weaveUni
 			if ti, ok := anchors[i]; ok {
 				t := r.timed[ti]
 				chunks[owner] = append(chunks[owner], fmt.Sprintf("    ; @at-anchor %d %d %s", t.lo, t.hi, t.pos))
+				if t.after != "" {
+					chunks[owner] = append(chunks[owner], fmt.Sprintf("    ; @at-after %d %d %s %s", t.alo, t.ahi, t.refPos, t.after))
+				}
 				chunks[owner] = append(chunks[owner], marks[ti]...)
 			}
 		}
@@ -782,6 +900,28 @@ type TimedResult struct {
 	// body.
 	T      int64  `json:"t"`
 	Anchor string `json:"anchor"`
+	// After is the relative window of @after, nil for none.
+	After *TimedAfter `json:"after,omitempty"`
+}
+
+// TimedAfter is the @after(Mark, Lo..Hi) of a timed statement: its anchor
+// starts Lo..Hi T after the anchor of the timed statement at Of; Dist is
+// the proved distance.
+type TimedAfter struct {
+	Mark string `json:"mark"`
+	Of   string `json:"of"`
+	Lo   int64  `json:"lo"`
+	Hi   int64  `json:"hi"`
+	Dist int64  `json:"dist"`
+}
+
+// Attributes is the timing of the statement as written: "@at(133)",
+// "@after(tone, 112)" or both.
+func (t TimedResult) Attributes() string {
+	if t.After == nil {
+		return describeTimed(t.Lo, t.Hi, "", 0, 0)
+	}
+	return describeTimed(t.Lo, t.Hi, t.After.Mark, t.After.Lo, t.After.Hi)
 }
 
 // CheckTimed proves, on the final image, the time of every anchor of the
@@ -874,7 +1014,34 @@ func CheckTimed(p *Program, facts Facts, source string, req ExactRequest) ([]Tim
 		if res.T < lo || res.T > hi {
 			return nil, fmt.Errorf("%s: the anchor %s starts at %d T, outside @at(%d..%d)", res.Pos, anchor.Text, res.T, lo, hi)
 		}
+		if line < len(b.lines) {
+			if m := atAfter.FindStringSubmatch(b.lines[line]); m != nil {
+				alo, _ := strconv.ParseInt(m[1], 10, 64)
+				ahi, _ := strconv.ParseInt(m[2], 10, 64)
+				res.After = &TimedAfter{Mark: m[4], Of: m[3], Lo: alo, Hi: ahi}
+			}
+		}
 		out = append(out, res)
+	}
+	// Relative windows: both anchors are proved from the start of the same
+	// region, so their distance is the difference.
+	at := map[string]int64{}
+	for _, r := range out {
+		at[r.Pos] = r.T
+	}
+	for i := range out {
+		r := &out[i]
+		if r.After == nil {
+			continue
+		}
+		ref, ok := at[r.After.Of]
+		if !ok {
+			return nil, fmt.Errorf("%s: %s: the anchor of %s is not in the image", r.Pos, afterText(r.After.Mark, r.After.Lo, r.After.Hi), r.After.Of)
+		}
+		r.After.Dist = r.T - ref
+		if r.After.Dist < r.After.Lo || r.After.Dist > r.After.Hi {
+			return nil, fmt.Errorf("%s: the anchor %s starts %d T after the anchor of %s, outside %s", r.Pos, r.Anchor, r.After.Dist, r.After.Of, afterText(r.After.Mark, r.After.Lo, r.After.Hi))
+		}
 	}
 	return out, nil
 }

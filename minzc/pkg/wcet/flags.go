@@ -103,6 +103,48 @@ func (a *analyzer) flagTransfer(n *Node, in flagState) flagState {
 		out = out.set(flagC, true)
 	case len(n.Bytes) == 1 && n.Bytes[0] == 0x3f && in.mask&flagC != 0: // CCF
 		out = out.set(flagC, in.val&flagC == 0)
+	default:
+		out = logicFlags(n.Bytes, out)
+	}
+	return out
+}
+
+// logicFlags adds the flag values the Z80 manual defines for the logic
+// instructions: AND, OR and XOR reset C (every operand: register, (HL),
+// (IX+d), (IY+d), immediate). With A as its own operand the result is
+// known too: XOR A and SUB A give 0 (Z set, S reset; P/V set by XOR as
+// parity, reset by SUB as overflow, C reset), CP A compares equal (Z set,
+// S, P/V and C reset).
+func logicFlags(b []byte, out flagState) flagState {
+	if len(b) == 0 {
+		return out
+	}
+	op := b[0]
+	if (op == 0xdd || op == 0xfd) && len(b) == 3 {
+		op = b[1] // AND/OR/XOR (IX+d)
+	}
+	alu := -1 // ALU operation: 2 SUB, 4 AND, 5 XOR, 6 OR, 7 CP
+	reg := -1 // its register operand (7 = A), -1 for others
+	switch {
+	case op >= 0x80 && op <= 0xbf:
+		alu, reg = int(op>>3)&7, int(op&7)
+		if op != b[0] {
+			reg = -1 // (IX+d)
+		}
+	case op&0xc7 == 0xc6 && len(b) == 2 && op == b[0]: // ALU n
+		alu = int(op>>3) & 7
+	}
+	switch alu {
+	case 4, 5, 6:
+		out = out.set(flagC, false)
+	}
+	if reg == 7 {
+		switch alu {
+		case 5: // XOR A
+			out = out.set(flagZ, true).set(flagS, false).set(flagPV, true)
+		case 2, 7: // SUB A, CP A
+			out = out.set(flagZ, true).set(flagS, false).set(flagPV, false).set(flagC, false)
+		}
 	}
 	return out
 }

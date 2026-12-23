@@ -195,6 +195,43 @@ Every message starts with `file:line:` of the attribute.
   that emits no image (MIR-only output) still chooses `k` with Z80 trial
   compiles.
 
+## `@slices(exact N)`
+
+```nanz
+@slices(exact 1500)
+fun scan() {
+  for i in 0..37 {
+    if buf[i] > 100 { acc = acc + u16(buf[i]) }
+    buf[i] = buf[i] >> 1
+  }
+}
+```
+
+Like `@slices(N)`, with one more promise: **every** call costs exactly `N`
+T-states, the last (short) call of a pass and every branch of the body
+included. The function is also an `@exact(N)` function
+([Exact time](Exact_Time.md)): the compiler balances every path of the
+sliced body on the final image (the `if i < B` guard that skips the steps
+after the last iteration included) and pads it to `N`.
+
+- The accepted shape, the semantics (`name() -> bool`, the cursor) and the
+  refusals are those of `@slices(N)`, plus those of `@exact`: the body may
+  call only functions of exact cost, and its own loops need constant trip
+  counts.
+- Choosing `k`: the trial compiles balance the function and measure its
+  exact cost; `k` is the largest count whose balanced cost is `N`, or at
+  most `N - 4` (1-3 T are not a filler in straight code). The product is
+  then balanced to exactly `N`.
+- The `.a80` header has both lines, and `--emit-costs` gives `"min"`,
+  `"max"` and `"exact"` equal to `N`:
+
+  ```
+  ; slices: 4 iterations per call, 10 calls per pass of 37 iterations, 1500..1500 T per call, budget 1500 T
+  ; exact: 1500 T per call (balanced on the final image)
+  ```
+
+Example: [`examples/nanz/exact_slices.nanz`](../examples/nanz/exact_slices.nanz).
+
 ## What the numbers mean
 
 The numbers are those of the cost report:

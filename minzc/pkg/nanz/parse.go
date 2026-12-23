@@ -549,6 +549,7 @@ type parser struct {
 	// delayDeclared caches whether the source declares its own delay.
 	marks         map[string]int
 	delayDeclared *bool
+	costofDecl    *bool
 	inExactFun    bool // parsing the body of an @exact function
 	exactLoops    int  // @exact(N) loops numbered so far
 	timedStmts    int  // @at statements numbered so far
@@ -1023,6 +1024,12 @@ func (p *parser) parseModule() (*hir.Module, error) {
 			attr := p.l.peek()
 			if attr.kind == tokIdent && attr.val == "exact" {
 				f, err := p.parseExactFun()
+				if err != nil {
+					return nil, err
+				}
+				m.Funcs = append(m.Funcs, f)
+			} else if attr.kind == tokIdent && attr.val == "background" {
+				f, err := p.parseBackgroundFun()
 				if err != nil {
 					return nil, err
 				}
@@ -4387,7 +4394,7 @@ func (p *parser) parseStmt() (stmt hir.Stmt, err error) {
 			if name.val == "exact" {
 				return p.parseExactLoop()
 			}
-			if name.val == "at" {
+			if name.val == "at" || name.val == "after" {
 				return p.parseAt()
 			}
 		}
@@ -6825,6 +6832,11 @@ func (p *parser) parsePrimary() (hir.Expr, error) {
 				return nil, err
 			}
 			return &hir.CastExpr{X: x, Ty: p.pointerType()}, nil
+		}
+		// costof(f) — the exact cost of an @exact function on the final
+		// image (docs/Exact_Time.md).
+		if t.val == "costof" && p.l.peekN(1).kind == tokLParen && !p.userCostof() {
+			return p.parseCostof()
 		}
 		// sizeof(TypeName) — compile-time constant, resolves to byte size of type.
 		if t.val == "sizeof" && p.l.peekN(1).kind == tokLParen {

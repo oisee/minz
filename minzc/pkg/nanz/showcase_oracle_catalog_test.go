@@ -243,7 +243,7 @@ func TestShowcaseExecutableOracleCatalog(t *testing.T) {
 		counts[row.NativeBehavior]++
 		catalog = append(catalog, row)
 	}
-	if len(catalog) != 215 {
+	if len(catalog) != 218 {
 		t.Fatalf("corpus changed: %d paths; refresh catalog intentionally", len(catalog))
 	}
 	for name, count := range counts {
@@ -254,7 +254,7 @@ func TestShowcaseExecutableOracleCatalog(t *testing.T) {
 			Base    string               `json:"base_commit"`
 			Scope   string               `json:"scope"`
 			Entries []oracleCatalogEntry `json:"entries"`
-		}{"ee21cae8", "All 215 paths retained (the previous 202 plus the five zvdb CP/M demo sources, the ZX narrow-text demo and its bench, the zvdb ZX Spectrum demo and its ranking dumper, and the four exact-time examples exact_border_stripes, exact_delay, exact_mark_window and exact_weave_beeper). Reviewed evidence proves only named entries/workloads; discovered test references, source assertions and main declarations are not native execution proofs. Derived CP/M main is separate evidence, never transferred to original source.", catalog}, "", "  ")
+		}{"ee21cae8", "All 218 paths retained (the previous 202 plus the five zvdb CP/M demo sources, the ZX narrow-text demo and its bench, the zvdb ZX Spectrum demo and its ranking dumper, and the seven exact-time examples exact_border_stripes, exact_delay, exact_mark_window, exact_weave_beeper, exact_weave_coroutine, exact_costof and exact_slices). Reviewed evidence proves only named entries/workloads; discovered test references, source assertions and main declarations are not native execution proofs. Derived CP/M main is separate evidence, never transferred to original source.", catalog}, "", "  ")
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -81,6 +81,19 @@ type FuncCost struct {
 	// Timed lists the woven @at statements of an @exact function with the
 	// proved start of each anchor (docs/Exact_Time.md); absent otherwise.
 	Timed []TimedResult `json:"timed,omitempty"`
+	// Background describes a @background job cut into chunks
+	// (docs/Exact_Time.md); absent otherwise.
+	Background *BackgroundCost `json:"background,omitempty"`
+}
+
+// BackgroundCost is a @background job as a coroutine: its chunk functions
+// (each exact, Chunk T from its entry to its RET), the function a gap calls
+// and the exact cost of one resume, the CALL included.
+type BackgroundCost struct {
+	Chunks     []string `json:"chunks"`
+	Chunk      int64    `json:"chunk"`
+	ResumeFunc string   `json:"resume_func"`
+	Resume     int64    `json:"resume"`
 }
 
 // SliceCost is the iteration count the compiler chose for a @slices
@@ -333,6 +346,9 @@ func (a *analyzer) findPatches() {
 		default:
 			continue
 		}
+		if a.dispatchStore(n, addr, width) {
+			continue
+		}
 		for k := 0; k < width; k++ {
 			a.stores[addr+k] = true
 			pc, ok := a.p.timingBytes[addr+k]
@@ -348,6 +364,51 @@ func (a *analyzer) findPatches() {
 			}
 		}
 	}
+}
+
+// dispatchStore reports a store that sets the operand of a resume JP
+// (Program.dispatch) to one of its chunk entries: a 16-bit store to exactly
+// the operand, right after an instruction that loads the same pair with
+// one of the entries. Such a store changes where the JP goes, among the
+// targets the analysis already follows, not its timing.
+func (a *analyzer) dispatchStore(n *Node, addr, width int) bool {
+	targets, ok := a.p.dispatch[addr-1]
+	if !ok || width != 2 {
+		return false
+	}
+	b := n.Bytes
+	var load byte // the opcode of LD rr,nn for the stored pair
+	switch {
+	case len(b) == 3 && b[0] == 0x22:
+		load = 0x21
+	case len(b) == 4 && b[0] == 0xed && b[1] == 0x63:
+		load = 0x21
+	case len(b) == 4 && b[0] == 0xed && b[1] == 0x43:
+		load = 0x01
+	case len(b) == 4 && b[0] == 0xed && b[1] == 0x53:
+		load = 0x11
+	default:
+		return false
+	}
+	// Nothing may jump to the store: the pair must hold what the load put
+	// there.
+	for _, m := range a.p.Nodes {
+		if m.Instr.Target == n.PC && m.Instr.Kind != Seq {
+			return false
+		}
+	}
+	for _, m := range a.p.Nodes {
+		if m.Instr.Next != n.PC || m.Instr.Kind != Seq || m.Owner != n.Owner || len(m.Bytes) != 3 || m.Bytes[0] != load {
+			continue
+		}
+		v := int(m.Bytes[1]) | int(m.Bytes[2])<<8
+		for _, t := range targets {
+			if t == v {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // raw returns the transfers of node n without callee costs. With
@@ -392,6 +453,14 @@ func (a *analyzer) rawAll(f *Func, n *Node) []edge {
 	case RetCC:
 		return []edge{{to: exitPC, c: t, callee: -1}, dest(in.Next, nt)}
 	case Jump:
+		if targets, ok := a.p.dispatch[n.PC]; ok && len(n.Bytes) == 3 && n.Bytes[0] == 0xc3 {
+			// A resume JP: any chunk entry its operand may hold.
+			var es []edge
+			for _, to := range targets {
+				es = append(es, dest(to, t))
+			}
+			return es
+		}
 		return []edge{dest(in.Target, t)}
 	case JumpCC:
 		return []edge{dest(in.Target, t), dest(in.Next, nt)}
