@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/minz/minzc/pkg/z80effects"
 	"github.com/minz/minzc/pkg/z80spec"
 )
 
@@ -1127,6 +1128,19 @@ func (g *z80cg) genInst(inst *Inst) {
 				}
 			}
 		}
+		// A single-use literal displacement into a global, stored from a pair.
+		if info, ok := g.globalFieldAddr[inst.Src[0]]; ok && g.globalFieldSkip[inst.Src[0]] && regWidth(inst.Ty) == 16 {
+			lbl := globalFieldLabel(info.sym, info.offset, info.fieldName)
+			if value := g.loc(inst.Src[1]); value == "HL" || value == "DE" || value == "BC" {
+				g.emitNativeMemory(inst, 0, 2, g.wordStore(lbl, value)+"    ; literal word store, no scratch clobber")
+				break
+			}
+			// The value moved out of its pair: materialise the address in
+			// its allocated pair (reserved for it up to this store).
+			ptr := g.ar.Loc(inst.Src[0]).Name
+			g.emitf("    LD %s, %s", ptr, lbl)
+			g.invalidate(ptr)
+		}
 		ptr := g.loc(inst.Src[0])
 		val := g.loc(inst.Src[1])
 		w := regWidth(inst.Ty)
@@ -1847,6 +1861,7 @@ func (g *z80cg) genInst(inst *Inst) {
 				g.materializePendingFlag(inst)
 				g.pendingFlagReg = NoReg
 			}
+			g.evictOverridesWrittenByAsm(inst)
 			// ADL: the programmer's word arithmetic is emitted as written
 			// (24-bit), never given the .S suffix the emitter's own 16-bit
 			// arithmetic gets (addrMode suppresses adlShortWordArith).
@@ -1870,6 +1885,41 @@ func (g *z80cg) genInst(inst *Inst) {
 
 	default:
 		g.comment(fmt.Sprintf("TODO: %s", inst.Op))
+	}
+}
+
+// evictOverridesWrittenByAsm moves a value that codegen relocated to a
+// scratch register (physOverride) out of the way of an inline-asm template
+// that writes that register. The allocator keeps homes of values live across
+// the block clear of what the template writes, but it cannot see codegen's
+// own relocations; their scratch choice does not look at the template.
+func (g *z80cg) evictOverridesWrittenByAsm(inst *Inst) {
+	if len(g.physOverride) == 0 || inst.Asm == nil {
+		return
+	}
+	facts := AnalyzeAsm(inst.Asm.Template)
+	writes := facts.Writes | inst.Asm.DeclaredWrites
+	all := !facts.Analysable()
+	liveAfter := g.regsLiveAfterInst(inst)
+	for _, r := range slices.Sorted(maps.Keys(g.physOverride)) {
+		loc := g.physOverride[r]
+		// An operand is the template's to change (in-out input, output).
+		if !liveAfter[r] || r == inst.Dst || slices.Contains(inst.Asm.Ins, r) || slices.Contains(inst.Asm.Outs, r) ||
+			isSpill(loc) || loc == "F" {
+			continue
+		}
+		phys := z80effects.Register(loc)
+		if phys == 0 || !all && phys&writes == 0 {
+			continue
+		}
+		home := g.spillLabel(r)
+		if isPairReg(loc) {
+			g.emitMov(home, loc, 16)
+		} else {
+			g.emitLD8(home, loc)
+		}
+		g.comment(fmt.Sprintf("spill saved r%d before inline asm writes %s", r, loc))
+		g.physOverride[r] = home
 	}
 }
 

@@ -199,7 +199,7 @@ func coalesceAllocResultWith(f *Func, result *AllocResult, lr *LivenessResult, o
 		}
 		// A value live across an inline-asm block must not be recoloured into
 		// a register the template writes — PBQP already excluded those.
-		if z80Table && locHomesClobbers(ct, asmAvoid[r], loc) {
+		if z80Table && asmAvoidsLoc(ct, asmAvoid[r], loc) {
 			return false
 		}
 		cls, ok := regClass[r]

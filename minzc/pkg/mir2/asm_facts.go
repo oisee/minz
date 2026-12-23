@@ -52,6 +52,21 @@ func (a *AsmExtra) EffectiveClobbers() ClassSet {
 	return a.Clobbers
 }
 
+// EffectiveWrites is the physical register set behind EffectiveClobbers when
+// the template can be analysed (the same text writes plus the delay(N)
+// builtin's declared registers); ok is false when only the declared class set
+// is known. The allocator excludes exactly the homes these registers make up,
+// instead of every home a written register's classes could also use.
+func (a *AsmExtra) EffectiveWrites() (writes z80effects.Registers, ok bool) {
+	if a == nil {
+		return 0, false
+	}
+	if facts := AnalyzeAsm(a.Template); facts.Analysable() && !facts.Returns {
+		return facts.Writes | a.DeclaredWrites, true
+	}
+	return 0, false
+}
+
 // Analysable reports whether Writes is the complete register effect of the
 // template: nothing it runs is outside its text, and SP comes back unchanged.
 func (a AsmFacts) Analysable() bool {

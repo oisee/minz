@@ -53,6 +53,19 @@ var loopRotationOps = map[Op]bool{
 	OpNot: true, OpNeg: true,
 }
 
+// funcHasTimedStatements reports whether f contains an @at timed statement
+// (the "; @at" marker block the Nanz front end emits before it).
+func funcHasTimedStatements(f *Func) bool {
+	for _, b := range f.Blocks {
+		for _, x := range b.Insts {
+			if x.Op == OpAsm && x.Asm != nil && strings.HasPrefix(strings.TrimSpace(x.Asm.Template), "; @at ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isLoopBackEdge reports whether from→to is a back edge: to dominates from.
 func (g *z80cg) isLoopBackEdge(f *Func, from, to *Block) bool {
 	if g.domFn != f {
@@ -138,6 +151,13 @@ func (g *z80cg) tryRotateLoop(f *Func, t *TermJmp) bool {
 	latch := g.curBlock
 	head := f.BlockByLabel(t.Target)
 	if latch == nil || head == nil || head == latch || !g.isLoopBackEdge(f, latch, head) || !g.rotatableHeader(head) {
+		return false
+	}
+	// The @at weaver (docs/Exact_Time.md) times a statement from the top of
+	// its @exact(N) iteration along one straight piece of code; a rotated
+	// loop enters its body from two places. Keep test-at-top loops in a
+	// function with timed statements.
+	if funcHasTimedStatements(f) {
 		return false
 	}
 

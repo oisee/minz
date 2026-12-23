@@ -105,7 +105,7 @@ func recolorPackLanes(f *Func, result *AllocResult, lr *LivenessResult, ct CostT
 		if ri, ok := info[r]; !ok || ri.Ty == nil || ri.Ty.Width() != 8 || !locCompatibleFor(ct, ri.Ty, to) {
 			return false
 		}
-		if z80Table && locHomesClobbers(ct, asmAvoid[r], to) {
+		if z80Table && asmAvoidsLoc(ct, asmAvoid[r], to) {
 			return false
 		}
 		if acrossCall[r] || !notWorse(r, to) {
