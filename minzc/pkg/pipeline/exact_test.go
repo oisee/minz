@@ -316,13 +316,9 @@ fun main() { var r: u8 = mixer(3, 4, 5) }
 			t.Fatal(err)
 		}
 		s, err := CompileHIRSteps(h, DefaultOptions())
-		if n == 5 {
-			// Nothing here gives 5 T without a known flag.
-			if err == nil || !strings.Contains(err.Error(), "delay(5)") {
-				t.Fatalf("delay(5): %v", err)
-			}
-			continue
-		}
+		// delay(5) needs a flag of known value: the XOR before it resets C
+		// (the flag analysis knows the logic instructions), so a RET C
+		// that never returns takes the 5 T.
 		if err != nil {
 			t.Fatalf("delay(%d): %v", n, err)
 		}

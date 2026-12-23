@@ -133,8 +133,10 @@ runs.
 Fillers change no register or flag whose value is read later. The compiler
 knows which registers are dead (liveness over the final image; after `RET`
 the function's results and every register outside its clobber list are
-live) and which flags have a known value (after a conditional jump each arm
-knows its flag).
+live) and which flags have a known value: after a conditional jump each arm
+knows its flag; `AND`, `OR` and `XOR` (any operand) reset C; `XOR A`,
+`SUB A` and `CP A` also fix Z, S and P/V; `SCF` sets C and `CCF` inverts a
+known C (values as the Z80 manual defines them).
 
 | Filler | T | Needs |
 |---|---|---|
@@ -172,8 +174,9 @@ calls that.
 `delay(N)` declares that it may use F, B and C, so the allocator keeps
 values out of them across it; the filler uses what is dead there. `delay(5)`
 is a `RET cc` that never branches and needs a flag of known value, which
-exists right after a branch (`if x == 0 { delay(5) ... }`); in straight
-code, `delay(5)` is refused. Every other `N >= 4` works wherever F, B and C
+exists right after a branch (`if x == 0 { delay(5) ... }`) or a logic
+instruction (`AND`, `OR`, `XOR` reset C); in straight code without one,
+`delay(5)` is refused. Every other `N >= 4` works wherever F, B and C
 are free.
 
 Like `@exact`, the fillers are chosen on the final image, so the time is
