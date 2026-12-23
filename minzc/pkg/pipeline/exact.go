@@ -128,6 +128,15 @@ func checkCostof(hm *hir.Module, exact []*hir.Func) ([]string, error) {
 	if hm == nil {
 		return nil, nil
 	}
+	// Only modules that hold a costof symbol are walked (the walk assumes
+	// well-formed HIR, which the verifier checks later).
+	used := false
+	for _, g := range hm.Globals {
+		used = used || strings.HasPrefix(g.Name, costofPrefix)
+	}
+	if !used {
+		return nil, nil
+	}
 	isExact := map[string]bool{}
 	for _, f := range exact {
 		isExact[f.Name] = true
