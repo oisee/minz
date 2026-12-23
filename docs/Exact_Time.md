@@ -18,6 +18,12 @@ version of cycle-exact code in MinZ (issue #431):
   port write (or store) happens at that time (ADR 0061 stage 2a).
 - `@after(NAME, N)` / `@after(NAME, LO..HI)`: the same, relative to the
   anchor of another timed statement marked `@mark("NAME")`.
+- `@background fun job()` and `@exact @weave(job) fun f()`: a background
+  job that runs as a coroutine in the gaps of exact code, every resume of
+  the same exact cost (ADR 0061 stage 2b).
+- `costof(f)`: the exact cost of an `@exact` function as a `u16` constant.
+- `@slices(exact N)`: a sliced loop whose every call takes exactly `N` T
+  ([Budgets and slices](Budgets_and_Slices.md)).
 
 Everything is proved on the **final Z80 image** with the cost report
 ([Cost report](Cost_Report.md), ADR 0057), the same analysis as
@@ -25,9 +31,8 @@ Everything is proved on the **final Z80 image** with the cost report
 model.
 
 Not in this version: self-accounting for code that cannot be balanced
-statically (a counter and a compensating jump into a sled), background work
-that is not straight code once constant loops are unrolled (a coroutine
-background, ADR 0061 stage 2b), contended timing (48K/128K ULA contention).
+statically (a counter and a compensating jump into a sled), contended
+timing (48K/128K ULA contention).
 
 ## `@exact` and `@exact(N)`
 
@@ -377,6 +382,156 @@ OUT ($FE),A at .mark_out can start at 33 T or later given its dependencies
 Code without `@at` compiles exactly as before: the weave runs only for
 images that hold `@at` statements.
 
+## `costof(f)`
+
+```nanz
+fun main() {
+  for i in 0..20 {
+    step(i)
+    clock = clock + costof(step) + 17   // the call's CALL is 17 T
+  }
+}
+```
+
+`costof(f)` is a `u16` equal to the exact cost of the `@exact` function
+`f` on the final image: T-states from its first instruction through its
+`RET`, the number of its `; exact:` line and of `"exact"` in
+`--emit-costs`. It is a link-time constant: the code reads the symbol
+`costof__f` (an `EQU` the compiler sets after balancing), so it works
+wherever a `u16` value does, but not where the compiler needs the number
+itself (array sizes, `const`). No instruction's timing depends on the
+value.
+
+| Message | When |
+|---|---|
+| `g: costof(f): f is not an @exact function` | `f` has no exact cost |
+| `g: costof(f) is used in itself` / `in g, which f calls` | the cost of `f` would depend on its own value |
+| `costof(f): the exact cost exists for -b z80 and -b z80n images only` | other backends |
+
+A program that declares its own `fun costof` calls that instead.
+
+## `@background` and `@weave`: a coroutine in the gaps
+
+```nanz
+@background
+fun job() {
+  for i in 0..24 { tab[i] = i xor 0x5A }
+  var s: u8 = 0
+  for i in 0..24 { s = s + tab[i] }
+  check = s
+}
+
+@exact @weave(job)
+fun frame() {
+  @exact(448) for i in 0..96 {
+    @at(23) @mark("stripe") asm z80 { LD A, (cur) / OUT (0xFE), A }
+    @after(stripe, 224) @mark("beep") asm z80 { LD A, (cur) / OR 0x10 / OUT (0xFE), A }
+    cur = (cur + 1) & 7
+  }
+}
+```
+
+`@background` (or `@background(N)`) stands before a function with no
+parameters and no result; it is the only attribute of the function. The
+job may hold any loops, data-dependent ones included: nothing calls it
+directly. `@weave(job)` follows `@exact` (or `@exact(N)`) on a function and
+gives it the job: wherever that function needs a filler of at least one
+resume (a woven gap, the padding of an `@exact(N)` loop or function, a
+balanced branch), the filler calls the job instead of only waiting.
+
+### How it runs
+
+On the final image the compiler cuts the job into **chunks**: pieces of
+straight code (with branches) between **resume points**. A resume point is
+the job's entry, every loop head (the target of every edge that closes a
+cycle), every place where control would flow between two chunks' code, and,
+with `@background(N)`, wherever a chunk would not fit `N`. Each way into a
+resume point from the chunk before it becomes a **yield**:
+
+```
+    LD HL, job__y2        ; a register pair the job does not need here
+    LD (job__jp+1), HL    ; (PUSH HL / ... / POP HL when none is free)
+    EX AF, AF'
+    EXX
+    RET
+```
+
+and each chunk is a function of its own (`job`, `job__y1`, ...,
+`job__done`), which the stage-1 balancer makes exact; all chunks get the
+same cost `C` (`@background(N)`: `C = N - 35`; else the longest chunk). A
+gap resumes the job with
+
+```
+    CALL job__resume      ; 17 T
+job__resume:
+    EXX                   ; 4 T
+    EX AF, AF'            ; 4 T
+job__jp:
+    JP job                ; 10 T; the operand is the next chunk (self-modifying)
+```
+
+so one resume takes exactly `35 + C` T. A `RET` of the job (or `RET cc`)
+yields to `job__done`, which only returns: once finished, the job stays
+finished and every later resume still takes the same time. To run forever,
+write `loop { ... }` in the job.
+
+The cost report proves it: a `; @dispatch` line before the `JP` lists every
+chunk, the analysis follows the `JP` to each of them, and it accepts the
+stores into the operand that load one of those chunks (any other store into
+code is still an opcode patch, with no bound). `job__resume` therefore has
+one cost, `C + 18`, and the woven functions are exact with the `CALL` in
+them.
+
+### Registers
+
+The job runs in the **alternate register set**: `EXX` and `EX AF,AF'` at
+each resume and yield swap it in and out (16 T, counted above), so the
+job's registers keep their values between resumes and the exact code's
+main registers and flags are untouched. This is safe because exact code
+runs with interrupts off (stage 1 rule): no interrupt handler can see the
+swapped set. The rules that make it hold, checked by the compiler:
+
+- the job uses A, F, BC, DE, HL and memory only: no IX, IY, I, alternate
+  registers, ports, interrupt changes, calls, block repeats or indirect
+  jumps, and PUSH/POP only balanced between two resume points;
+- a function with `@weave(job)` does not use `EXX` or `EX AF,AF'`.
+
+Not checked, the programmer's part: between two resumes nothing else may
+use the alternate set (an interrupt handler that does, when a job spans
+frames with interrupts on in between), and the job and the exact code must
+not share memory that one writes while the other reads (resumes run
+anywhere in the gaps). The alternative, a static split of the main set
+between the job and the timed code, is not implemented yet (ADR 0061).
+
+### Choosing N
+
+Without `N` the compiler cuts only where it must and the longest chunk sets
+the cost. A resume fits a gap of `g` T when `g - (35 + C)` is 0 or a filler
+exists for it; a remainder of 6 T needs a free register pair, 5 T a known
+flag. `@background(N)` sets the resume to exactly `N` T and cuts finer when
+needed (more resumes for the same work). With `--emit-costs` the job's
+entry has `"background": {"chunks": [...], "chunk": C, "resume_func":
+"job__resume", "resume": 35 + C}`; the `.a80` header of the job says
+
+```
+; background: 6 chunks of 137 T; one resume (CALL job__resume) takes 172 T
+```
+
+### Refusals
+
+| Message | When |
+|---|---|
+| `job: @background: calls at X; a background job ... calls no functions` | a call in the job (helpers included) |
+| `... accesses a port at X`, `... changes or reads the interrupt state at X` | `IN`/`OUT`, `DI`/`EI` |
+| `... uses X at Y; a background job keeps to A, F, BC, DE, HL and memory` | IX, IY, I, the alternate set, `LD SP` |
+| `... a resume point at X has N bytes on the stack` | PUSH/POP across a loop head |
+| `... the code at X does not fit a chunk of N T` | `@background(N)` too short for one instruction and a yield |
+| `@background(N): one resume needs 35 T ...` | `N` below the fixed cost |
+| `f: @weave(job): job is not a @background function` | |
+| `job: @background: f calls it` | a direct call of the job (it runs only through resumes) |
+| `f: @weave(job): the function uses EXX` | the woven function touches the alternate set |
+| `@background needs a function with no parameters and no result` | |
+
 ## Examples
 
 - [`examples/nanz/exact_border_stripes.nanz`](../examples/nanz/exact_border_stripes.nanz):
@@ -396,6 +551,20 @@ images that hold `@at` statements.
   --assert-window tone@tone=224..224 --assert-window edge@tone=112..112`
   passes with zero slack; `edge@tone=113..113` fails; the same statements
   without `@at` measure 108 T.
+- [`examples/nanz/exact_costof.nanz`](../examples/nanz/exact_costof.nanz):
+  a clock in T-states advanced by `costof(step) + 17` per call of an
+  `@exact` function; after 20 calls it holds 20 times the proved cost.
+- [`examples/nanz/exact_slices.nanz`](../examples/nanz/exact_slices.nanz):
+  `@slices(exact 1500)`: four iterations of a 37-byte scan per call, ten
+  calls per pass, each exactly 1500 T (the last one too).
+- [`examples/nanz/exact_weave_coroutine.nanz`](../examples/nanz/exact_weave_coroutine.nanz):
+  border stripes and a beeper, two scanlines per `@exact(448)` iteration
+  (`@at(23)` and `@after(stripe, 224)`), with a `@background(172)` job that
+  fills a table and checksums it across about 150 scanlines of the first
+  frame. `mzx --assert-window stripe@stripe=448..448 --assert-window
+  beep@stripe=224..224 --assert-window beep@beep=448..448` passes with zero
+  slack; `beep@stripe=225..225` fails; the table and checksum are right
+  after the frame.
 
 ## Refusals
 
@@ -405,7 +574,7 @@ the function.
 | Message | When |
 |---|---|
 | `expected @exact or @exact(N) with N a positive integer number of T-states` | malformed attribute |
-| `@exact must be the only attribute of the function` | with `@budget`, `@slices` |
+| `@exact must be the only attribute of the function (besides @weave(job))` | with `@budget`, `@slices` |
 | `@exact must be followed by a function declaration (fun ...)` | anything else after it at top level |
 | `@exact(N) on a loop needs an @exact function around it` | loop attribute outside an exact function |
 | `@exact(N) inside a function must be followed by a loop (for, while or loop)` | any other statement |

@@ -3,9 +3,11 @@
 ## Status
 
 Stage 1 accepted (issue #431). Stage 2a implemented (`@at` and the
-weaver, see below and [Exact_Time.md](../Exact_Time.md)). Stages 2b–2d
+weaver, see below and [Exact_Time.md](../Exact_Time.md)). Stage 2b
+implemented (`@after`, coroutine background, `costof`, `@slices(exact N)`;
+register ownership by the alternate set only, see below). Stages 2c–2d
 proposed.
-Date: 2026-12-20; stage 2a 2026-12-21.
+Date: 2026-12-20; stage 2a 2026-12-21; stage 2b 2026-12-23.
 
 ## Context
 
@@ -98,12 +100,54 @@ function cost exactly N.
   ownership stays as the allocator left it (no renaming), so code that
   shares a register with a timed statement keeps its source order.
 
+### Stage 2b (implemented)
+
+- `@after(NAME, N)` / `@after(NAME, LO..HI)`: a timed statement relative to
+  the anchor of the timed statement marked NAME in the same region, alone
+  or with `@at`; a difference constraint in the scheduler (the statement it
+  follows is placed first, the memo key holds the starts the rest depends
+  on). Unreachable distances name both statements, the asked distance and
+  the one the dependencies and windows allow.
+- The stage-1 flag analysis knows the logic instructions (`AND`, `OR`,
+  `XOR` reset C; `XOR A`, `SUB A`, `CP A` fix Z, S, P/V and C), which makes
+  more 5 and 7 T fillers available in exact code.
+- **Coroutine background**: `@background` / `@background(N)` on a function
+  and `@weave(job)` after `@exact` on the function whose fillers resume it.
+  No new statement: the compiler places the yields (`yield` of generators is
+  a pull protocol with a caller-owned frame, not a scheduler point, so it is
+  not reused). On the final image the job is cut at its entry, at every
+  loop head, wherever control would cross between chunks' code, and, with
+  `N`, wherever a chunk would not fit. Each chunk is an exact function
+  (stage-1 balancing) of one common cost C; a yield stores the next chunk in
+  the operand of the `JP` of `job__resume` (`EXX`, `EX AF,AF'`, `JP`) and
+  returns. One resume costs `35 + C` T, `CALL` included; fillers of at
+  least that length in woven functions call it. A `; @dispatch` line lets
+  the cost report follow the `JP` to every chunk and accept exactly the
+  stores that load one of them.
+- **Register ownership**: the alternate set (`EXX`, `EX AF,AF'`, 16 T per
+  resume, counted). Safe inside exact code because interrupts are off there
+  (stage 1 rule); the job may use A, F, BC, DE, HL and memory only, and
+  woven functions may not use the alternate set. The static split (timed
+  code on IX/IY/A', background on the main set) is deferred: it needs
+  allocator constraints across functions.
+- `costof(f)`: a link-time `u16` constant (an `EQU` set after balancing)
+  equal to the exact cost of the `@exact` function `f`; refused for other
+  functions and where `f`'s cost would depend on it (in `f` or its callees).
+- `@slices(exact N)`: `@slices(N)` whose sliced function is also
+  `@exact(N)`; trials balance it, `k` is the largest count whose balanced
+  cost is `N` or at most `N - 4`.
+- Deferred to later stages: `@regs(alt)` as an explicit attribute and the
+  static split, a cost-driven choice between them, background jobs that
+  call functions, and jobs shared by several exact functions with
+  different gaps (they work, but the quantum is one for the job).
+
 ### Stages
 
 - **2a** weaver for a background task with a constant trip count
   (unrolled); proves the solver; checked in mzx. Done.
-- **2b** coroutine background (`yield`, resume in a `JP` operand),
-  `costof()`, `@slices(exact N)`, `@regs(alt)`.
+- **2b** coroutine background (resume in a `JP` operand), `costof()`,
+  `@slices(exact N)`, `@after`; register ownership by the alternate set.
+  Done (static split deferred).
 - **2c** importance, tolerance, `@optional`, grouping and order.
 - **2d** whole frames: `@every`, machine profiles (Pentagon 224 T per line,
   48K 224, 128K 228, Next at its clock), contention on 48K/128K.
